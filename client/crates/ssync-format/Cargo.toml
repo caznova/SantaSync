@@ -1,0 +1,30 @@
+[package]
+name = "ssync-format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = { workspace = true, features = ["zeroize"] }
+blake3 = { workspace = true, features = ["zeroize"] }
+chacha20poly1305 = { workspace = true, features = ["zeroize"] }
+# Their parents do not forward these erase-on-drop features.
+blake2 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+cipher = { version = "0.5.2", default-features = false, features = ["zeroize"] }
+poly1305 = { version = "0.9.1", default-features = false, features = ["zeroize"] }
+data-encoding = { workspace = true }
+hex = { workspace = true }
+prost = { workspace = true }
+rand = { workspace = true, features = ["sys_rng"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+zeroize = { workspace = true }
+
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+proptest = { workspace = true }

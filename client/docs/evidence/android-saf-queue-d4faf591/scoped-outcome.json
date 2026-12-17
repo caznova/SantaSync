@@ -1,0 +1,14 @@
+{
+  "scope": "scoped instrumentation; SSYNC_DEVICE_UPLOADS_ONLY=1 gate NOT RUN",
+  "w4_not_run": [
+    "scan-positive-control",
+    "scan saf-killed",
+    "scan saf-locked",
+    "scan saf-forgotten",
+    "scan admission-cleanup",
+    "MediaProvider store adjudication (all four checkpoints)"
+  ],
+  "controller_sequence": "passed",
+  "unlisted_case": "passed",
+  "cleanup": "owned emulator, adb server, peer and temporary directory released"
+}

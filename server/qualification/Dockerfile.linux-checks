@@ -1,0 +1,11 @@
+# Disposable Studio validation only; not a runtime/deployment image.
+# Override BASE_IMAGE with a locally pinned builder to reuse its crate cache.
+ARG BASE_IMAGE=rust:1.90.0-bookworm
+FROM ${BASE_IMAGE}
+USER root
+RUN rustup component add rustfmt clippy \
+    && cargo fmt --version && cargo clippy --version \
+    && groupadd --gid 10001 checker \
+    && useradd --uid 10001 --gid checker --create-home checker
+ENV CARGO_BUILD_JOBS=4
+WORKDIR /work

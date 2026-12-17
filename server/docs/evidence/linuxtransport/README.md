@@ -1,0 +1,15 @@
+# Loopback transport qualification at 3e29cc7
+
+## Native Linux storage: blocked, not a failed benchmark
+
+`docs/PHASE3_PLAN.md:117` assigns Linux/ext4 work to *Studio*. `docs/S1_DESIGN_COMPARISON.md:194` calls the comparison runnable on Studio, but line 198 makes it conditional on a Linux NVMe host being available. Neither is a host allocation. In the pinned server tree (deployment files, qualification runner, plans and status), no authorized native Linux endpoint/runner, access procedure, or assigned disposable NVMe mount was identified. The accessible host reports Mac13,2, Darwin arm64 and APFS (`versions.txt`). `qualification/LINUX_CHECKS.md` explicitly labels its container checks pre-flight, not native storage. No remote discovery, SSH attempts, container run, storage benchmark or crash test was performed. To unblock, the owner needs to allocate a native Linux host and quiet window, identify an authorized access path and disposable mount, and confirm its block-device/filesystem mapping to physical NVMe. No claim about hosts outside these materials.
+
+## Transport: functional scope
+
+`docs/PROTOCOL.md` section 2 and `docs/PHASE3_PLAN.md:73` describe termination at a reverse proxy, not a specific vendor or production configuration. `probe.mjs` instantiates that topology on ephemeral IPv4 loopback ports: a certificate-verifying HTTP/2 client -> TLS-terminating Node reverse proxy -> prior-knowledge h2c to the pinned v1 server. Also tested direct h2c to that same listener. On each client session three concurrent streams returned health 200, anonymous stats 401, authenticated stats 200; both successful JSON bodies advertised h2. The TLS leg verified the fixture certificate against its IP SAN and negotiated TLS 1.3 / ALPN `h2` (no HTTP/1.1 fallback). See `transport.txt`.
+
+Separately, **245 passed, 0 failed**. `conformance.txt` records the independent `ssync-conformance --fresh` suite against direct plaintext HTTP/1.1 on that listener and the same still-empty vault. The suite is not an HTTP/2 client; its results do not qualify all mutations over H2. No production proxy, integrated sSync client, LAN, sustained pressure, capacity, or durability sign-off. No deployment settings or production sources changed.
+
+## Reproduce
+
+From this worktree, `nice -n 15 cargo build --locked --offline -j1 -p ssync-server --bin ssync-server -p ssync-conformance --bin ssync-conformance`, then `nice -n 15 python3 docs/evidence/linuxtransport/run.py`. The script replaces its local evidence logs. `versions.txt` includes binary hashes and the client/proxy TLS and HTTP/2 library versions. One fresh conformance pass only (roughly 50 MiB per suite documentation), no repeated benchmark loops. Fixture uses a private temporary directory, random disposable bearer, one-day self-signed keypair, no global trust changes; server credentials are supplied by file. The stock conformance CLI requires the disposable token in argv; not suitable for real credentials on a shared host. The script never logs the token. It waits for its own server child and removes its fixture directory on exit.

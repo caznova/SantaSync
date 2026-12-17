@@ -1,0 +1,8 @@
+toolchain: exit 0
+fmt: exit 0
+clippy: exit 0
+parallel-root: exit 0
+permission-root: exit 0
+parallel-nonroot: exit 0
+permission-nonroot: exit 0
+fd-repeat: exit 0

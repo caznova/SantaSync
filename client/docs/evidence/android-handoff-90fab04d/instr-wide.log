@@ -1,0 +1,27 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.SafWideFolderCursorCancelDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.SafWideFolderCursorCancelDeviceTest:
+INSTRUMENTATION_STATUS: test=wideFolderDropsTailUnenumeratedReleasesProviderCursorsAndBoundsResidentMemory
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: synthetic_tree_grant=picker
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: wideCursorCancel=opened=1 closed=1 admitted=512 pulled=512 peakResident=256 appNativeHeap=16616368 appJavaUsed=12135120 providerJavaUsed=9224864 providerNativeHeap=5503776
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.SafWideFolderCursorCancelDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=wideFolderDropsTailUnenumeratedReleasesProviderCursorsAndBoundsResidentMemory
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 2.298
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

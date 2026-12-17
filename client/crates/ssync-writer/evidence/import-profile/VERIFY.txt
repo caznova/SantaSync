@@ -1,0 +1,10 @@
+import-profile.patch (retained from task_tmxjapgao, server worktree qualification/, untracked there)
+sha256 68498448a76973e27d35432a00707d520045057d1777962fb77490677aceade1
+target: sSync-client cc922e17 (applies with `git apply --check`, no fuzz)
+diagnostic only, not for merge: eprintln timers in import.rs group()/flush() plus test bounded_import_profile
+run (2026-12-12, macOS, debug, MemoryRemote): cargo test -p ssync-writer --test writer bounded_import_profile -- --nocapture
+  -> pass; 128 x 1 KiB files: put=128 batch=0 append=1 (import_us ~397k, debug build, in-memory: not a performance figure)
+batched prototype on this topic (tests/batch.rs, MemoryRemote, 128 small + 1 empty + 1 three-chunk file):
+  opt-out: PutBlob=131 BatchPut=0 AppendLog=2
+  opt-in : PutBlob=3   BatchPut=3 (128 blobs) AppendLog=2
+Wall-clock performance on HTTP/NAS is UNMEASURED.

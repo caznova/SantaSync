@@ -1,0 +1,1290 @@
+use crate::{
+    Inner, NodeKind, Request, Result, SsyncError, Unlocked, Vault,
+    browse::{parse, require},
+    index::{corrupt, record_file},
+};
+use rusqlite::params;
+use ssync_format::{self as fmt, Hash, Id, record::FileInfo};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::MetadataExt,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use crate::blobdir::{self, Stamp};
+/// Chunk fetches in flight for one whole-file export (CLIENT_API §7.1 read-ahead).
+const EXPORT_READAHEAD: usize = 4;
+#[derive(Default)]
+pub(super) struct Inventory(
+    std::cell::RefCell<HashMap<u8, Walked>>,
+    #[cfg(test)] pub(super) usize,
+);
+
+struct Walked {
+    stamp: Option<Stamp>,
+    coarse_until: Option<Instant>,
+}
+impl Walked {
+    fn matches(&self, stamp: &Option<Stamp>) -> bool {
+        self.coarse_until.is_none() && &self.stamp == stamp
+    }
+    fn observe(stamp: Option<Stamp>, previous: Option<&Self>) -> Self {
+        // With coarse change times, two changes can land in the same tick.
+        // Require a final walk outside the ambiguity window. Measure from
+        // observation, not an mtime that a restore or clock change can set.
+        let coarse_until = stamp.as_ref().filter(|s| s.nsec == 0).and_then(|_| {
+            let now = Instant::now();
+            let until = previous
+                .filter(|p| p.stamp == stamp)
+                .and_then(|p| p.coarse_until)
+                .unwrap_or_else(|| now + Duration::from_secs(2));
+            (now < until).then_some(until)
+        });
+        Self {
+            stamp,
+            coarse_until,
+        }
+    }
+}
+
+type Inode = (u64, u64);
+#[derive(Default)]
+pub(super) struct BlobReads(Mutex<HashMap<Inode, usize>>);
+struct ReadLease<'a> {
+    reads: &'a BlobReads,
+    inode: Inode,
+}
+impl Drop for ReadLease<'_> {
+    fn drop(&mut self) {
+        let mut held = self.reads.0.lock().expect("inode registry");
+        let n = held.get_mut(&self.inode).expect("registered descriptor");
+        *n -= 1;
+        if *n == 0 {
+            held.remove(&self.inode);
+        }
+    }
+}
+struct LocalRead<'a> {
+    // Field drop order: close the descriptor before releasing its lease.
+    file: File,
+    lease: ReadLease<'a>,
+}
+#[derive(Clone, Copy)]
+pub(super) enum Removal {
+    Evict,
+    Damaged,
+}
+impl BlobReads {
+    /// None: a healthy candidate still has a live reader; keep its catalog row.
+    /// Unusable bytes must lose their name even then, but earn no space credit.
+    fn remove(&self, shard: &File, name: &str, why: Removal) -> Result<Option<u64>> {
+        let Some(file) = blobdir::open(shard, name)? else {
+            return Ok(Some(0));
+        };
+        let live = {
+            let held = self.0.lock().expect("inode registry");
+            let stat = file.metadata()?;
+            let live = held.contains_key(&(stat.dev(), stat.ino()));
+            if live && matches!(why, Removal::Evict) {
+                return Ok(None);
+            }
+            blobdir::unlink_entry(shard, name)?;
+            live
+        };
+        shard.sync_all()?;
+        let stat = file.metadata()?;
+        Ok(Some(if !live && stat.nlink() == 0 {
+            stat.len()
+        } else {
+            0
+        }))
+    }
+    fn open(&self, disk: &crate::Disk, id: &Hash) -> Result<Option<LocalRead<'_>>> {
+        // Serialize open + registration with the eviction check + unlink.
+        // Neither reading/decrypting nor directory fsync holds this guard.
+        let mut held = self.0.lock().expect("inode registry");
+        let Some(file) = disk.open_local(id)? else {
+            return Ok(None);
+        };
+        let stat = file.metadata()?;
+        let inode = (stat.dev(), stat.ino());
+        *held.entry(inode).or_default() += 1;
+        Ok(Some(LocalRead {
+            file,
+            lease: ReadLease { reads: self, inode },
+        }))
+    }
+}
+
+/// Readers hold only a handle. The snapshot (including FK) and sequential hash live
+/// inside the session so even a stalled remote cannot keep them alive after lock().
+#[derive(Default)]
+pub(super) struct Readers {
+    next: u64,
+    open: HashMap<u64, ReadState>,
+    source: Option<(u64, Arc<fmt::LogRecord>)>,
+}
+#[cfg(test)]
+impl Readers {
+    pub(super) fn open_count(&self) -> usize {
+        self.open.len()
+    }
+}
+struct ReadState {
+    version: Arc<Version>,
+    offset: u64,
+    hash: blake3::Hasher,
+}
+pub struct FileReader {
+    vault: Vault,
+    session: Arc<()>,
+    slot: u64,
+    node: Id,
+    revision: u64,
+}
+impl Drop for FileReader {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.vault.matching_session(&self.session) {
+            g.readers.open.remove(&self.slot);
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) enum Part {
+    Chunk(u64),
+    Thumb,
+}
+impl Part {
+    fn id(self, f: &FileInfo) -> Result<Hash> {
+        match self {
+            Self::Chunk(i) => f.chunk_id(i).ok_or_else(|| corrupt("chunk id")),
+            Self::Thumb => f
+                .thumb
+                .as_ref()
+                .and_then(|t| t.blob_id.as_slice().try_into().ok())
+                .ok_or_else(|| corrupt("thumbnail id")),
+        }
+    }
+    /// Opens bytes already checked against `id` under the entry's format version. A chunk
+    /// uses the key its `chunk_key_slots` entry names (slot 0 = `file_key`, k > 0 =
+    /// `key_slots[k-1]`; FORMAT.md §4.1, §5.4); v1 manifests carry no slots, so every v1
+    /// chunk opens under the file key.
+    fn open(self, f: &FileInfo, vault: &Id, bytes: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::Chunk(i) => {
+                let key = f
+                    .key_for_chunk(i)
+                    .ok_or_else(|| corrupt("chunk key slot"))?;
+                Ok(fmt::blob::open_chunk_for_version(
+                    &key,
+                    vault,
+                    f.format_version,
+                    i,
+                    f.size,
+                    f.chunk_size,
+                    bytes,
+                )?)
+            }
+            // Thumbnails are sealed under the file key (slot 0) in every format version.
+            Self::Thumb => {
+                let key = f.file_key().ok_or_else(|| corrupt("file key length"))?;
+                Ok(fmt::open_thumb(&key, bytes)?)
+            }
+        }
+    }
+    /// Most stored ciphertext this part can have. A chunk follows its entry's
+    /// format; a thumbnail has no recorded size and uses the format ceiling.
+    fn stored_len(self, f: &FileInfo) -> Result<u64> {
+        match self {
+            Self::Chunk(i) => Ok(fmt::blob::max_chunk_blob_len_for_version(
+                f.size,
+                f.chunk_size,
+                i,
+                f.format_version,
+            )?),
+            Self::Thumb => Ok(crate::focus::THUMB_STORED),
+        }
+    }
+}
+pub(super) struct Version {
+    pub seq: u64,
+    pub op: usize,
+    pub file: FileInfo,
+}
+#[allow(deprecated)] // fetch_update is also available on our Rust 1.90 MSRV.
+fn next_use(clock: &std::sync::atomic::AtomicI64) -> Result<i64> {
+    clock
+        .fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |v| v.checked_add(1),
+        )
+        .map(|v| v + 1)
+        .map_err(|_| corrupt("invalid usage clock"))
+}
+// The local insert triggers classify the blob from current references and
+// publish its contribution to pin/storage totals in the same transaction.
+fn adopt(db: &rusqlite::Connection, id: &Hash, bytes: u64, used: i64) -> Result<()> {
+    db.prepare_cached("INSERT INTO local(blob,bytes,thumb,used) VALUES(?,?,0,?)")?
+        .execute(params![id, bytes, used])?;
+    Ok(())
+}
+pub(super) fn record_use(
+    db: &rusqlite::Connection,
+    root: &File,
+    id: &Hash,
+    time: i64,
+) -> Result<()> {
+    if db
+        .prepare_cached("UPDATE local SET used=max(used,?2) WHERE blob=?1")?
+        .execute(params![id, time])?
+        == 0
+    {
+        // A verified restore can be read before its shard is walked. A
+        // deferred receipt may instead outlive the file: never resurrect it.
+        let name = hex::encode(id);
+        if let Some(base) = blobdir::dir(root, "blobs", false)?
+            && let Some(shard) = blobdir::dir(&base, &name[..2], false)?
+            && let Some(bytes) = blobdir::size(&shard, &name)?
+        {
+            adopt(db, id, bytes, time)?;
+        }
+    }
+    Ok(())
+}
+impl crate::Disk {
+    /// Reconcile cache purges and both catalog/rename crash windows by enumerating
+    /// shard names without hashing the cache.
+    pub(super) fn reconcile_local(
+        &mut self,
+        reads: &BlobReads,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<u64> {
+        let mut freed = 0;
+        let base = blobdir::ensure(&self.cache_fd, "blobs")?;
+        // Take stamps before enumeration; publish them only after SQL commit.
+        let mut updates = Vec::new();
+        let tx = self.db.transaction()?;
+        for first in 0..=u8::MAX {
+            crate::work::check(stop)?;
+            let prefix = format!("{first:02x}");
+            let stamp = Stamp::read(&base, &prefix)?;
+            let previous = self.inventory.0.get_mut().get(&first);
+            if previous.is_some_and(|p| p.matches(&stamp)) {
+                continue;
+            }
+            updates.push((first, Walked::observe(stamp, previous)));
+            #[cfg(test)]
+            {
+                self.inventory.1 += 1;
+            }
+            let shard = blobdir::dir(&base, &prefix, false)?;
+            let mut present = match &shard {
+                Some(s) => blobdir::inventory(s, &prefix, false, stop)?,
+                None => HashMap::new(),
+            };
+            let mut low = [0; 32];
+            low[0] = first;
+            let mut high = [255; 32];
+            high[0] = first;
+            let mut missing = Vec::new();
+            let mut query =
+                tx.prepare_cached("SELECT blob,bytes FROM local WHERE blob BETWEEN ? AND ?")?;
+            for row in query.query_map(params![low, high], |r| {
+                Ok((r.get::<_, Hash>(0)?, r.get::<_, u64>(1)?))
+            })? {
+                crate::work::check(stop)?;
+                let (id, expected) = row?;
+                match present.remove(&id) {
+                    None => missing.push(id),
+                    Some(len) if len != expected => {
+                        freed += reads
+                            .remove(
+                                shard.as_ref().ok_or_else(|| corrupt("missing shard"))?,
+                                &hex::encode(id),
+                                Removal::Damaged,
+                            )?
+                            .unwrap_or(0);
+                        missing.push(id);
+                    }
+                    _ => (),
+                }
+            }
+            // A complete file without its catalog row must still count toward disk usage
+            // (and a visible pin must protect it). Authenticate its bytes on actual read.
+            for (id, bytes) in present {
+                crate::work::check(stop)?;
+                adopt(&tx, &id, bytes, 0)?; // discovery is not a read
+            }
+            for id in missing {
+                crate::work::check(stop)?;
+                tx.prepare_cached("DELETE FROM local WHERE blob=?")?
+                    .execute([id])?;
+            }
+        }
+        crate::work::check(stop)?;
+        tx.commit()?;
+        self.inventory.0.get_mut().extend(updates);
+        Ok(freed)
+    }
+    pub(super) fn reset_blobs(root: &File, _path: &Path) -> Result<()> {
+        #[cfg(test)]
+        crate::tests::reset_walk_started(_path);
+        let Some(base) = blobdir::dir(root, "blobs", false)? else {
+            return Ok(());
+        };
+        for first in 0..=u8::MAX {
+            let prefix = format!("{first:02x}");
+            if let Some(shard) = blobdir::dir(&base, &prefix, false)? {
+                blobdir::inventory(&shard, &prefix, true, &false.into())?;
+                shard.sync_all()?;
+                blobdir::remove_dir(&base, &prefix)?;
+            }
+        }
+        base.sync_all()?;
+        blobdir::remove_dir(root, "blobs")?;
+        root.sync_all()?;
+        Ok(())
+    }
+    fn known_shard(&self, first: u8, base: &File, prefix: &str) -> Result<bool> {
+        let stamp = Stamp::read(base, prefix)?;
+        Ok(self
+            .inventory
+            .0
+            .borrow()
+            .get(&first)
+            .is_some_and(|p| p.matches(&stamp)))
+    }
+    fn settled_mutation(&self, first: u8, base: &File, prefix: &str, known: bool) -> Result<()> {
+        if known {
+            let stamp = Stamp::read(base, prefix)?;
+            self.inventory
+                .0
+                .borrow_mut()
+                .insert(first, Walked::observe(stamp, None));
+        }
+        Ok(())
+    }
+    fn publish(&self, id: &Hash, bytes: &[u8], thumb: bool, current: bool) -> Result<bool> {
+        #[cfg(test)]
+        crate::tests::local_io(&self.index_path);
+        let base = blobdir::ensure(&self.cache_fd, "blobs")?;
+        let name = hex::encode(id);
+        let prefix = &name[..2];
+        let known = self.known_shard(id[0], &base, prefix)?;
+        let shard = blobdir::ensure(&base, prefix)?;
+        if blobdir::size(&shard, &name)?.is_none() {
+            blobdir::install(&self.cache_fd, &shard, &name, bytes)?;
+            if let Err(e) = shard
+                .sync_all()
+                .map_err(Into::into)
+                .and_then(|()| self.touch(id, bytes.len(), thumb, current))
+            {
+                blobdir::unlink(&shard, &name)?;
+                return Err(e);
+            }
+            self.settled_mutation(id[0], &base, prefix, known)?;
+            return Ok(true);
+        }
+        self.touch(id, bytes.len(), thumb, current)?;
+        Ok(false)
+    }
+    fn touch(&self, id: &Hash, bytes: usize, thumb: bool, current: bool) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO local(blob,bytes,thumb,used) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(blob) DO UPDATE SET used=excluded.used WHERE ?5",
+            )?
+            .execute(params![id, bytes, thumb, next_use(&self.clock)?, current])?;
+        Ok(())
+    }
+    pub(super) fn unlink(&self, id: &Hash, reads: &BlobReads, why: Removal) -> Result<u64> {
+        let base = blobdir::ensure(&self.cache_fd, "blobs")?;
+        let name = hex::encode(id);
+        let prefix = &name[..2];
+        let known = self.known_shard(id[0], &base, prefix)?;
+        let bytes = if let Some(shard) = blobdir::dir(&base, prefix, false)? {
+            let Some(bytes) = reads.remove(&shard, &name, why)? else {
+                return Ok(0);
+            };
+            bytes
+        } else {
+            0
+        };
+        self.db
+            .prepare_cached("DELETE FROM local WHERE blob=?")?
+            .execute([id])?;
+        self.settled_mutation(id[0], &base, prefix, known)?;
+        Ok(bytes)
+    }
+    fn open_local(&self, id: &Hash) -> Result<Option<File>> {
+        let name = hex::encode(id);
+        let Some(base) = blobdir::dir(&self.cache_fd, "blobs", false)? else {
+            return Ok(None);
+        };
+        let Some(shard) = blobdir::dir(&base, &name[..2], false)? else {
+            return Ok(None);
+        };
+        blobdir::open(&shard, &name)
+    }
+}
+/// Only failures at a blob/whole-file integrity boundary are skippable by a
+/// pin step. All database, session and publication errors keep their origin.
+pub(super) enum FetchError {
+    File(SsyncError),
+    Call(SsyncError),
+}
+/// Bounds of one `fetch_blobs_batch` request.
+#[derive(Clone, Copy)]
+pub(super) struct Batch {
+    /// Most parts, one per file, in the request.
+    pub width: usize,
+    /// Most claimed payload.
+    pub max_bytes: u64,
+    /// Claimed bytes per thumbnail: its worst case, or a projection that the
+    /// reply settles.
+    pub thumb_unit: u64,
+}
+/// How many same-tier files one thumbnail window dispatches.
+enum Window {
+    /// A fixed file count claiming worst-case thumbnails.
+    Files(usize),
+    /// As many as a payload budget admits at the observed thumbnail size.
+    Bytes(u64),
+}
+pub(super) type FetchResult<T> = std::result::Result<T, FetchError>;
+impl From<FetchError> for SsyncError {
+    fn from(e: FetchError) -> Self {
+        match e {
+            FetchError::File(e) | FetchError::Call(e) => e,
+        }
+    }
+}
+impl From<SsyncError> for FetchError {
+    fn from(e: SsyncError) -> Self {
+        Self::Call(e)
+    }
+}
+impl From<rusqlite::Error> for FetchError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Call(e.into())
+    }
+}
+impl From<fmt::Error> for FetchError {
+    fn from(e: fmt::Error) -> Self {
+        Self::Call(e.into())
+    }
+}
+impl From<std::io::Error> for FetchError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Call(e.into())
+    }
+}
+impl Version {
+    fn verified(&self, hash: &Hash) -> FetchResult<crate::work::Credit> {
+        let expected = self
+            .file
+            .content_hash
+            .as_slice()
+            .try_into()
+            .map_err(|_| corrupt("content hash length"))?;
+        fmt::verify_content_hash(hash, expected).map_err(|e| FetchError::File(e.into()))?;
+        Ok(crate::work::Credit::Verified(self.seq, self.op))
+    }
+}
+impl FileReader {
+    fn guard(&self) -> Result<Unlocked<'_>> {
+        self.vault.checked_session(&self.session)
+    }
+    fn state<'g>(&self, g: &'g Inner) -> Result<&'g ReadState> {
+        g.readers.open.get(&self.slot).ok_or(SsyncError::Locked)
+    }
+    pub(super) fn snapshot<'g>(&self, g: &'g Inner) -> Result<&'g Version> {
+        Ok(&self.state(g)?.version)
+    }
+    fn counts_as_use(&self, g: &Inner, request: &Request) -> Result<bool> {
+        if !matches!(request.scope, crate::RequestScope::FixedReader)
+            || self.revision == g.cursor()?
+        {
+            return Ok(true);
+        }
+        let v = self.snapshot(g)?;
+        Ok(g.db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=? AND visible=1 AND src=? AND op=?)",
+            )?
+            .query_row(params![self.node, v.seq, v.op], |r| r.get(0))?)
+    }
+    pub fn size(&self) -> Result<u64> {
+        Ok(self.snapshot(&*self.guard()?)?.file.size)
+    }
+    pub(super) fn blob(
+        &self,
+        request: &Request,
+        part: Part,
+        fetched: &mut u64,
+    ) -> FetchResult<Vec<u8>> {
+        self.blob_with_cancel(request, part, fetched, None)
+    }
+    pub(super) fn blob_with_cancel(
+        &self,
+        request: &Request,
+        part: Part,
+        fetched: &mut u64,
+        cancel: Option<&crate::CancelToken>,
+    ) -> FetchResult<Vec<u8>> {
+        let thumb = matches!(part, Part::Thumb);
+        loop {
+            let g = self.vault.resume(request)?;
+            let f = &self.snapshot(&g)?.file;
+            let id = part.id(f)?;
+            let vault = *g.header()?.vault_id();
+            match self.vault.blob_reads.open(&g, &id)? {
+                Some(local) => {
+                    let version = g.queries.track(self.state(&g)?.version.clone());
+                    #[cfg(test)]
+                    let path = g.index_path.clone();
+                    drop(g);
+                    #[cfg(test)]
+                    crate::tests::local_io(&path);
+                    let mut bytes = Vec::new();
+                    (&local.file)
+                        .take(ssync_net::MAX_FRAMED_BLOB_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)?;
+                    let integrity = if bytes.len() > ssync_net::MAX_FRAMED_BLOB_BYTES {
+                        Err(corrupt("oversized cached blob"))
+                    } else {
+                        fmt::verify_blob_id(&bytes, &id).map_err(Into::into)
+                    };
+                    if let Err(e) = integrity {
+                        drop(version);
+                        self.vault.work(
+                            request,
+                            |_| Ok(()),
+                            |disk, (), _| {
+                                if let Some(now) = disk.open_local(&id)? {
+                                    let new = now.metadata()?;
+                                    if local.lease.inode == (new.dev(), new.ino()) {
+                                        disk.unlink(&id, &self.vault.blob_reads, Removal::Damaged)?;
+                                    }
+                                }
+                                Ok(())
+                            },
+                            |_, ()| Ok(()),
+                        )?;
+                        return Err(FetchError::File(e));
+                    }
+                    // The ciphertext belongs to its digest, not to this manifest's slot.
+                    let plain = part
+                        .open(&version.file, &vault, &bytes)
+                        .map_err(FetchError::File)?;
+                    drop(version);
+                    drop(local);
+                    let g = self.vault.resume(request)?;
+                    // An obsolete reader still uses its local blob, but must not
+                    // promote a chunk or thumbnail reused by a visible file.
+                    if !self.counts_as_use(&g, request)?
+                        && g.db
+                            .prepare_cached(
+                                "SELECT EXISTS(SELECT 1 FROM chunks c JOIN nodes n ON n.id=c.node
+                             WHERE c.blob=?1 AND n.visible=1) OR
+                             EXISTS(SELECT 1 FROM nodes WHERE thumb=?1 AND visible=1)",
+                            )?
+                            .query_row([id], |r| r.get::<_, bool>(0))?
+                    {
+                        return Ok(plain);
+                    }
+                    let time = next_use(&g.clock)?;
+                    self.vault
+                        .credit(g, crate::work::Credit::Used(id), time, false)?;
+                    return Ok(plain);
+                }
+                None => {
+                    let stale: bool =
+                        g.db.prepare_cached("SELECT EXISTS(SELECT 1 FROM local WHERE blob=?)")?
+                            .query_row([id], |r| r.get(0))?;
+                    if stale {
+                        drop(g);
+                        self.vault.work(
+                            request,
+                            |_| Ok(()),
+                            |disk, (), _| {
+                                if disk.open_local(&id)?.is_none() {
+                                    disk.db
+                                        .prepare_cached("DELETE FROM local WHERE blob=?")?
+                                        .execute([id])?;
+                                }
+                                Ok(())
+                            },
+                            |_, ()| Ok(()),
+                        )?;
+                        continue;
+                    }
+                }
+            }
+            let size = part.stored_len(f)?;
+            let _claim = crate::space::Claim::acquire(
+                &self.vault.space,
+                g.blobs.parent().ok_or_else(|| corrupt("cache path"))?,
+                size,
+            )?;
+            // Every endpoint change bumps the epoch, so within the request's epoch its
+            // (possibly disposable) remote is that endpoint; a fixed reader past a
+            // reconfiguration follows the new one.
+            let epoch = g.0.epoch;
+            let remote = if epoch == request.epoch {
+                request.remote.clone()
+            } else {
+                g.endpoint()?
+            };
+            drop(g);
+            let mut received = 0u64;
+            let check = || {
+                if let Some(c) = cancel {
+                    c.check()?;
+                }
+                if self.vault.resume(request)?.0.epoch != epoch {
+                    return Err(SsyncError::Cancelled);
+                }
+                Ok(())
+            };
+            let sleep = |delay| match cancel {
+                Some(c) => c.sleep(delay),
+                None => {
+                    std::thread::sleep(delay);
+                    Ok(())
+                }
+            };
+            let bytes = self.vault.remote_read_backoff(check, sleep, || {
+                // Neither thumb lengths nor compressed frame lengths are known before
+                // the reply, so every body is paced by the wire bytes actually received
+                // rather than by the part's worst-case stored length. The space claim
+                // above still reserves that worst case on disk.
+                check()?;
+                self.vault.admit_transfer(request)?;
+                let (reply, n) = ssync_net::get_blob_counted(&*remote, &id);
+                received = received.saturating_add(n);
+                self.vault.limits.download.charge(n, check)?;
+                Ok(reply)
+            });
+            let bytes = match bytes {
+                Err(SsyncError::Cancelled)
+                    if matches!(request.scope, crate::RequestScope::FixedReader) =>
+                {
+                    continue;
+                }
+                result => result?,
+            };
+            let stored = bytes.as_ref().ok().map(|b| b.len() as u64);
+            let verified = bytes
+                .as_ref()
+                .map_or(Ok(()), |b| fmt::verify_blob_id(b, &id));
+            let result = self.vault.work(
+                request,
+                |g| {
+                    // A fixed reader survives reconfiguration, its previous reply doesn't.
+                    Ok(if epoch == g.0.epoch {
+                        Some((
+                            self.state(g)?.version.clone(),
+                            self.counts_as_use(g, request)?,
+                        ))
+                    } else {
+                        None
+                    })
+                },
+                |disk, version, stop| {
+                    let Some((version, current)) = version else {
+                        return Ok(None);
+                    };
+                    let opened = (|| -> FetchResult<_> {
+                        *fetched = fetched.saturating_add(received);
+                        let bytes = bytes.map_err(|e| match e {
+                            ssync_net::RemoteError::NotFound
+                            | ssync_net::RemoteError::HashMismatch => FetchError::File(e.into()),
+                            _ => FetchError::Call(e.into()),
+                        })?;
+                        verified.map_err(|e| FetchError::File(e.into()))?;
+                        let plain = part
+                            .open(&version.file, &vault, &bytes)
+                            .map_err(FetchError::File)?;
+                        crate::work::check(stop)?;
+                        if disk.publish(&id, &bytes, thumb, current)? {
+                            request.stored(bytes.len());
+                        }
+                        Ok(plain)
+                    })();
+                    Ok(Some(opened))
+                },
+                |g, r| {
+                    // Thumbnails have no recorded length; the largest seen sizes later windows.
+                    if let (true, Some(stored), Some(Ok(_))) = (thumb, stored, &r) {
+                        g.focus.observe(stored);
+                    }
+                    Ok(r)
+                },
+            )?;
+            if let Some(result) = result {
+                return result;
+            }
+        }
+    }
+    /// Fetches every chunk and writes the plaintext in file order, verifying the
+    /// whole-file hash at the end. `width > 1` runs a bounded read-ahead window of
+    /// chunk fetches (CLIENT_API §7.1): fetches may complete out of order, but each
+    /// chunk is written as soon as it and every earlier chunk have arrived, so an
+    /// interrupted export leaves exactly the verified prefix on disk.
+    pub(super) fn whole(
+        &self,
+        request: &Request,
+        mut write: impl Write,
+        fetched: &mut u64,
+        width: usize,
+    ) -> FetchResult<()> {
+        let (size, cs, version) = self.dimensions(request)?;
+        let count = fmt::blob::chunk_count_for_version(size, cs, version)?;
+        let width = width.max(1);
+        let mut hash = blake3::Hasher::new();
+        let mut start = 0u64;
+        while start < count {
+            if width == 1 {
+                let plain = self.blob(request, Part::Chunk(start), fetched)?;
+                hash.update(&plain);
+                write.write_all(&plain)?;
+                start += 1;
+                continue;
+            }
+            let end = (start + width as u64).min(count);
+            let mut received = vec![0u64; (end - start) as usize];
+            let result = std::thread::scope(|scope| -> FetchResult<()> {
+                let handles: Vec<_> = (start..end)
+                    .zip(received.iter_mut())
+                    .map(|(i, got)| scope.spawn(move || self.blob(request, Part::Chunk(i), got)))
+                    .collect();
+                for handle in handles {
+                    let plain = handle
+                        .join()
+                        .unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+                    hash.update(&plain);
+                    write.write_all(&plain)?;
+                }
+                Ok(())
+            });
+            *fetched = fetched.saturating_add(received.iter().sum::<u64>());
+            result?;
+            start = end;
+        }
+        let g = self.vault.resume(request)?;
+        let credit = self.snapshot(&g)?.verified(hash.finalize().as_bytes())?;
+        self.vault.credit(
+            g,
+            credit,
+            0,
+            matches!(request.scope, crate::RequestScope::PinWork(_)),
+        )?;
+        Ok(())
+    }
+    /// Size, chunk size and format version of the captured entry; chunk geometry follows
+    /// the version (v2 admits chunk sizes up to 16 MiB that the v1-only helpers refuse).
+    fn dimensions(&self, request: &Request) -> Result<(u64, u32, u32)> {
+        let g = self.vault.resume(request)?;
+        let f = &self.snapshot(&g)?.file;
+        Ok((f.size, f.chunk_size, f.format_version))
+    }
+    pub fn read(&self, offset: u64, len: u32) -> Result<Vec<u8>> {
+        let mut request = self.guard()?.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+        let result = self.range(&request, offset, len, true);
+        self.vault.finish(&request, result)
+    }
+    fn range(
+        &self,
+        request: &Request,
+        offset: u64,
+        len: u32,
+        verify_whole: bool,
+    ) -> Result<Vec<u8>> {
+        let (size, cs, version) = self.dimensions(request)?;
+        check_len(len)?;
+        let len = u64::from(len);
+        let end = offset.saturating_add(len).min(size);
+        let mut out = Vec::new();
+        out.try_reserve_exact(end.saturating_sub(offset) as usize)
+            .map_err(|_| SsyncError::Io("cannot allocate read buffer".into()))?;
+        for i in fmt::blob::chunks_for_range_for_version(size, cs, offset, len, version)? {
+            let r = fmt::blob::chunk_byte_range_for_version(size, cs, i, version)?;
+            let plain = self.blob(request, Part::Chunk(i), &mut 0)?;
+            out.extend_from_slice(
+                &plain
+                    [offset.saturating_sub(r.start) as usize..(end.min(r.end) - r.start) as usize],
+            );
+        }
+        if verify_whole && ((offset == 0 && end == size) || size == 0) {
+            let hash = fmt::content_hash(&out);
+            let g = self.vault.resume(request)?;
+            let credit = self.snapshot(&g)?.verified(&hash)?;
+            self.vault.credit(g, credit, 0, false)?;
+        }
+        Ok(out)
+    }
+    pub fn read_next(&self, len: u32) -> Result<Vec<u8>> {
+        let mut request = self.guard()?.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+        loop {
+            let offset = self.state(&*self.vault.resume(&request)?)?.offset;
+            let result = self.range(&request, offset, len, false);
+            let out = self.vault.finish(&request, result)?;
+            let mut hash = {
+                let g = self.vault.resume(&request)?;
+                let st = self.state(&g)?;
+                if st.offset != offset {
+                    continue;
+                }
+                st.hash.clone()
+            };
+            hash.update(&out);
+            let mut g = self.vault.resume(&request)?;
+            let state = self.state(&g)?;
+            if offset != state.offset {
+                continue;
+            }
+            let next = offset + out.len() as u64;
+            if next == state.version.file.size {
+                let credit = state.version.verified(hash.finalize().as_bytes())?;
+                self.vault.credit(g, credit, 0, false)?;
+                g = self.vault.resume(&request)?;
+                if self.state(&g)?.offset != offset {
+                    continue;
+                }
+            }
+            let state = g
+                .readers
+                .open
+                .get_mut(&self.slot)
+                .ok_or(SsyncError::Locked)?;
+            state.offset = next;
+            state.hash = hash;
+            return Ok(out);
+        }
+    }
+}
+fn check_len(len: u32) -> Result<()> {
+    if len > 16 * 1024 * 1024 {
+        Err(SsyncError::InvalidArgument("read exceeds 16 MiB".into()))
+    } else {
+        Ok(())
+    }
+}
+impl Vault {
+    fn finish<T>(&self, request: &Request, result: Result<T>) -> Result<T> {
+        let _session = self.resume(request)?;
+        result
+    }
+    pub(super) fn reader(&self, request: &Request, id: &Id) -> Result<FileReader> {
+        let g = self.resume(request)?;
+        let revision = g.cursor()?;
+        // Cache immutable authenticated frames. Track all key-bearing temporaries
+        // through installation of the handle (and through failure cleanup).
+        let keys = g.queries.track((
+            g.master()?.log_key(),
+            *g.header()?.vault_id(),
+            g.readers.source.clone(),
+        ));
+        #[cfg(test)]
+        let path = g.index_path.clone();
+        drop(g);
+        let (version, frame) = self.point_query(|db, _| {
+            #[cfg(test)]
+            crate::tests::source_io(&path);
+            require(db, id, NodeKind::File)?;
+            let (seq, op) = db
+                .prepare_cached("SELECT src,op FROM nodes WHERE id=?")?
+                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let frame = match &keys.2 {
+                Some((cached, frame)) if *cached == seq => frame.clone(),
+                _ => {
+                    let (rid, bytes): (Id, Vec<u8>) = db
+                        .prepare_cached("SELECT rid,payload FROM seen WHERE seq=?")?
+                        .query_row([seq], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    Arc::new(fmt::open_record(&keys.0, &keys.1, &rid, &bytes)?)
+                }
+            };
+            Ok((
+                Version {
+                    seq,
+                    op,
+                    file: record_file(&frame, op)?.clone(),
+                },
+                frame,
+            ))
+        })?;
+        let mut g = self.resume(request)?;
+        g.readers.source = Some((version.seq, frame));
+        let slot = g.readers.next;
+        g.readers.next += 1;
+        g.readers.open.insert(
+            slot,
+            ReadState {
+                version: Arc::new(version),
+                offset: 0,
+                hash: blake3::Hasher::new(),
+            },
+        );
+        Ok(FileReader {
+            vault: self.clone(),
+            session: g.session_id.clone(),
+            node: *id,
+            revision,
+            slot,
+        })
+    }
+    pub fn open_file(&self, id: String) -> Result<FileReader> {
+        let mut request = self.unlocked()?.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+        self.reader(&request, &parse(&id)?)
+    }
+    fn current_reader(&self, id: &str, len: u32) -> Result<(FileReader, Request)> {
+        let request = self.unlocked()?.request()?;
+        check_len(len)?;
+        self.current_reader_for(request, parse(id)?)
+    }
+    fn current_reader_for(&self, mut request: Request, id: Id) -> Result<(FileReader, Request)> {
+        let reader = self.reader(&request, &id)?;
+        let g = self.resume(&request)?;
+        let v = &g.readers.open[&reader.slot].version;
+        request.scope = crate::RequestScope::CurrentFile {
+            revision: reader.revision,
+            id,
+            seq: v.seq,
+            op: v.op,
+        };
+        Ok((reader, request))
+    }
+    pub fn read_file(&self, id: String, offset: u64, len: u32) -> Result<Vec<u8>> {
+        let (r, request) = self.current_reader(&id, len)?;
+        let result = r.range(&request, offset, len, true);
+        self.finish(&request, result)
+    }
+    /// Prefetch one independently authenticated part per file. Never groups two
+    /// parts of a file (traffic-analysis boundary). Missing/truncated/unsupported
+    /// replies fall back through the ordinary verified reader, not raw cache bytes.
+    pub(super) fn prefetch_parts(
+        &self,
+        request: &Request,
+        parts: &[(&FileReader, Part, &Request)],
+        fetched: &mut u64,
+        batch: Batch,
+    ) -> Result<Vec<Id>> {
+        let g = self.resume(request)?;
+        let cache = g
+            .blobs
+            .parent()
+            .ok_or_else(|| corrupt("cache path"))?
+            .to_path_buf();
+        let mut wanted = Vec::new();
+        let mut reserve = 0;
+        for &(reader, part, part_request) in parts.iter().take(batch.width) {
+            let f = &reader.snapshot(&g)?.file;
+            let id = part.id(f)?;
+            if g.open_local(&id)?.is_some() || wanted.iter().any(|(_, _, other, _)| *other == id) {
+                continue;
+            }
+            let size = match part {
+                Part::Thumb => batch.thumb_unit,
+                Part::Chunk(_) => part.stored_len(f)?,
+            };
+            if reserve + size > batch.max_bytes {
+                continue;
+            }
+            reserve += size;
+            wanted.push((reader, part, id, part_request));
+        }
+        if wanted.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let mut claim = crate::space::Claim::acquire(&self.space, &cache, reserve)?;
+        let vault = *g.header()?.vault_id();
+        drop(g);
+        let ids: Vec<_> = wanted.iter().map(|(_, _, id, _)| *id).collect();
+        let reply = self.remote_read_checked(
+            || self.resume(request).map(|_| ()),
+            || {
+                for &(_, _, _, part_request) in &wanted {
+                    self.resume(part_request)?;
+                }
+                self.admit_transfer(request)?;
+                let (reply, bytes) = ssync_net::fetch_blobs_batch_counted(&*request.remote, &ids);
+                *fetched = fetched.saturating_add(bytes);
+                self.limits
+                    .download
+                    .charge(bytes, || self.resume(request).map(|_| ()))?;
+                Ok(reply)
+            },
+        )?;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(ssync_net::RemoteError::NotFound) => {
+                // A plain v1 server: later thumbnail windows stay at `WINDOW`.
+                self.resume(request)?.focus.fetch_batch = Some(false);
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if reply.items.len() > wanted.len() {
+            return Err(corrupt("batch item count"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut verified = Vec::new();
+        let mut actual = 0;
+        let mut largest_thumb = 0;
+        for item in reply.items {
+            let Some(&(reader, part, id, part_request)) =
+                wanted.iter().find(|(_, _, id, _)| *id == item.id)
+            else {
+                return Err(corrupt("unsolicited batch item"));
+            };
+            if !seen.insert(item.id) {
+                return Err(corrupt("duplicate batch item"));
+            }
+            let Some(bytes) = item.bytes else { continue };
+            let version = {
+                let g = self.resume(part_request)?;
+                g.queries.track(reader.state(&g)?.version.clone())
+            };
+            let len = bytes.len() as u64;
+            if len > part.stored_len(&version.file)?
+                || fmt::verify_blob_id(&bytes, &id).is_err()
+                || part.open(&version.file, &vault, &bytes).is_err()
+            {
+                continue;
+            }
+            actual += len;
+            let thumb = matches!(part, Part::Thumb);
+            if thumb {
+                largest_thumb = largest_thumb.max(len);
+            }
+            verified.push((reader.node, part_request, id, thumb, bytes));
+        }
+        {
+            let mut g = self.resume(request)?;
+            g.focus.fetch_batch = Some(true);
+            g.focus.observe(largest_thumb);
+        }
+        claim.resize(&cache, actual)?;
+        let mut completed = Vec::new();
+        for (node, part_request, id, thumb, bytes) in verified {
+            self.work(
+                part_request,
+                |_| Ok(()),
+                |disk, (), stop| {
+                    crate::work::check(stop)?;
+                    if disk.publish(&id, &bytes, thumb, true)? {
+                        part_request.stored(bytes.len());
+                    }
+                    Ok(())
+                },
+                |_, ()| Ok(()),
+            )?;
+            completed.push(node);
+        }
+        Ok(completed)
+    }
+
+    /// Drain one bounded thumbnail dispatch window, reselecting tiers on every call.
+    /// In-flight bytes may be cached after navigation; results carry the dispatch
+    /// revision, so the host must discard stale UI results (never undo cache work).
+    /// One call dispatches at most four same-tier files.
+    pub fn thumbnail_step(&self, owner: String) -> Result<Vec<crate::focus::ThumbnailResult>> {
+        self.thumbnail_window(&owner, Window::Files(crate::focus::WINDOW))
+    }
+
+    /// `thumbnail_step` sized by payload rather than file count. One call
+    /// dispatches as many same-tier files as `max_bytes` admits at the largest
+    /// authenticated thumbnail ciphertext seen this session (1 MiB + 41 bytes
+    /// initially) plus its reply frame, capped at one batch reply (32 MiB) and
+    /// request (256 IDs), with the estimate also limited by cache headroom.
+    /// Unknown sizes and per-file fallback can exceed the dispatch estimate;
+    /// publication requires space for the actual accepted ciphertext. Until a batch reply confirms the route the
+    /// window stays at four files, so a plain v1 server's per-file fallback is
+    /// bounded as before. A budget below one thumbnail still dispatches one; the
+    /// space claim decides. Tier fairness, preemption and fallback are those of
+    /// `thumbnail_step`.
+    pub fn thumbnail_step_budgeted(
+        &self,
+        owner: String,
+        max_bytes: u64,
+    ) -> Result<Vec<crate::focus::ThumbnailResult>> {
+        self.thumbnail_window(&owner, Window::Bytes(max_bytes))
+    }
+
+    fn thumbnail_window(
+        &self,
+        owner: &str,
+        window: Window,
+    ) -> Result<Vec<crate::focus::ThumbnailResult>> {
+        let lane = self.unlocked()?.focus.thumb_lane.clone();
+        let _lane = lane.try_lock().map_err(|_| SsyncError::Cancelled)?;
+        let (request, revision, ids, foreground_tier, batch) = {
+            let mut g = self.unlocked()?;
+            if g.focus.owner.as_deref() != Some(owner) {
+                return Err(SsyncError::Cancelled);
+            }
+            let mut foreground = Vec::new();
+            let mut background = Vec::new();
+            let mut vanished = Vec::new();
+            for demand in &g.focus.thumbnails {
+                let id = demand.id;
+                // A sync can remove a pending node without a navigation update.
+                match require(&g.db, &id, NodeKind::File) {
+                    Ok(()) => (),
+                    Err(SsyncError::NotFound | SsyncError::InvalidArgument(_)) => {
+                        vanished.push(id);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+                if demand.displayed && crate::focus::foreground(&g.db, id, g.focus.folder)? {
+                    foreground.push(id);
+                } else {
+                    background.push(id);
+                }
+            }
+            g.focus.thumbnails.retain(|d| !vanished.contains(&d.id));
+            let fg = !foreground.is_empty()
+                && (!g.focus.thumb_fair.background_due() || background.is_empty());
+            let batch = match window {
+                Window::Files(width) => Batch {
+                    width,
+                    max_bytes: crate::focus::WINDOW_BYTES,
+                    thumb_unit: crate::focus::THUMB_STORED,
+                },
+                Window::Bytes(budget) => {
+                    let unit = g.focus.thumb_unit();
+                    // A thumbnail has no recorded length, so the window also shrinks
+                    // to the space above in-flight claims and the reserve.
+                    let headroom = g
+                        .blobs
+                        .parent()
+                        .ok_or_else(|| corrupt("cache path"))
+                        .and_then(|cache| crate::space::headroom(&self.space, cache))
+                        .unwrap_or(u64::MAX);
+                    Batch {
+                        width: crate::focus::window(budget, headroom, unit, g.focus.fetch_batch),
+                        max_bytes: crate::focus::window_bytes(budget),
+                        thumb_unit: unit,
+                    }
+                }
+            };
+            let ids: Vec<_> = if fg { foreground } else { background }
+                .into_iter()
+                .take(batch.width)
+                .collect();
+            (g.request()?, g.focus.revision, ids, fg, batch)
+        };
+        let readers = ids
+            .iter()
+            .map(|&id| self.current_reader_for(request.clone(), id))
+            .collect::<Result<Vec<_>>>()?;
+        let mut parts = Vec::new();
+        for (reader, current) in &readers {
+            if reader
+                .snapshot(&*self.resume(&request)?)?
+                .file
+                .thumb
+                .is_some()
+            {
+                parts.push((reader, Part::Thumb, current));
+            }
+        }
+        if self.resume(&request)?.focus.owner.as_deref() != Some(owner) {
+            return Err(SsyncError::Cancelled);
+        }
+        self.prefetch_parts(&request, &parts, &mut 0, batch)?;
+        let mut out = Vec::new();
+        for (id, (reader, current)) in ids.iter().zip(&readers) {
+            let has_thumb = {
+                let g = self.resume(current)?;
+                if g.focus.owner.as_deref() != Some(owner) {
+                    return Err(SsyncError::Cancelled);
+                }
+                reader.snapshot(&g)?.file.thumb.is_some()
+            };
+            let (bytes, failed) = if has_thumb {
+                match reader.blob(current, Part::Thumb, &mut 0) {
+                    Ok(bytes) => (Some(bytes), false),
+                    Err(FetchError::File(_)) => (None, true),
+                    Err(FetchError::Call(e)) => return Err(e),
+                }
+            } else {
+                (None, false)
+            };
+            self.resume(current)?;
+            out.push(crate::focus::ThumbnailResult {
+                id: hex::encode(id),
+                revision,
+                bytes,
+                failed,
+            });
+        }
+        let mut g = self.resume(&request)?;
+        if !ids.is_empty() {
+            g.focus.thumb_fair.served(foreground_tier);
+        }
+        if g.focus.owner.as_deref() != Some(owner) {
+            return Err(SsyncError::Cancelled);
+        }
+        for (_, current) in &readers {
+            g.check_scope(&current.scope)?;
+        }
+        if g.focus.revision == revision {
+            g.focus.thumbnails.retain(|d| !ids.contains(&d.id));
+        }
+        Ok(out)
+    }
+
+    pub fn thumbnail(&self, id: String) -> Result<Option<Vec<u8>>> {
+        let (reader, request) = self.current_reader(&id, 0)?;
+        if reader
+            .snapshot(&*self.resume(&request)?)?
+            .file
+            .thumb
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let result = reader
+            .blob(&request, Part::Thumb, &mut 0)
+            .map(Some)
+            .map_err(Into::into);
+        self.finish(&request, result)
+    }
+    pub fn export_file(&self, id: String, dest_path: String) -> Result<()> {
+        self.export_with_width(id, dest_path, 1)
+    }
+
+    /// Like `export_file`, with bounded concurrent fetches and ordered writes.
+    pub fn export_file_parallel(&self, id: String, dest_path: String) -> Result<()> {
+        self.export_with_width(id, dest_path, EXPORT_READAHEAD)
+    }
+
+    fn export_with_width(&self, id: String, dest_path: String, width: usize) -> Result<()> {
+        let reader = self.open_file(id)?;
+        let g = reader.guard()?;
+        let roots = [
+            crate::export::identity(&g.0.locks[0].dir)?,
+            crate::export::identity(&g.cache_fd)?,
+        ];
+        let mut request = g.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+        let mut dest = crate::export::Destination::create(Path::new(&dest_path), roots)?;
+        drop(g);
+        let result = reader
+            .whole(&request, dest.file(), &mut 0, width)
+            .map_err(Into::into);
+        let result = self.finish(&request, result);
+        dest.finish(result)
+    }
+}

@@ -1,0 +1,12 @@
+
+io.acaz.ssync.SafWideFolderCursorCancelDeviceTest:INSTRUMENTATION_STATUS: synthetic_tree_grant=picker
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: wideCursorCancel=opened=1 closed=1 admitted=512 pulled=512 peakResident=256 appNativeHeap=16603056 appJavaUsed=11295584 providerJavaUsed=9228960 providerNativeHeap=5511424
+INSTRUMENTATION_STATUS_CODE: 2
+.
+
+Time: 2.033
+
+OK (1 test)
+
+

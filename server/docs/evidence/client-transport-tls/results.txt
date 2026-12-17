@@ -1,0 +1,28 @@
+PASS  control: stock-webpki gate (unmodified a5e0d5f5, full valid private chain)
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_TLSV1_ALERT_UNKNOWN_CA": 4} requests=0 upstream_streams=0
+PASS  control: stock-webpki gate, stock binary ignores SSYNC_TEST_TRUST_ROOT_PEM=rootA
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_TLSV1_ALERT_UNKNOWN_CA": 4} requests=0 upstream_streams=0
+PASS  control: test-trust build, env unset (stays on WebPKI)
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_TLSV1_ALERT_UNKNOWN_CA": 4} requests=0 upstream_streams=0
+PASS  control: wrong-root (trust=rootB)
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_TLSV1_ALERT_UNKNOWN_CA": 4} requests=0 upstream_streams=0
+PASS  control: wrong-host (leaf SAN=IP:127.0.0.2,DNS:wrong-host.invalid; dial 127.0.0.1)
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_SSL/TLS_ALERT_BAD_CERTIFICATE": 4} requests=0 upstream_streams=0
+PASS  control: wrong-host (valid leaf IP:127.0.0.1; dial name "localhost")
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_SSL/TLS_ALERT_BAD_CERTIFICATE": 4} requests=0 upstream_streams=0
+PASS  control: incomplete chain (leaf only, intermediate withheld)
+    CONTROL PASS expect=tls-reject exit=1 tls_handshakes_ok=0 tls_client_errors=4 tls_error_codes={"ERR_SSL_TLSV1_ALERT_UNKNOWN_CA": 4} requests=0 upstream_streams=0
+PASS  control: trust=intermediate only (not a self-signed root; rustls accepts any trust anchor)
+    CONTROL PASS expect=accept exit=0 tls_handshakes_ok=2 tls_client_errors=0 tls_error_codes={} requests=3 upstream_streams=3
+PASS  control: trust file not a certificate (fails closed before dialing)
+    CONTROL PASS expect=no-dial exit=1 tls_handshakes_ok=0 tls_client_errors=0 tls_error_codes={} requests=0 upstream_streams=0
+PASS  control: positive control: trust=rootA, leaf+intermediate served, dial 127.0.0.1
+    CONTROL PASS expect=accept exit=0 tls_handshakes_ok=2 tls_client_errors=0 tls_error_codes={} requests=3 upstream_streams=3
+PASS  workload tls-h2
+    WORKLOAD tls-h2 PASS: c1 48/48 files 6566976 B mismatches=0; c2 48/48 files 6566976 B mismatches=0; alpn={'h2': 15} tls={'TLSv1.3': 15} handshakes=15 downstream_sessions=15 max_conc_conns=2 requests=407 upstream_streams=407 replies=407 max_inflight=15 upstream='HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN' upstream_sessions=1 methods={"GET": 306, "POST": 4, "PUT": 97} statuses={"200": 306, "201": 101} req_bytes=13157477 resp_bytes=39467772 transport_errors=0
+PASS  workload tls-h1
+    WORKLOAD tls-h1 PASS: c1 48/48 files 6566976 B mismatches=0; c2 48/48 files 6566976 B mismatches=0; alpn={'http/1.1': 85} tls={'TLSv1.3': 85} handshakes=85 downstream_sessions=0 max_conc_conns=14 requests=407 upstream_streams=407 replies=407 max_inflight=13 upstream='HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN' upstream_sessions=1 methods={"GET": 306, "POST": 4, "PUT": 97} statuses={"200": 306, "201": 101} req_bytes=13157477 resp_bytes=39467772 transport_errors=0
+PASS  429 pressure tls-h2
+    PRESSURE tls-h2 PASS: cli_import_exit=1 cli_rate_limited_msg=True probe=h2c_pressure_result=PASS jobs=8 attempted=32 ok=3 rate_limited=20 upload_busy=8 other_err=1 admission_floor_nonzero_hits=28 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=153 post_recovery=Created proxy_statuses={"200": 6, "201": 10, "429": 57} alpn={'h2': 4} transport_errors=4 upstream_goaways=9 server_ops={"active_uploads": 0, "audit_dropped_total": 0, "disk_available_bytes": 2382935945216, "disk_sample_age_s": 7, "disk_state": "ok", "disk_warning_bytes": 1073741824, "rate_rejections_total": 43, "schema": 1, "scrub_enabled": false, "upload_limit": 4, "upload_rejections_total": 14}
+PASS  429 pressure tls-h1
+    PRESSURE tls-h1 PASS: cli_import_exit=1 cli_rate_limited_msg=True probe=h2c_pressure_result=PASS jobs=8 attempted=32 ok=2 rate_limited=22 upload_busy=8 other_err=0 admission_floor_nonzero_hits=30 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=63 post_recovery=Created proxy_statuses={"200": 6, "201": 9, "429": 58} alpn={'http/1.1': 17} transport_errors=0 upstream_goaways=11 server_ops={"active_uploads": 0, "audit_dropped_total": 0, "disk_available_bytes": 2382933434368, "disk_sample_age_s": 7, "disk_state": "ok", "disk_warning_bytes": 1073741824, "rate_rejections_total": 44, "schema": 1, "scrub_enabled": false, "upload_limit": 4, "upload_rejections_total": 14}

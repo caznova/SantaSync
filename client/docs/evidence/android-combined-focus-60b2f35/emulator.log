@@ -1,0 +1,95 @@
+INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A)
+INFO         | Graphics backend: gfxstream
+INFO         | Found systemPath /Users/acaz/Library/Android/sdk/system-images/android-36/default/arm64-v8a/
+INFO         | Saving last run QEMU version for the AVD to 2
+INFO         | Guest usage of host flag 'VulkanVirtualQueue' will be ignored.
+INFO         | Guest GLES Driver: Auto (ext controls)
+INFO         | emuglConfig_init: vulkan_mode_selected:host gles_mode_selected:host
+WARNING      | API level '36' requires GLES 3.1, please consider using 'software' rendering mode or GuestAngle for better compatibility and stability. Hardware rendering for OpenGL is deprecated on macOS.
+INFO         | Checking system compatibility:
+INFO         |   Checking: hasSufficientDiskSpace
+INFO         |      Ok: Disk space requirements to run avd: `ssync-combined-api36` are met
+INFO         |   Checking: hasSufficientHwGpu
+INFO         |      Ok: Hardware GPU requirements to run avd: `ssync-combined-api36` are passed
+INFO         |   Checking: hasSufficientSystem
+INFO         |      Ok: System requirements to run avd: `ssync-combined-api36` are met
+INFO         | Storing crashdata in: /tmp/android-acaz/emu-crash-37.3.10.db, detection is enabled for process: 84226
+INFO         | Initializing gfxstream backend
+INFO         | startOpenglesRendererImpl: gpu info
+INFO         | 
+INFO         | Setting ICD filenames for the loader = /Users/acaz/Library/Android/sdk/emulator/lib64/vulkan/libkosmickrisp_icd.json
+INFO         | SharedLibrary::open for [/Users/acaz/Library/Android/sdk/emulator/qemu/darwin-aarch64/lib64/vulkan/libvulkan.dylib]
+INFO         | Added library: /Users/acaz/Library/Android/sdk/emulator/qemu/darwin-aarch64/lib64/vulkan/libvulkan.dylib
+INFO         | Enabling Vulkan portability.
+INFO         | Selecting Vulkan device: Apple M1 Ultra, Version: 1.4.363
+INFO         | Using Vulkan externalMemoryMode: Metal for VkEmulation
+INFO         | Format VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 does not support YCbCr sampler conversion
+INFO         | Format VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16 does not support YCbCr sampler conversion
+INFO         | Initializing VkEmulation features:
+INFO         |     glInteropSupported: false
+INFO         |     useDeferredCommands: true
+INFO         |     createResourceWithRequirements: true
+INFO         |     useVulkanComposition: false
+INFO         |     useVulkanNativeSwapchain: false
+INFO         |     enable guestRenderDoc: false
+INFO         |     enable Ycbcr emulation: false
+INFO         |     guestVulkanOnly: false
+INFO         |     useDedicatedAllocations: false
+INFO         |     guestVulkanMaxApiVersion: 1.3.0
+INFO         |     enableProtectedMemoryEmulation: false
+INFO         |     VulkanDisableShaderFloatControls2: disabled ((vk_util::extensionSupported(mDeviceInfo.extensions, VK_KHR_SHADER_FLOAT_CONTROLS_2_EXTENSION_NAME) || mDeviceInfo.physdevProps.apiVersion >= VK_API_VERSION_1_4) && mDeviceInfo.physdevProps.vendorID == 0x1010)
+INFO         | Graphics Adapter Vendor Google (Apple)
+INFO         | Graphics Adapter Android Emulator OpenGL ES Translator (Apple M1 Ultra)
+INFO         | Graphics API Version OpenGL ES 3.0 (4.1 Metal - 91.7)
+INFO         | Graphics API Extensions GL_OES_EGL_sync GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_depth24 GL_OES_depth32 GL_OES_element_index_uint GL_OES_texture_float GL_OES_texture_float_linear GL_OES_compressed_paletted_texture GL_OES_compressed_ETC1_RGB8_texture GL_OES_depth_texture GL_OES_texture_npot GL_OES_rgb8_rgba8 GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_EXT_texture_format_BGRA8888 GL_APPLE_texture_format_BGRA8888 
+INFO         | Graphics Device Extensions N/A
+INFO         | Disabling sparse binding feature support
+INFO         | Sending adb public key [QAAAAPG6TmrvCb14zjbD0sTAT71SJv/TdKY4YyIAWZwLmGfrrc6xRelylevu653V3AW4fFMVxRgm686PLeTU5+Kxy6bfNVi1dYZdawDovJ2/XatsRAA2UcEbXLwg/xmLnZWfiGBoLMP9Hv9zPllrnWxcIaMMZJUGgSC5WnytgGs/+8qqpIp+jRWmrJX5gJaAjkdiMK5y6bqdi8gjWDIaVqvZH3qBjqnhbbQpGkR2kbehmfWK5t62P8m8MGwO0bgiORLFVh2fG48MJ36gkEClzhZU3S5wExuhEvxygTPW9tI8Tjjfmterj7Pjzyh645+pdWjkbtXpFUat8QGl79c5pkZV3WZmv8jHPPDlA2gRh2gkOSh+6tE9SdhitWAebFOdNN1cZFPGB0ZJ8Za2wvSpi/vAIg/s3+h8ywyoGktiU4lRGmHhFRYo0zLcj0BSK8uQbRg6ZugIK6Xrx+O3iokhezAzE9ltvUUMncBa5+Hsr/OZW1OKoCmDe25yClpZBHx2CFwITNhdnxpsHAsoPp1ozK6Ws+7dvuUquc2c7ron9Xw/vpVQqoOfRlq/V/EpjblzkGamu0ZjPnTRLfInIhiL5uZ7iAXSWR6OiEWDiimNqzYU6fCpPrmMl5LlVZb128FqFSIOecEfUzgi/iLJv0wqgudR3tJgZyKiTPhPsfmxV6ivqJdjjd0FdQEAAQA= acaz@unknown]
+INFO         | Userspace boot properties:
+INFO         |   androidboot.boot_devices=a003600.virtio_mmio
+INFO         |   androidboot.dalvik.vm.heapsize=576m
+INFO         |   androidboot.debug.hwui.renderer=skiagl
+INFO         |   androidboot.debug.sf.nobootanimation=1
+INFO         |   androidboot.hardware=ranchu
+INFO         |   androidboot.hardware.gltransport=pipe
+INFO         |   androidboot.hardware.vulkan=ranchu
+INFO         |   androidboot.logcat=*:V
+INFO         |   androidboot.opengles.version=196608
+INFO         |   androidboot.qemu=1
+INFO         |   androidboot.qemu.adb.pubkey=QAAAAPG6TmrvCb14zjbD0sTAT71SJv/TdKY4YyIAWZwLmGfrrc6xRelylevu653V3AW4fFMVxRgm686PLeTU5+Kxy6bfNVi1dYZdawDovJ2/XatsRAA2UcEbXLwg/xmLnZWfiGBoLMP9Hv9zPllrnWxcIaMMZJUGgSC5WnytgGs/+8qqpIp+jRWmrJX5gJaAjkdiMK5y6bqdi8gjWDIaVqvZH3qBjqnhbbQpGkR2kbehmfWK5t62P8m8MGwO0bgiORLFVh2fG48MJ36gkEClzhZU3S5wExuhEvxygTPW9tI8Tjjfmterj7Pjzyh645+pdWjkbtXpFUat8QGl79c5pkZV3WZmv8jHPPDlA2gRh2gkOSh+6tE9SdhitWAebFOdNN1cZFPGB0ZJ8Za2wvSpi/vAIg/s3+h8ywyoGktiU4lRGmHhFRYo0zLcj0BSK8uQbRg6ZugIK6Xrx+O3iokhezAzE9ltvUUMncBa5+Hsr/OZW1OKoCmDe25yClpZBHx2CFwITNhdnxpsHAsoPp1ozK6Ws+7dvuUquc2c7ron9Xw/vpVQqoOfRlq/V/EpjblzkGamu0ZjPnTRLfInIhiL5uZ7iAXSWR6OiEWDiimNqzYU6fCpPrmMl5LlVZb128FqFSIOecEfUzgi/iLJv0wqgudR3tJgZyKiTPhPsfmxV6ivqJdjjd0FdQEAAQA= acaz@unknown
+INFO         |   androidboot.qemu.avd_name=ssync-combined-api36
+INFO         |   androidboot.qemu.camera_hq_edge_processing=0
+INFO         |   androidboot.qemu.camera_protocol_ver=1
+INFO         |   androidboot.qemu.cpuvulkan.version=4206592
+INFO         |   androidboot.qemu.gltransport.drawFlushInterval=800
+INFO         |   androidboot.qemu.gltransport.name=pipe
+INFO         |   androidboot.qemu.hwcodec.avcdec=2
+INFO         |   androidboot.qemu.hwcodec.hevcdec=2
+INFO         |   androidboot.qemu.hwcodec.vpxdec=2
+INFO         |   androidboot.qemu.settings.system.screen_off_timeout=2147483647
+INFO         |   androidboot.qemu.skin=320x640
+INFO         |   androidboot.qemu.virtiowifi=1
+INFO         |   androidboot.qemu.vsync=60
+INFO         |   androidboot.serialno=EMULATOR37X3X10X0
+INFO         |   androidboot.vbmeta.digest=1a759cc54d5b9866fccc723e8048c021930dea212b3f85aad7e5428953efb5d7
+INFO         |   androidboot.vbmeta.hash_alg=sha256
+INFO         |   androidboot.vbmeta.size=6848
+INFO         |   androidboot.veritymode=enforcing
+INFO         | Monitoring duration of emulator setup.
+INFO         | Activated packet streamer for uwb emulation
+INFO         | Activated packet streamer for bluetooth emulation
+INFO         | Successfully initialized netsim WiFi
+INFO         | Setting display: 0 configuration to: 320x640, dpi: 160x160 
+INFO         | setDisplayActiveConfig: id:0, 320x640
+INFO         | emulatorSetupEnvironment: Environment scene is not required
+USER_INFO    | Emulator is performing a full startup. This may take upto two minutes, or more.
+INFO         | Boot completed in 27331 ms
+INFO         | Increasing screen off timeout, logcat buffer size to 2M.
+INFO         | Wait for emulator (pid 84226) 20 seconds to shutdown gracefully before kill;you can set environment variable ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL(in seconds) to change the default value (20 seconds)
+
+USER_INFO    | Snapshots have been disabled by the user, save request is ignored.
+INFO         | Saving snapshot 'default_boot' took 0 ms
+WARNING      | Emulator client has not yet been configured.. Call configure me first!
+INFO         | removeAll
+WARNING      | Netsim Wifi dns:///localhost:59857 is gone due to Stream removed (CANCELLED)
+INFO         | ipv6:%5B::1%5D:59857: Got goaway [2] err=UNAVAILABLE:GOAWAY received; Error code: 2; Debug Text: Cancelling all calls {http2_error:2}

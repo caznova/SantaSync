@@ -1,0 +1,27 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedLoadDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.MixedLoadDeviceTest:
+INSTRUMENTATION_STATUS: test=mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: mixedLoadCheckpoint=focus=A->B accepted; upload=Running:0; export=Done:4194341 err=null; pinA=Partial; pinB=None; pinDownloaded=4194350
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: mixedLoadFinal=upload=Done:4194341; export=Done:4194341:4194341; pinA=Full; pinB=Full; thumbFocusedBytes=3718; thumbCachedBytes=3718
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedLoadDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 2.389
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

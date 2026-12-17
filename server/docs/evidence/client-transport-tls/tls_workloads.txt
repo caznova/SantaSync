@@ -1,0 +1,90 @@
+
+=== Workload tls-h2: two devices, concurrent upload+download, byte checks ===
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:61344
+[A init] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1633
+  Store this recovery key for vault be6dc3dd17c7d98b08e94b39e9e76f44 somewhere safe; it is shown only once:
+  <recovery-key-redacted>
+[A import c1 --jobs 8] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=2751
+  progress files=0/48 bytes=0/6566976 bytes_per_second=0
+  import files=48 bytes_read=6566976 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=7 files_acked=48 bytes=6566976 thumbnails=0 source_files_confirmed=48 all_source_paths_confirmed=true restore_verified=false
+[B join] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1630
+  sync head_seq=2 applied_records=2 rejected_records=0 changed=true
+  joined vault be6dc3dd17c7d98b08e94b39e9e76f44
+[B sync] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1573
+  sync head_seq=2 applied_records=0 rejected_records=0 changed=false
+[A import c2 --jobs 8 (concurrent)] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=3206
+  progress files=0/48 bytes=0/6566976 bytes_per_second=0
+  import files=48 bytes_read=6566976 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=7 files_acked=48 bytes=6566976 thumbnails=0 source_files_confirmed=48 all_source_paths_confirmed=true restore_verified=false
+[B get c1 --jobs 8 (concurrent)] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=3769
+  get jobs=8 restored=48 verified_skipped=0
+concurrent_window_ms=3769
+[B sync] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1586
+  sync head_seq=4 applied_records=2 rejected_records=0 changed=true
+[B get c2 --jobs 8] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=3450
+  get jobs=8 restored=48 verified_skipped=0
+[B verify --deep] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=4400
+  verify files=96 bytes=13133952 blob_refs=96 bad_files=0 rejected_records=0
+[A scrub] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=4432
+  verify files=96 bytes=13133952 blob_refs=96 bad_files=0 rejected_records=0
+[A status] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1632
+  server=https://127.0.0.1:61344/v1
+  head_seq=4
+  indexed_seq=4
+  files=96
+  directories=14
+  total_bytes=13133952
+  pinned_bytes=0
+  cache_bytes=0
+  thumb_bytes=0
+  index_bytes=770048
+  vault_id=be6dc3dd17c7d98b08e94b39e9e76f44
+SUMMARY {"mode":"tls-h2","tls_handshakes_ok":15,"tls_client_errors":0,"tls_error_codes":{},"downstream_alpn":{"h2":15},"downstream_tls_versions":{"TLSv1.3":15},"downstream_sessions":15,"downstream_requests":407,"max_inflight_requests":15,"max_concurrent_downstream_connections":2,"upstream_sessions":1,"upstream_goaways":0,"upstream_streams":407,"upstream_protocol":"HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","replies":407,"transport_errors":0,"methods":{"GET":306,"PUT":97,"POST":4},"statuses":{"200":306,"201":101},"request_bytes":13157477,"response_bytes":39467772}
+SUMMARY_JSON {"downstream_alpn": {"h2": 15}, "downstream_requests": 407, "downstream_sessions": 15, "downstream_tls_versions": {"TLSv1.3": 15}, "max_concurrent_downstream_connections": 2, "max_inflight_requests": 15, "methods": {"GET": 306, "POST": 4, "PUT": 97}, "mode": "tls-h2", "replies": 407, "request_bytes": 13157477, "response_bytes": 39467772, "statuses": {"200": 306, "201": 101}, "tls_client_errors": 0, "tls_error_codes": {}, "tls_handshakes_ok": 15, "transport_errors": 0, "upstream_goaways": 0, "upstream_protocol": "HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN", "upstream_sessions": 1, "upstream_streams": 407}
+server_stats {"blob_bytes": 13138368, "blob_count": 96, "log_head": 4, "ops": {"active_uploads": 0, "audit_dropped_total": 0, "disk_available_bytes": 2382945521664, "disk_sample_age_s": 26, "disk_state": "ok", "disk_warning_bytes": 1073741824, "rate_rejections_total": 0, "schema": 1, "scrub_enabled": false, "upload_limit": null, "upload_rejections_total": 0}}
+WORKLOAD tls-h2 PASS: c1 48/48 files 6566976 B mismatches=0; c2 48/48 files 6566976 B mismatches=0; alpn={'h2': 15} tls={'TLSv1.3': 15} handshakes=15 downstream_sessions=15 max_conc_conns=2 requests=407 upstream_streams=407 replies=407 max_inflight=15 upstream='HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN' upstream_sessions=1 methods={"GET": 306, "POST": 4, "PUT": 97} statuses={"200": 306, "201": 101} req_bytes=13157477 resp_bytes=39467772 transport_errors=0
+
+=== Workload tls-h1: two devices, concurrent upload+download, byte checks ===
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:61505
+[A init] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1800
+  Store this recovery key for vault fb668a2d2ac753d28fd14eaac63ffcfa somewhere safe; it is shown only once:
+  <recovery-key-redacted>
+[A import c1 --jobs 8] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=3035
+  progress files=0/48 bytes=0/6566976 bytes_per_second=0
+  import files=48 bytes_read=6566976 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=7 files_acked=48 bytes=6566976 thumbnails=0 source_files_confirmed=48 all_source_paths_confirmed=true restore_verified=false
+[B join] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1680
+  sync head_seq=2 applied_records=2 rejected_records=0 changed=true
+  joined vault fb668a2d2ac753d28fd14eaac63ffcfa
+[B sync] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1605
+  sync head_seq=2 applied_records=0 rejected_records=0 changed=false
+[A import c2 --jobs 8 (concurrent)] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=3362
+  progress files=0/48 bytes=0/6566976 bytes_per_second=0
+  import files=48 bytes_read=6566976 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=7 files_acked=48 bytes=6566976 thumbnails=0 source_files_confirmed=48 all_source_paths_confirmed=true restore_verified=false
+[B get c1 --jobs 8 (concurrent)] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=4155
+  get jobs=8 restored=48 verified_skipped=0
+concurrent_window_ms=4156
+[B sync] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1631
+  sync head_seq=4 applied_records=2 rejected_records=0 changed=true
+[B get c2 --jobs 8] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=3813
+  get jobs=8 restored=48 verified_skipped=0
+[B verify --deep] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=4383
+  verify files=96 bytes=13133952 blob_refs=96 bad_files=0 rejected_records=0
+[A scrub] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=4305
+  verify files=96 bytes=13133952 blob_refs=96 bad_files=0 rejected_records=0
+[A status] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1592
+  server=https://127.0.0.1:61505/v1
+  head_seq=4
+  indexed_seq=4
+  files=96
+  directories=14
+  total_bytes=13133952
+  pinned_bytes=0
+  cache_bytes=0
+  thumb_bytes=0
+  index_bytes=770048
+  vault_id=fb668a2d2ac753d28fd14eaac63ffcfa
+SUMMARY {"mode":"tls-h1","tls_handshakes_ok":85,"tls_client_errors":0,"tls_error_codes":{},"downstream_alpn":{"http/1.1":85},"downstream_tls_versions":{"TLSv1.3":85},"downstream_sessions":0,"downstream_requests":407,"max_inflight_requests":13,"max_concurrent_downstream_connections":14,"upstream_sessions":1,"upstream_goaways":0,"upstream_streams":407,"upstream_protocol":"HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","replies":407,"transport_errors":0,"methods":{"GET":306,"PUT":97,"POST":4},"statuses":{"200":306,"201":101},"request_bytes":13157477,"response_bytes":39467772}
+SUMMARY_JSON {"downstream_alpn": {"http/1.1": 85}, "downstream_requests": 407, "downstream_sessions": 0, "downstream_tls_versions": {"TLSv1.3": 85}, "max_concurrent_downstream_connections": 14, "max_inflight_requests": 13, "methods": {"GET": 306, "POST": 4, "PUT": 97}, "mode": "tls-h1", "replies": 407, "request_bytes": 13157477, "response_bytes": 39467772, "statuses": {"200": 306, "201": 101}, "tls_client_errors": 0, "tls_error_codes": {}, "tls_handshakes_ok": 85, "transport_errors": 0, "upstream_goaways": 0, "upstream_protocol": "HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN", "upstream_sessions": 1, "upstream_streams": 407}
+server_stats {"blob_bytes": 13138368, "blob_count": 96, "log_head": 4, "ops": {"active_uploads": 0, "audit_dropped_total": 0, "disk_available_bytes": 2382498480128, "disk_sample_age_s": 27, "disk_state": "ok", "disk_warning_bytes": 1073741824, "rate_rejections_total": 0, "schema": 1, "scrub_enabled": false, "upload_limit": null, "upload_rejections_total": 0}}
+WORKLOAD tls-h1 PASS: c1 48/48 files 6566976 B mismatches=0; c2 48/48 files 6566976 B mismatches=0; alpn={'http/1.1': 85} tls={'TLSv1.3': 85} handshakes=85 downstream_sessions=0 max_conc_conns=14 requests=407 upstream_streams=407 replies=407 max_inflight=13 upstream='HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN' upstream_sessions=1 methods={"GET": 306, "POST": 4, "PUT": 97} statuses={"200": 306, "201": 101} req_bytes=13157477 resp_bytes=39467772 transport_errors=0

@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ssync-format",
+    "crates/ssync-net",
+    "crates/ssync-testserver",
+    "crates/ssync-core",
+    "crates/ssync-writer",
+    "crates/ssync-cli",
+    "crates/ssync-ffi",
+]
+
+# On-wire deadline tests seal/authenticate the original multi-MiB payloads.
+# Unoptimized format/AEAD monomorphizations dominate the Blob successor drain
+# under contention (seconds in seal_chunk alone). Keep that real work inside
+# the unchanged 2s bounds, but compile the format implementation as in release.
+# Core/transport/fixtures stay unoptimized; debug info and checks remain on.
+[profile.test.package.ssync-format]
+opt-level = 3
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+
+# Versions checked against crates.io on 2026-11-24. Crates use `{ workspace = true }`.
+[workspace.dependencies]
+ssync-format = { path = "crates/ssync-format" }
+ssync-net = { path = "crates/ssync-net" }
+ssync-testserver = { path = "crates/ssync-testserver" }
+ssync-core = { path = "crates/ssync-core" }
+ssync-writer = { path = "crates/ssync-writer" }
+
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+axum = "0.8.9"
+blake3 = "1.8.7"
+bytes = "1.12.2"
+chacha20poly1305 = "0.11.0"
+clap = { version = "4.6.9", features = ["derive", "env"] }
+data-encoding = "2.11.1"
+hex = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+proptest = "1.12.0"
+prost = "0.14.6"
+rand = "0.10.4"
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tracing = "0.1.44"
+# Content-Encoding must remain visible to the wire validator. Cargo unifies
+# features across the client and the fixture/CLI test agents.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+unicode-normalization = "0.1.26"
+uniffi = "0.32.2"
+zeroize = { version = "1.9.2", features = ["derive"] }

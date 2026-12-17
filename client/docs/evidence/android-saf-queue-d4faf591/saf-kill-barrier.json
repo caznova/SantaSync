@@ -1,0 +1,9 @@
+{
+  "arm_ack_threshold": 4,
+  "distinct_acks_at_held_put": 4,
+  "distinct_paths_with_201": 4,
+  "fresh_running_receipt": "6e218fa2aca4fe5ca9424b6d5ee81dbd",
+  "journaled_bytes": 16777216,
+  "owned_pid": 3115,
+  "kill_command_succeeded": true
+}

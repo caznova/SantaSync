@@ -1,0 +1,15 @@
+phase3_real exit=0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running tests/phase3_real.rs (/Users/acaz/projects/sSync-server/.worktrees/task_tmxced7sz/target/ct-export/client-target/debug/deps/phase3_real-dbd6e2c1c5b91762)
+
+running 2 tests
+disk warning: state unknown -> ok
+single-connection multiplex passed; health revision=Some(3), stats revision=Some(3), ops=false, batch put=Ok(BatchPutResult { created: 1, existing: 0, bytes_stored: 4 }), fetch succeeded=true
+single-connection multiplex passed; health revision=Some(3), stats revision=Some(3), ops=true, batch put=Ok(BatchPutResult { created: 1, existing: 0, bytes_stored: 4 }), fetch succeeded=true
+framed blob: pre-negotiated and fresh H2C readers returned 16777262 exact bytes
+test real_server_ops_on ... ok
+framed blob: pre-negotiated and fresh H2C readers returned 16777262 exact bytes
+test real_server_ops_off ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+

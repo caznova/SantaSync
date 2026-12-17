@@ -1,0 +1,128 @@
+# Focused software-only gates at 3e29cc7 (offline, loopback/in-process)
+
+Server source: 3e29cc7a9108e350cc5dbaf12f37f6a8b5474d6d (zero changes under crates/)
+Cargo.lock sha256: 3d5c3861ebc87017b9ef09e63680ea07329c8494a2cec15ff54cd3537ea46a14
+Host: Darwin 27.0.0 arm64
+Toolchain: rustc 1.94.1 (e408947bf 2026-03-25) (Homebrew) / cargo 1.94.1 (Homebrew)
+Scope: Offline software-only verification. Does NOT qualify native Linux NVMe,
+power-loss durability, mounted quotas, production proxy/TLS, or LAN scale.
+
+## Commands and results
+
+1. Formatting check:
+   $ nice -n 15 cargo fmt --check
+   exit=0
+
+2. Workspace clippy (all targets, deny warnings, locked + offline):
+   $ nice -n 15 cargo clippy --locked --offline -j4 --workspace --all-targets -- -D warnings
+   exit=0 (0 warnings)
+
+3. Transport unit suite (HTTP/1.1 + h2c listener, framing, idle/slowloris, 429->GOAWAY graceful shutdown):
+   $ nice -n 15 cargo test --locked --offline -j4 -p ssync-server --lib transport::tests
+   exit=0 — 34 passed; 0 failed; 0 ignored (0.06s)
+   Includes: http2_connection_close_header_triggers_graceful_shutdown,
+             http2_requests_multiplex_and_carry_no_connection_headers,
+             one_tcp_listener_serves_http1_and_h2c,
+             http2_flow_control_stall_times_out_and_releases_response_permit,
+             http2_stalled_body_closes_the_connection_after_the_idle_deadline.
+
+4. Packfile lifecycle / reclaim cutpoint unit suite (software-level reservation & crash cutpoints):
+   $ nice -n 15 cargo test --locked --offline -j4 -p ssync-server --lib packfile::lifecycle::tests
+   exit=0 — 18 passed; 0 failed; 0 ignored (9.56s)
+   Includes: every_crash_cutpoint_reopens_to_the_same_live_set_and_the_reclaim_can_resume,
+             crash_during_the_copy_beside_an_unfenced_upload_reopens_cleanly,
+             an_abandoned_copy_beside_an_unfenced_upload_then_a_crash_reopens_cleanly,
+             interrupted_reservation_publication_poisoned_until_restart,
+             startup_removes_a_retired_leftover_and_scanners_never_open_a_retired_segment,
+             two_uncommitted_segments_without_a_reservation_row_still_refuse.
+
+5. End-to-end interrupt matrix (loopback subprocess SIGKILL, proxy sever, stall, dropped clients):
+   $ nice -n 15 cargo test --locked --offline -j4 -p ssync-server --test interrupt_matrix
+   exit=0 — 6 passed; 0 failed; 0 ignored (5.09s)
+   Cases: kill_under_pressure_then_full_reread,
+          loose_put_kill_preserves_acknowledged_bytes_and_retries,
+          proxy_severed_midflight_is_a_lost_reply_not_a_fault,
+          stalled_process_resumes_coherently,
+          dropped_clients_settle_by_retry,
+          kill_behind_proxy_combined_leg.
+
+6. deploy/test-offline.py follow-up — FAIL, exit 1 (Docker Desktop 29.9.3/aarch64, desktop-linux).
+   Worktree 087b036 differs from 3e29cc7 only in docs/evidence. Fresh Dockerfile release build
+   compiled ssync-server (26.70s); local image ID sha256:8bd2d9256c7687dd9659594bdb942557344f607b15b03c922e6378678450c239
+   (no registry RepoDigest). Isolated SSYNC_IMAGE in place of ssync-server:local; no retag of local.
+   Native binary: cargo build --locked --offline --release -p ssync-server, scratch target.
+   From deploy/: TMPDIR=$S/run SSYNC_IMAGE=ssync-server:offlinequal-087b036 SSYNC_TEST_BIN=$S/target/release/ssync-server python3 -u test-offline.py
+   S=/tmp/offlinequal-2662. Private ssync-offline-3591 Compose project, fresh temporary vault,
+   copied deployment config, ephemeral native loopback port, standalone container with network none.
+   No production mounts, published Docker ports or actual supervisor operations.
+
+   Reached: native startup; 201 on vault/log/blob writes; live native backup refused LOCK without
+   destination; clean native shutdown; backup and verify rejected mismatched engine; container emitted
+   listening banner; absent Docker endpoint refused backup without destination/staging tree.
+   Failed line 85: expected live container LOCK refusal, got exit 0, 'verified blobs=1 bytes=3 log_head=1 problems=0'.
+   Server stderr: 'cannot bind control socket' / 'Invalid argument (os error 22)'. The listening banner
+   precedes binding /data/control.sock (main.rs:230-256); the process exited, releasing LOCK. During
+   cleanup docker stop then reported 'No such container' (--rm). Not evidence of a verify lock bypass.
+   Isolated startup probe: same image with fresh short /tmp/oq.XXXXXX bind also printed listening,
+   reported EINVAL and exited. With --tmpfs /data:uid=10001,gid=10001,mode=0700 it stayed running at
+   the 2s check. Not a substitute pass: host and VM access to the same vault is integral to this suite.
+   No explicit skips. Lines 88-245 NOT RUN after failure: independent VM holder, simultaneous host/VM
+   copy locks, successful backup/restore-check/restore and overwrite refusal, Compose stop/recovery
+   and damaged-tail preservation, native verify/supervisor/backup staging and mode guards, writable
+   aliases, nested volume, separate journal mount, missing tmp and cross-filesystem startup checks.
+   No server change: non-allocation control socket failures are intentionally fatal. Re-run on a shared
+   data filesystem supporting the owner-only Unix socket before qualifying these paths.
+   Cleanup: temporary test tree gone, no task containers, volumes, networks or Compose project left;
+   removed probe containers by ID, probe directory, digest-checked private image tag and scratch build.
+   No shared Docker prune or build cache purge.
+
+7. deploy/test-offline.py readiness fix & Linux-only volume fixture follow-up (starting from 5d28eb9).
+   Zero changes under crates/ (required control.sock bind stays fatal; live-lock assertions unchanged).
+   Same isolated server image sha256:8bd2d9256c7687dd9659594bdb942557344f607b15b03c922e6378678450c239
+   tagged privately as ssync-server:offlineready-5d28eb9 (no retag of ssync-server:local).
+   Native macOS binary rebuilt in scratch target: cargo build --locked --offline -j4 --release -p ssync-server.
+
+   a) Focused early-exit & readiness regression (deploy/test-offline-readiness.py):
+      - macOS host: python3 deploy/test-offline-readiness.py -> PASS (5 tests, 1.481s).
+      - Linux container (network none): python3 -u /src/deploy/test-offline-readiness.py -> PASS (5 tests, 1.432s).
+      Covers: native/container early exit after 'listening on' banner failing fast with captured stderr
+      (including 'cannot bind control socket' / EINVAL), bounded timeout when health/stats probe never
+      passes, requirement that both /v1/health and authenticated /v1/stats return 200, and VM lock
+      holder early exit with captured stderr.
+
+   b) Mac host + Docker Desktop VM gate (deploy/test-offline.py on Darwin 27.0.0 + Docker Desktop 29.9.3/aarch64):
+      - With short TMPDIR (/tmp/oq-$$): FAIL fast at wait_for_container_ready (exit 1), raising:
+        StartupError: live container ssync-offline-live-19166 exited early (rc=1);
+        stdout='listening on 0.0.0.0:8787\n';
+        stderr='Error: cannot bind control socket\n\nCaused by:\n    Invalid argument (os error 22)\n'
+      - No false readiness, no misleading verify.sh LOCK bypass error, no cleanup 'No such container' error.
+      - Confirms Mac host + Docker Desktop VirtioFS bind mount still cannot bind /data/control.sock.
+
+   c) Linux-only container runner + sibling containers sharing a disposable Linux Docker volume:
+      - Ephemeral runner image (from ssync-server:offlineready-5d28eb9 + python3 + docker/compose CLI from docker:cli).
+      - Disposable Docker named volume mounted at its exact VM-local ext4 Mountpoint
+        (/var/lib/docker/volumes/ssync-ov-19390/_data, chowned 10001:10001), runner invoked with
+        --user 10001:10001 --group-add 0, deploy/ mounted read-only, /var/run/docker.sock mounted.
+      - Result: PASS, exit 0 (12s):
+        'PASS: live LOCK refusal, backup + restore, bind aliases and cross-filesystem refusal'
+      - Exercised all sections of deploy/test-offline.py with control.sock enabled: native Linux startup
+        + authenticated health/stats + live native backup LOCK refusal; mismatched engine ID refusal;
+        live container authenticated health/stats + absent DOCKER_HOST backup refusal + live container
+        verify.sh LOCK refusal; independent container flock holder refusal; gated cp lock check;
+        restore-check, restore and overwrite refusal; Compose up --wait + authenticated health/stats +
+        recover.sh clean and 9 MiB damaged-tail preservation; native verify/mocked-launchctl recover/backup/
+        staging-suffix/unconfigured-SSYNC_RUN guards; writable aliases, nested volume, separate journal
+        mount, missing tmp and cross-filesystem refusals.
+
+   d) Scope distinction & exact remaining unavailable steps (Linux-only evidence vs Mac host/VM gate):
+      - The Linux container runner pass is LINUX-ONLY evidence (single Linux kernel + ext4 volume shared
+        between runner and sibling containers). It is NOT a Mac host/VM gate pass.
+      - Remaining unavailable on Mac host + Docker Desktop VM (VirtioFS):
+        1. Mac host + Docker Desktop VM live container startup and Compose server service over a macOS
+           host bind mount (blocked by VirtioFS EINVAL on Unix domain socket /data/control.sock).
+        2. Dual-kernel lock contention path in deploy/sync-copy.py (macOS host Darwin flock + independent
+           Linux VM flock across VirtioFS); the Linux-only runner instead exercises the single-Linux-kernel
+           'busy <boot_id> <dev> <ino>' branch (sync-copy.py:81-84).
+        3. Real macOS launchd supervision (non-mocked launchctl) on a live host service.
+   Cleanup: removed disposable Docker volume, ephemeral runner image, private ssync-server:offlineready-5d28eb9
+   tag, and scratch target/build artifacts; no task containers, volumes, networks or Compose projects left.

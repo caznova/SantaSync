@@ -1,0 +1,71 @@
+=== Experiment 4c: RetryRemote (retries=3, initial=100ms, max=1s) via h2c proxy RST_STREAM ===
+
+--- case=put-recover inject_resets=2 method=PUT ---
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:57063
+exit=0
+h2c_retry_mode=put-recover result=PASS outcome=Created elapsed_ms=409 bytes=16384 blake3=3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e
+proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+proxy injected RST_STREAM (INTERNAL_ERROR) on PUT /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=1)
+proxy injected RST_STREAM (INTERNAL_ERROR) on PUT /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=0)
+SUMMARY {"mode":"h2c","downstream_sessions":1,"upstream_sessions":1,"upstream_goaways":0,"downstream_streams":4,"upstream_streams":2,"replies":2,"injected_resets":2,"tls_client_errors":0,"transport_errors":0,"methods":{"PUT":3,"GET":1},"statuses":{"200":1,"201":1},"protocols_observed":["proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN"]}
+proxy exit=0
+
+--- case=get-recover inject_resets=2 method=GET ---
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:57066
+exit=0
+h2c_retry_mode=get-recover result=PASS seed_outcome=AlreadyPresent elapsed_ms=322 bytes=16384 blake3=3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e
+proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+proxy injected RST_STREAM (INTERNAL_ERROR) on GET /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=1)
+proxy injected RST_STREAM (INTERNAL_ERROR) on GET /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=0)
+SUMMARY {"mode":"h2c","downstream_sessions":1,"upstream_sessions":1,"upstream_goaways":0,"downstream_streams":4,"upstream_streams":2,"replies":2,"injected_resets":2,"tls_client_errors":0,"transport_errors":0,"methods":{"PUT":1,"GET":3},"statuses":{"200":2},"protocols_observed":["proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN"]}
+proxy exit=0
+
+--- case=get-exhaust inject_resets=4 method=GET ---
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:57070
+exit=0
+h2c_retry_mode=get-exhaust result=PASS elapsed_ms=723 error=Network("HTTP/2 exchange failed")
+proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+proxy injected RST_STREAM (INTERNAL_ERROR) on GET /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=3)
+proxy injected RST_STREAM (INTERNAL_ERROR) on GET /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=2)
+proxy injected RST_STREAM (INTERNAL_ERROR) on GET /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=1)
+proxy injected RST_STREAM (INTERNAL_ERROR) on GET /v1/blobs/3b3f165389d05f8cf830d36496473149fc210ed51f6b750979663554dd7c561e (remaining=0)
+SUMMARY {"mode":"h2c","downstream_sessions":1,"upstream_sessions":1,"upstream_goaways":0,"downstream_streams":4,"upstream_streams":0,"replies":0,"injected_resets":4,"tls_client_errors":0,"transport_errors":0,"methods":{"GET":4},"statuses":{},"protocols_observed":["proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN"]}
+proxy exit=0
+
+=== Experiment 4d: Pressure semantics under --enable-limits (direct h2c vs proxied h2c) ===
+[limits]
+requests_per_second = 10
+request_burst = 10
+global_requests_per_second = 100
+global_request_burst = 100
+auth_denials_per_second = 10
+auth_denial_burst = 20
+uploads_per_credential = 2
+uploads_global = 4
+
+--- pressure mode=direct-h2c ---
+exit=0
+unexpected pressure error: Network("HTTP/2 exchange failed")
+unexpected pressure error: Network("HTTP/2 exchange failed")
+unexpected pressure error: Network("HTTP/2 exchange failed")
+unexpected pressure error: Network("HTTP/2 exchange failed")
+unexpected pressure error: Network("HTTP/2 exchange failed")
+unexpected pressure error: Network("HTTP/2 exchange failed")
+unexpected pressure error: Network("HTTP/2 exchange failed")
+h2c_pressure_result=PASS jobs=8 attempted=32 ok=5 rate_limited=14 upload_busy=6 other_err=7 admission_floor_nonzero_hits=20 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=151 post_recovery=Created ops={schema=1, active_uploads=0, upload_limit=Some(4), rate_rejections_total=21, upload_rejections_total=6, disk_state=ok}
+
+--- pressure mode=proxied-h2c ---
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:57082
+exit=0
+h2c_pressure_result=PASS jobs=8 attempted=32 ok=2 rate_limited=22 upload_busy=8 other_err=0 admission_floor_nonzero_hits=30 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=54 post_recovery=Created ops={schema=1, active_uploads=0, upload_limit=Some(4), rate_rejections_total=22, upload_rejections_total=8, disk_state=ok}
+proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+upstream GOAWAY code=0 last=2147483647
+upstream GOAWAY code=0 last=15
+upstream GOAWAY code=0 last=2147483647
+upstream GOAWAY code=0 last=11
+SUMMARY {"mode":"h2c","downstream_sessions":1,"upstream_sessions":3,"upstream_goaways":4,"downstream_streams":35,"upstream_streams":35,"replies":35,"injected_resets":0,"tls_client_errors":0,"transport_errors":0,"methods":{"PUT":33,"GET":2},"statuses":{"200":2,"201":3,"429":30},"protocols_observed":["proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN"]}
+proxy exit=0

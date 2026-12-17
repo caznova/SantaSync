@@ -1,0 +1,85 @@
+
+io.acaz.ssync.ParityUiTest:
+Error in transfersScreenFiltersAndControls(io.acaz.ssync.ParityUiTest):
+io.acaz.ssync.SsyncError$AlreadyInitialized
+	at io.acaz.ssync.RealVaultKt.app(RealVault.kt:516)
+	at io.acaz.ssync.RealVault.createVault(RealVault.kt:1027)
+	at io.acaz.ssync.VaultApp$core$2$1.createVault(Unknown Source:22)
+	at io.acaz.ssync.DownloadGuard.createVault(Unknown Source:22)
+	at io.acaz.ssync.ScopedVault.createVault$lambda$0(ScopedVault.kt:47)
+	at io.acaz.ssync.ScopedVault$$ExternalSyntheticLambda9.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ScopedVault.call$lambda$0(ScopedVault.kt:8)
+	at io.acaz.ssync.ScopedVault$$ExternalSyntheticLambda69.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.CallFence.call(Installation.kt:28)
+	at io.acaz.ssync.Installation.call(Installation.kt:44)
+	at io.acaz.ssync.ScopedVault.call(ScopedVault.kt:8)
+	at io.acaz.ssync.ScopedVault.createVault(ScopedVault.kt:47)
+	at io.acaz.ssync.ObservedIndex.createVault$lambda$0(ObservedIndex.kt:49)
+	at io.acaz.ssync.ObservedIndex$$ExternalSyntheticLambda3.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ObservedIndex.mutated(ObservedIndex.kt:38)
+	at io.acaz.ssync.ObservedIndex.createVault(ObservedIndex.kt:49)
+	at io.acaz.ssync.ParityUiTest.ensureRealVaultUnlocked(ParityUiTest.kt:136)
+	at io.acaz.ssync.ParityUiTest.transfersScreenFiltersAndControls(ParityUiTest.kt:555)
+	... 64 trimmed
+Caused by: uniffi.ssync_ffi.SsyncException$AlreadyInitialized: 
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9758)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverter.liftFromRustBuffer(ssync_ffi.kt:200)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterRustBuffer.lift(ssync_ffi.kt:217)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9721)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9720)
+	at uniffi.ssync_ffi.Ssync_ffiKt.uniffiCheckCallStatus(ssync_ffi.kt:284)
+	at uniffi.ssync_ffi.Ssync_ffiKt.access$uniffiCheckCallStatus(ssync_ffi.kt:1)
+	at uniffi.ssync_ffi.Vault.createVault(ssync_ffi.kt:12021)
+	at io.acaz.ssync.RealVault.createVault(RealVault.kt:114)
+	... 81 more
+
+
+Time: 1.371
+There was 1 failure:
+1) transfersScreenFiltersAndControls(io.acaz.ssync.ParityUiTest)
+io.acaz.ssync.SsyncError$AlreadyInitialized
+	at io.acaz.ssync.RealVaultKt.app(RealVault.kt:516)
+	at io.acaz.ssync.RealVault.createVault(RealVault.kt:1027)
+	at io.acaz.ssync.VaultApp$core$2$1.createVault(Unknown Source:22)
+	at io.acaz.ssync.DownloadGuard.createVault(Unknown Source:22)
+	at io.acaz.ssync.ScopedVault.createVault$lambda$0(ScopedVault.kt:47)
+	at io.acaz.ssync.ScopedVault$$ExternalSyntheticLambda9.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ScopedVault.call$lambda$0(ScopedVault.kt:8)
+	at io.acaz.ssync.ScopedVault$$ExternalSyntheticLambda69.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.CallFence.call(Installation.kt:28)
+	at io.acaz.ssync.Installation.call(Installation.kt:44)
+	at io.acaz.ssync.ScopedVault.call(ScopedVault.kt:8)
+	at io.acaz.ssync.ScopedVault.createVault(ScopedVault.kt:47)
+	at io.acaz.ssync.ObservedIndex.createVault$lambda$0(ObservedIndex.kt:49)
+	at io.acaz.ssync.ObservedIndex$$ExternalSyntheticLambda3.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ObservedIndex.mutated(ObservedIndex.kt:38)
+	at io.acaz.ssync.ObservedIndex.createVault(ObservedIndex.kt:49)
+	at io.acaz.ssync.ParityUiTest.ensureRealVaultUnlocked(ParityUiTest.kt:136)
+	at io.acaz.ssync.ParityUiTest.transfersScreenFiltersAndControls(ParityUiTest.kt:555)
+	... 64 trimmed
+Caused by: uniffi.ssync_ffi.SsyncException$AlreadyInitialized: 
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9758)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverter.liftFromRustBuffer(ssync_ffi.kt:200)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterRustBuffer.lift(ssync_ffi.kt:217)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9721)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9720)
+	at uniffi.ssync_ffi.Ssync_ffiKt.uniffiCheckCallStatus(ssync_ffi.kt:284)
+	at uniffi.ssync_ffi.Ssync_ffiKt.access$uniffiCheckCallStatus(ssync_ffi.kt:1)
+	at uniffi.ssync_ffi.Vault.createVault(ssync_ffi.kt:12021)
+	at io.acaz.ssync.RealVault.createVault(RealVault.kt:114)
+	... 81 more
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+

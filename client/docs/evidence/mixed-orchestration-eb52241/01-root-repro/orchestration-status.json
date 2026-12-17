@@ -1,0 +1,34 @@
+[
+  {
+    "key": "step",
+    "value": "seeded@1240ms"
+  },
+  {
+    "key": "step",
+    "value": "learned@1911ms"
+  },
+  {
+    "key": "step",
+    "value": "unlocked@4258ms"
+  },
+  {
+    "key": "network",
+    "value": "class=Wifi mobileOptIn=false allowMobileData=false"
+  },
+  {
+    "key": "step",
+    "value": "folder-B-open@4552ms"
+  },
+  {
+    "key": "step",
+    "value": "export-queued@5425ms"
+  },
+  {
+    "key": "step",
+    "value": "pin-B@5656ms"
+  },
+  {
+    "key": "browser",
+    "value": "{\"at\":\"before-pin-A-long-press\",\"focus\":\"root\",\"window\":\"app\",\"dialogs\":0,\"popups\":0,\"viewports\":[{\"displayed\":true,\"bounds\":\"Rect.fromLTRB(0.0, 88.0, 320.0, 592.0)\"}],\"rows\":{\"A\":[{\"displayed\":true,\"bounds\":\"Rect.fromLTRB(0.0, 88.0, 320.0, 160.0)\"}],\"B\":[{\"displayed\":true,\"bounds\":\"Rect.fromLTRB(0.0, 161.0, 320.0, 233.0)\"}],\"local\":[{\"displayed\":true,\"bounds\":\"Rect.fromLTRB(0.0, 234.0, 320.0, 306.0)\"}],\"export.bin\":[],\"pin.bin\":[],\"visible.png\":[]}}"
+  }
+]

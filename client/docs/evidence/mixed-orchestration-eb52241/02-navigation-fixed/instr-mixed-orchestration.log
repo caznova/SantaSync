@@ -1,0 +1,72 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.MixedOrchestrationDeviceTest:
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: step=seeded@1304ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=learned@1828ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=unlocked@4430ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: network=class=Wifi mobileOptIn=false allowMobileData=false
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=folder-B-open@4699ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=export-queued@5511ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=pin-B@5784ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: browser={"at":"before-pin-A-long-press","focus":"A","window":"app","dialogs":0,"popups":0,"viewports":[{"displayed":true,"bounds":"Rect.fromLTRB(0.0, 136.0, 320.0, 592.0)"}],"rows":{"A":[],"B":[],"local":[],"export.bin":[],"pin.bin":[{"displayed":true,"bounds":"Rect.fromLTRB(0.0, 136.0, 320.0, 208.0)"}],"visible.png":[]}}
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=pin-A@6583ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=upload-queued@7120ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=folder-B-reopened@7546ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: barrier={"overlap":true,"tap":{"sinceArmMs":3112,"allLive":true,"oldestLiveParkMs":2910,"lanes":{"pin":{"requests":1,"reqBytes":0,"respBytes":0,"payloadBytes":4194350,"parked":1,"aborted":0,"live":1,"firstLiveMs":1415,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":1,"reqBytes":0,"respBytes":0,"payloadBytes":4194350,"parked":1,"aborted":0,"live":1,"firstLiveMs":1139,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":1,"reqBytes":0,"respBytes":0,"payloadBytes":3759,"parked":1,"aborted":0,"live":1,"firstLiveMs":202,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":2,"reqBytes":4194433,"respBytes":0,"payloadBytes":4194433,"parked":2,"aborted":0,"live":2,"firstLiveMs":2957,"learnedIds":2,"learnedPayloadBytes":4194433}},"routes":{"PUT \/v1\/blobs\/{id}":2,"GET \/v1\/log":1,"GET \/v1\/stats":1,"GET \/v1\/vault":1,"GET \/v1\/blobs\/{id}":3},"unattributedReads":0,"mixedBatches":0},"app":{"pinWork":"BLOCKED,RUNNING,SUCCEEDED","pinLocal":"None\/None","pins":"pin.bin:0\/1:0\/4194341, pin.bin:0\/1:0\/4194341","export":"Running:0\/4194341","upload":"Running:0\/4194341","uploadWork":"RUNNING","thumbBytes":"0"}}
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: final={"complete":true,"tap":{"sinceArmMs":3877,"allLive":false,"oldestLiveParkMs":0,"lanes":{"pin":{"requests":5,"reqBytes":0,"respBytes":12583216,"payloadBytes":12583216,"parked":1,"aborted":0,"live":0,"firstLiveMs":1415,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":2,"reqBytes":0,"respBytes":4194433,"payloadBytes":4194433,"parked":1,"aborted":0,"live":0,"firstLiveMs":1139,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":1,"reqBytes":0,"respBytes":3759,"payloadBytes":3759,"parked":1,"aborted":0,"live":0,"firstLiveMs":202,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":2,"reqBytes":4194433,"respBytes":0,"payloadBytes":4194433,"parked":2,"aborted":0,"live":0,"firstLiveMs":2957,"learnedIds":2,"learnedPayloadBytes":4194433}},"routes":{"POST \/v1\/log":1,"PUT \/v1\/blobs\/{id}":2,"GET \/v1\/log":4,"GET \/v1\/stats":2,"GET \/v1\/vault":4,"GET \/v1\/blobs\/{id}":8},"unattributedReads":0,"mixedBatches":0},"app":{"pinWork":"SUCCEEDED,SUCCEEDED,SUCCEEDED","pinLocal":"Full\/Full","pins":"pin.bin:1\/1:4194341\/4194341, pin.bin:1\/1:4194341\/4194341","export":"Completed:4194341\/4194341","upload":"Done:4194341\/4194341","uploadWork":"SUCCEEDED,SUCCEEDED","thumbBytes":"3759"},"drain":[{"ms":251,"pin":8388783,"export":4194350,"thumbnail":3759,"upload":0},{"ms":502,"pin":12583216,"export":4194350,"thumbnail":3759,"upload":0},{"ms":756,"pin":12583216,"export":4194433,"thumbnail":3759,"upload":0}],"safReadback":"unavailable"}
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: timeline=["4428ms armed","4630ms withhold thumbnail GET \/v1\/blobs\/{id} ids=1 resp=3759B","5567ms withhold export GET \/v1\/blobs\/{id} ids=1 resp=4194350B","5843ms withhold pin GET \/v1\/blobs\/{id} ids=1 resp=4194350B","7385ms withhold upload PUT \/v1\/blobs\/{id} ids=0 resp=0B","7418ms withhold upload PUT \/v1\/blobs\/{id} ids=0 resp=0B","7546ms released","7546ms deliver upload PUT \/v1\/blobs\/{id} ids=0","7546ms deliver thumbnail GET \/v1\/blobs\/{id} ids=1","7547ms deliver pin GET \/v1\/blobs\/{id} ids=1","7553ms deliver upload PUT \/v1\/blobs\/{id} ids=0","7581ms deliver export GET \/v1\/blobs\/{id} ids=1"]
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: export lane: the SAF document must hold the plaintext expected:<bb68f75e53a94153c826fbd3514617875f1c53bad76a922b3a989611d3666471> but was:<null>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:286)
+
+INSTRUMENTATION_STATUS: stream=
+Error in mixedLanesOverlapThroughAppOrchestration(io.acaz.ssync.MixedOrchestrationDeviceTest):
+java.lang.AssertionError: export lane: the SAF document must hold the plaintext expected:<bb68f75e53a94153c826fbd3514617875f1c53bad76a922b3a989611d3666471> but was:<null>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:286)
+
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 9.405
+There was 1 failure:
+1) mixedLanesOverlapThroughAppOrchestration(io.acaz.ssync.MixedOrchestrationDeviceTest)
+java.lang.AssertionError: export lane: the SAF document must hold the plaintext expected:<bb68f75e53a94153c826fbd3514617875f1c53bad76a922b3a989611d3666471> but was:<null>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:286)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

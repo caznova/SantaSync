@@ -1,0 +1,111 @@
+{
+ "client_sha256": "9ca3b7fad213d4f5487e0b5296f6d2a7ec678d5bee7eef05e561984d80f92f90",
+ "client_bytes": 16055312,
+ "server_sha256": "b52b7c83f9b94619dca3c9f568ff5c80df4dc87a91cc40bfd7f084b468059866",
+ "server_bytes": 8506752,
+ "files": 1000,
+ "rounds": 1,
+ "seed": "ssync-batch-small-ab-v1",
+ "arms": [
+  {
+   "port_ok": "1",
+   "health_caps": "batch_blobs,fetch_batch,blob_16m_framed,packfile,h2",
+   "step_init": "0",
+   "secs_init": "0.159",
+   "pre_import_requests": {
+    "stats:200": 1,
+    "vault_get:200": 1,
+    "vault_put:201": 1
+   },
+   "step_import": "0",
+   "secs_import": "0.682",
+   "step_join": "0",
+   "secs_join": "0.201",
+   "step_get": "0",
+   "secs_get": "1.174",
+   "import_requests": {
+    "blob_put:201": 1000,
+    "log_append:201": 2,
+    "log_page:200": 1,
+    "vault_get:200": 1
+   },
+   "restore_requests": {
+    "blob_get:200": 1000
+   },
+   "import_stdout": "import files=1000 bytes_read=2087002 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=50 files_acked=1000 bytes=2087002 thumbnails=0 source_files_confirmed=1000 all_source_paths_confirmed=true restore_verified=false",
+   "import_stderr_tail": "",
+   "get_stderr_tail": "",
+   "restored_files": "1000",
+   "restored_bytes": "2087002",
+   "restored_manifest": "75a394ccd51a8d9f38aa456b6d21d83cd2d20ad793f3033018f1a4a7fc160ff2",
+   "byte_compare": "equal",
+   "store_bytes": "2478560",
+   "server_stopped": "1",
+   "arm_dir_removed": "1",
+   "arm": "stock",
+   "order": 0,
+   "script_exit": 0,
+   "load1_before": 1.59,
+   "shm_free_before": 3994099712
+  },
+  {
+   "port_ok": "1",
+   "health_caps": "batch_blobs,fetch_batch,blob_16m_framed,packfile,h2",
+   "step_init": "0",
+   "secs_init": "0.217",
+   "pre_import_requests": {
+    "stats:200": 1,
+    "vault_get:200": 1,
+    "vault_put:201": 1
+   },
+   "step_import": "0",
+   "secs_import": "0.377",
+   "step_join": "0",
+   "secs_join": "0.18",
+   "step_get": "0",
+   "secs_get": "1.052",
+   "import_requests": {
+    "blob_batch:200": 32,
+    "log_append:201": 2,
+    "log_page:200": 1,
+    "stats:200": 1,
+    "vault_get:200": 1
+   },
+   "restore_requests": {
+    "blob_get:200": 1000
+   },
+   "import_stdout": "import files=1000 bytes_read=2087002 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=50 files_acked=1000 bytes=2087002 thumbnails=0 source_files_confirmed=1000 all_source_paths_confirmed=true restore_verified=false",
+   "import_stderr_tail": "",
+   "get_stderr_tail": "",
+   "restored_files": "1000",
+   "restored_bytes": "2087002",
+   "restored_manifest": "75a394ccd51a8d9f38aa456b6d21d83cd2d20ad793f3033018f1a4a7fc160ff2",
+   "byte_compare": "equal",
+   "store_bytes": "2469681",
+   "server_stopped": "1",
+   "arm_dir_removed": "1",
+   "arm": "batch_small",
+   "order": 1,
+   "script_exit": 0,
+   "load1_before": 1.54,
+   "shm_free_before": 3994099712
+  }
+ ],
+ "venue": {
+  "shm_free_before": 4022759424,
+  "load1_before": 1.64,
+  "nproc": 12
+ },
+ "unresolved_libs": "0",
+ "fixture": {
+  "fixture_files": "1000",
+  "fixture_bytes": "2087002",
+  "fixture_manifest": "75a394ccd51a8d9f38aa456b6d21d83cd2d20ad793f3033018f1a4a7fc160ff2"
+ },
+ "cleanup": {
+  "run_dir": "verified",
+  "residual_dirs": "0",
+  "shm_free_after": 4022759424,
+  "residual_procs": "0"
+ }
+}

@@ -1,0 +1,66 @@
+{
+  "01-firstRunAndSync.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 1
+  },
+  "02-queueSafBehindUtcWindow.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "03-startSafBeforeProcessKill.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "04-resumedSafHasExactBytesAndNoGrant.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "05-queueSafForTimedWake.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "06-timedSafWakeDrainsWithoutActivity.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "07-queueSafDuringNetworkTransition.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "08-revokedSafGrantCanBeRelinked.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "09-cancelStalledSafThenLock.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "10-forgetLockedSaf.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "11-storageSecurityAndChangePasswordScreens.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "gate-clearForgetReopenAndConcurrentWorkLeaveNoAdmissionFile.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "gate-firstRunAndSync.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 1
+  },
+  "gate-serverCooldownFencesProductionOwnerAndWakeReplacement.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "gate-utcPolicyEditsSurviveRecreation.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  },
+  "unlisted-consecutiveWifiAndWindowEdits.txt": {
+    "secret_redactions": 0,
+    "fingerprint_redactions": 0
+  }
+}

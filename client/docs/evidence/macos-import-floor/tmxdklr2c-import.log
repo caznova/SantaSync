@@ -1,0 +1,11 @@
+test_rate_limited (__main__.ImportFloor.test_rate_limited) ... listening on 127.0.0.1:58458
+rate_limited wire_ms=3000 local_ms= 2999 extra_wire=0 log_posts=1 sha256= 22c27b021752596140145a93194d9cdf33b0b1b454f50fd1b430491eb3eb3cb9
+ok
+test_upload_busy (__main__.ImportFloor.test_upload_busy) ... listening on 127.0.0.1:58521
+upload_busy wire_ms=3000 local_ms= 3000 extra_wire=0 log_posts=1 sha256= 22c27b021752596140145a93194d9cdf33b0b1b454f50fd1b430491eb3eb3cb9
+ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 7.760s
+
+OK

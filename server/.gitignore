@@ -1,0 +1,26 @@
+# Rust
+target/
+
+# Android
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# SantaClaude task worktrees
+.worktrees/
+
+# Secrets and local data — never committed
+.env
+*.key
+/data/
+
+# OS / editor
+.DS_Store
+.idea/
+*.iml
+
+__pycache__/

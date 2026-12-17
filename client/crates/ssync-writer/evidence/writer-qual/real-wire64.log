@@ -1,0 +1,10 @@
+test encoding::real_wire_corpus_edit_and_restore_with_bounded_memory ... WRITERQUAL wire phase=initial source_bytes=134217728 imported=2 unchanged=0 blob_count=32 blob_bytes=101998724 log_bytes=1393 TCP_up=102009617 TCP_down=4105 framing=9500 up_ratio=76.0031%
+WRITERQUAL wire phase=restore restored_bytes=134217728 blob_bytes=101998724 TCP_up=7312 TCP_down=102008804
+WRITERQUAL wire phase=unchanged source_bytes=134217728 imported=0 unchanged=2 blob_count=0 blob_bytes=0 log_bytes=0 TCP_up=186 TCP_down=1568 framing=186 up_ratio=0.0001%
+WRITERQUAL wire phase=edit-1pct source_bytes=134217728 imported=2 unchanged=0 blob_count=32 blob_bytes=101998902 log_bytes=1393 TCP_up=102009795 TCP_down=5529 framing=9500 up_ratio=76.0032%
+WRITERQUAL wire phase=restore restored_bytes=134217728 blob_bytes=101998902 TCP_up=7312 TCP_down=102011824
+WRITERQUAL wire phase=compression-off source_bytes=134217728 imported=2 unchanged=0 blob_count=32 blob_bytes=134219200 log_bytes=1515 TCP_up=134230504 TCP_down=7071 framing=9789 up_ratio=100.0095%
+WRITERQUAL wire phase=restore restored_bytes=134217728 blob_bytes=134219200 TCP_up=7680 TCP_down=134235558
+WRITERQUAL rss file_mib=64 chunk=4194304 baseline_peak=81756160 final_peak=124452864 growth=42696704
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 56.00s
+exit=0

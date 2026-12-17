@@ -1,0 +1,30 @@
+{
+  "health": {
+    "capabilities": [
+      "batch_blobs",
+      "fetch_batch",
+      "blob_16m_framed",
+      "packfile"
+    ],
+    "protocol": 1,
+    "protocol_revision": 3,
+    "status": "ok"
+  },
+  "stats": {
+    "blob_bytes": 0,
+    "blob_count": 0,
+    "capabilities": [
+      "batch_blobs",
+      "fetch_batch",
+      "blob_16m_framed",
+      "packfile"
+    ],
+    "log_bytes": 0,
+    "log_head": 0,
+    "protocol": 1,
+    "protocol_revision": 3,
+    "server_version": "0.1.0",
+    "vault_initialized": false,
+    "waiting_polls": 0
+  }
+}

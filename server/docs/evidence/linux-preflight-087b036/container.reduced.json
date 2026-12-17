@@ -1,0 +1,47 @@
+{
+ "Id": "3c9e798b0d71586bbf6e7faf1263080570380addf8afc05359c358761ea7dcc9",
+ "Created": "2026-12-06T22:54:51.471060087Z",
+ "Name": "/ssync-linux-check-087b036-lp",
+ "Image": "sha256:fa59dc70e182d399c5e9382cf996be5c2ba62fb497a00ac65f62568e27d44ec2",
+ "Platform": "linux",
+ "Driver": "overlay2",
+ "State": {
+  "Status": "running",
+  "OOMKilled": false
+ },
+ "Config": {
+  "User": "0:0",
+  "Image": "ssync-linux-checks:087b036-lp",
+  "Cmd": [
+   "sleep",
+   "infinity"
+  ],
+  "WorkingDir": "/work",
+  "Env": [
+   "PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+   "RUSTUP_HOME=/usr/local/rustup",
+   "CARGO_HOME=/usr/local/cargo",
+   "RUST_VERSION=1.90.0",
+   "CARGO_BUILD_JOBS=4"
+  ],
+  "Volumes": null
+ },
+ "HostConfig": {
+  "NetworkMode": "bridge",
+  "Binds": null,
+  "Privileged": false,
+  "CapAdd": null,
+  "Memory": 0,
+  "NanoCpus": 0,
+  "Runtime": "runc"
+ },
+ "Mounts": [],
+ "NetworkSettings": {
+  "Networks": {
+   "none": {
+    "IPAddress": "",
+    "Gateway": ""
+   }
+  }
+ }
+}

@@ -1,0 +1,40 @@
+PROTO mode=tls-h2 tls=TLSv1.3 alpn=h2 authorized=true
+PASS [stock-equiv] vault.no_content_length_or_te.411 (status=411 code=length_required)
+PASS [stock-equiv] blob.no_content_length_or_te.411 (status=411 code=length_required)
+PASS [stock-equiv] missing.no_content_length_or_te.411 (status=411 code=length_required)
+PASS [stock-equiv] log.no_content_length_or_te.411 (status=411 code=length_required)
+N/A  [h1-wire-only] blob.other_transfer_coding.411_or_bare_400_and_close: RFC 9113 §8.2.2 forbids transfer-encoding in HTTP/2; standard client API rejects transfer-encoding: gzip locally
+N/A  [h1-wire-only] blob.put.chunked_without_content_length.411_length_required: RFC 9113 §8.2.2 forbids transfer-encoding: chunked in HTTP/2; mapped to h2.blob.streamed_data_no_content_length.411
+N/A  [h1-wire-only] blob.missing.chunked_without_length.411: RFC 9113 §8.2.2 forbids transfer-encoding: chunked in HTTP/2; mapped to h2.missing.streamed_data_no_content_length.411
+N/A  [h1-wire-only] vault.transfer_coding.rejected_before_body: RFC 9113 §8.2.2 forbids transfer-encoding: chunked in HTTP/2; mapped to h2.vault.no_content_length_open_stream.rejected_before_body
+N/A  [h1-wire-only] vault.chunked.411_length_required: RFC 9113 §8.2.2 forbids transfer-encoding: chunked in HTTP/2; mapped to h2.vault.streamed_data_no_content_length.411
+N/A  [h1-wire-only] log.chunked.411_length_required: RFC 9113 §8.2.2 forbids transfer-encoding: chunked in HTTP/2; mapped to h2.log.streamed_data_no_content_length.411
+PASS [mapped-h2]   h2.client.forbids_transfer_encoding_gzip (ERR_HTTP2_INVALID_CONNECTION_HEADERS)
+PASS [mapped-h2]   h2.client.forbids_transfer_encoding_chunked (ERR_HTTP2_INVALID_CONNECTION_HEADERS)
+PASS [mapped-h2]   h2.vault.no_content_length_open_stream.rejected_before_body (status=411 pre-body rst=0)
+PASS [mapped-h2]   h2.vault.streamed_data_no_content_length.411 (status=411 code=length_required)
+PASS [mapped-h2]   h2.blob.streamed_data_no_content_length.411 (status=411 code=length_required)
+PASS [mapped-h2]   h2.missing.streamed_data_no_content_length.411 (status=411 code=length_required)
+PASS [mapped-h2]   h2.log.streamed_data_no_content_length.411 (status=411 code=length_required)
+PASS [stock-equiv] vault.content_coding.rejected_before_body (status=400 pre-body rst=0)
+PASS [mapped-h2]   h2.framing.rejected_writes_leave_storage_unchanged (vault=404 blob=404 stats=unchanged)
+PASS [stock-equiv] blob.head.no_body (status=200 cl=193 data_chunks=0 end_stream_on_headers=true)
+PASS [stock-equiv] blob.head.error_no_body (status=404 data_chunks=0 end_stream_on_headers=true)
+PASS [stock-equiv] blob.missing.over_one_mib.413_before_body (status=413 pre-body rst=0)
+PASS [stock-equiv] blob.partial_upload.send_prefix (sent=4096/8192)
+PASS [stock-equiv] blob.in_progress.invisible_to_get (status=404)
+PASS [stock-equiv] blob.in_progress.invisible_to_head (status=404 data_chunks=0)
+PASS [stock-equiv] blob.in_progress.reported_missing (missing=[id])
+PASS [stock-equiv] blob.truncated_upload.not_acknowledged (rst=CANCEL(8) status=none)
+PASS [stock-equiv] blob.truncated.invisible_to_get (status=404)
+PASS [stock-equiv] blob.truncated.invisible_to_head (status=404 data_chunks=0)
+PASS [stock-equiv] blob.truncated.reported_missing (missing=[id])
+PASS [stock-equiv] blob.truncated_upload.full_retry_new_201 (retry=201 get=exact)
+PASS [mapped-h2]   h2.blob.truncated_short_end_stream.not_acknowledged (status=none rst=1 err=ERR_HTTP2_STREAM_ERROR get=404)
+PASS [stock-equiv] transport.large_body_early_401 (status=401 written=458752 rst=0)
+PASS [stock-equiv] transport.large_body_early_404 (status=404 written=131072 rst=0)
+PASS [stock-equiv] transport.large_body_early_412 (status=412 written=327680 rst=0 vault=unchanged)
+PASS [stock-equiv] log.wait.wakes_on_append_with_new_seq (before=0 woke_seq=1 elapsed_ms=5)
+PASS [mapped-h2]   h2.session.reusable_after_all_cases (goaways=0 session_errors=0 rst_events=0)
+SUMMARY mode=tls-h2 stock_skipped_mapped=27 stock_equiv_passed=21 stock_equiv_failed=0 stock_na_h1_wire=6 mapped_h2_passed=10 mapped_h2_failed=0 session_errors=0 goaways=0
+tls-h2 suite exit=0

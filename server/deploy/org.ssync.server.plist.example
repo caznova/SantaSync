@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>org.ssync.server</string>
+  <key>UserName</key><string>YOUR_USER</string>
+  <key>ProgramArguments</key><array>
+    <string>/absolute/path/to/ssync-server</string>
+    <string>--data-dir</string><string>/Users/YOUR_USER/.ssync/data</string>
+    <string>--tokens-file</string><string>/Users/YOUR_USER/.ssync/tokens</string>
+    <string>--listen</string><string>127.0.0.1:8787</string>
+  </array>
+  <key>StandardErrorPath</key><string>/Users/YOUR_USER/.ssync/server.err</string>
+  <key>StandardOutPath</key><string>/Users/YOUR_USER/.ssync/server.out</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
+</dict></plist>

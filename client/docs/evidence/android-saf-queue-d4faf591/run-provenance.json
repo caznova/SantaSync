@@ -1,0 +1,98 @@
+{
+  "clientSha": "d4faf591f07f27dc20c25f557bf3f3216b31cfa9",
+  "mode": "strict",
+  "serverSha256": "aad26086743033891efc97137abd63b4d0f83810c011e5d4941ca9c6f516e955",
+  "avd": "ssync-api36",
+  "adbSerial": "emulator-5554",
+  "fixtureServerRevision": "3a94dfc",
+  "tests": [
+    {
+      "test": "01-firstRunAndSync",
+      "passed": true,
+      "uptime": "17:57  up 16 days, 16:54, 2 users, load averages: 4.35 7.35 6.83",
+      "seconds": 7.19,
+      "observations": {
+        "syncMs": "1930"
+      }
+    },
+    {
+      "test": "02-queueSafBehindUtcWindow",
+      "passed": true,
+      "uptime": "17:57  up 16 days, 16:54, 2 users, load averages: 3.29 6.68 6.61",
+      "seconds": 8.9,
+      "observations": {}
+    },
+    {
+      "test": "03-startSafBeforeProcessKill",
+      "passed": true,
+      "uptime": "17:58  up 16 days, 16:55, 2 users, load averages: 5.61 6.96 6.71",
+      "seconds": 9.27,
+      "observations": {
+        "progressNotifications": "1",
+        "journaledBytes": "16777216"
+      }
+    },
+    {
+      "test": "04-resumedSafHasExactBytesAndNoGrant",
+      "passed": true,
+      "uptime": "17:59  up 16 days, 16:56, 2 users, load averages: 4.02 6.08 6.39",
+      "seconds": 16.7,
+      "observations": {}
+    },
+    {
+      "test": "05-queueSafForTimedWake",
+      "passed": true,
+      "uptime": "17:59  up 16 days, 16:56, 2 users, load averages: 3.86 6.02 6.36",
+      "seconds": 5.85,
+      "observations": {}
+    },
+    {
+      "test": "06-timedSafWakeDrainsWithoutActivity",
+      "passed": true,
+      "uptime": "17:59  up 16 days, 16:56, 2 users, load averages: 3.71 5.95 6.34",
+      "seconds": 5.24,
+      "observations": {}
+    },
+    {
+      "test": "07-queueSafDuringNetworkTransition",
+      "passed": true,
+      "uptime": "18:00  up 16 days, 16:56, 2 users, load averages: 3.39 5.77 6.27",
+      "seconds": 14.56,
+      "observations": {}
+    },
+    {
+      "test": "08-revokedSafGrantCanBeRelinked",
+      "passed": true,
+      "uptime": "18:00  up 16 days, 16:57, 2 users, load averages: 3.43 5.58 6.18",
+      "seconds": 11.28,
+      "observations": {}
+    },
+    {
+      "test": "09-cancelStalledSafThenLock",
+      "passed": true,
+      "uptime": "18:00  up 16 days, 16:57, 2 users, load averages: 3.23 5.50 6.15",
+      "seconds": 7.58,
+      "observations": {
+        "cancelMs": "88"
+      }
+    },
+    {
+      "test": "10-forgetLockedSaf",
+      "passed": true,
+      "uptime": "18:00  up 16 days, 16:57, 2 users, load averages: 3.22 5.46 6.13",
+      "seconds": 2.45,
+      "observations": {}
+    },
+    {
+      "test": "11-storageSecurityAndChangePasswordScreens",
+      "passed": true,
+      "uptime": "18:00  up 16 days, 16:57, 2 users, load averages: 3.95 5.51 6.14",
+      "seconds": 7.66,
+      "observations": {}
+    }
+  ],
+  "apk": {
+    "app": "ab5c6aa13282602c27ed7a56d92b43f488c82535e3b602b4fb37a1a036dd0b4e",
+    "androidTest": "2221e36804a80b065d96cbeb0a3e806fb82d74edbd9dcd459f5f9d61c98ff52c"
+  }
+}

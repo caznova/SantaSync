@@ -1,0 +1,40 @@
+{
+  "password_keys": [
+    "8019d1a980e58358fb9723d35379a9a51817efe6fcbae80e8fc6c4f20530cb27",
+    "7485e3d7621eaa35457e47cb742101cae038626450c273aba29b446f6e13dff7",
+    "5b6286bc3fa88aa2dba0ad996694b35b9b86f249866663a58c1492087887a97e"
+  ],
+  "header": {
+    "format": "ssync-vault",
+    "version": 1,
+    "vault_id": "606162636465666768696a6b6c6d6e6f",
+    "kdf": {
+      "alg": "argon2id",
+      "version": 19,
+      "m_kib": 16403,
+      "t": 2,
+      "p": 4,
+      "salt": "7353796e632d76312d766563746f7273"
+    },
+    "wrap_password": {
+      "nonce": "808182838485868788898a8b8c8d8e8f9091929394959697",
+      "ct": "41e471e7266623e331153f1b3d460728d3367954fe3f7a43a294d1daec4a2ba0802e12c0bb9802deb4561fcbcae3486e"
+    },
+    "wrap_recovery": {
+      "nonce": "98999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "ct": "800c1c6132f2878e0eb7195ebfddb37c9799ce9ff367f413ba9fbf33f3313e6a9813630d43402c7ee4acaa9f4d5b7bdc"
+    },
+    "check": "858ebf0a29c5742b2a42f781acee9bfb9da9574d7ee529cb6a806fa71d0756fc"
+  },
+  "log_key": "67fac820b74eb84e8f6ed960ed7f710ebb0018867165f17a523059ff6786e394",
+  "local_key": "540cfc68c9fcab085bb4c86c05fc421b8400cc4ad3dc99cdf56b4c4b1a04f61f",
+  "header_key": "0066641ada98aab2b22b2a26075d859693f3293621361145071a01fed4e30a05",
+  "recovery_kek": "d6c68d76cfa1ba51d9b835d666da11bb2e9c4ad1ef0de34ae5d5042efae714d4",
+  "recovery_text": "EAQS-EIZE-EUTC-OKBJ-FIVS-YLJO-F4YD-CMRT-GQ2T-MNZY-HE5D-WPB5-HY7Q",
+  "conflict_id": "d797710c8ac063a006466254f8b30aa8",
+  "chunk": "01b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c76f37407cde9b1ecc6ff9069307fc22fd6ef374",
+  "chunk_id": "1c543bcebbc45ee9423b1627c092c8581af6661bf8a63a6b3aa53e0b63a82906",
+  "content_hash": "4eb8f5e7ad23eb22bf2c0818f3b95e048ca54b1a59732b6b501a28855740d56a",
+  "thumb": "01c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf0a58bddaa8f4a117abcadafa3b0006c5cacc00bb",
+  "record": "01e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f72c62059e8a613a2aa9e78bb2cf3951deab03b2ef420ec11bc94cd86d21e92d51b2520ffd15"
+}

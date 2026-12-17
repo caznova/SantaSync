@@ -1,0 +1,278 @@
+{
+  "environment": {
+    "cpus": 20,
+    "hostname": "CazStudio2022.local",
+    "meminfo_total": null,
+    "uname": "Darwin CazStudio2022.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:22:49 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6000 arm64",
+    "work_dir": "/private/tmp/sq.NrHnYA/r",
+    "work_mount": "Filesystem   512-blocks       Used  Available Capacity iused       ifree %iused  Mounted on\n/dev/disk3s5 7805330720 3063429656 4687858296    40% 5946750 23439291480    0%   /System/Volumes/Data"
+  },
+  "exit": 0,
+  "finished_unix": 1796594028,
+  "gates": [
+    {
+      "detail": "2000 objects, segment 0 committed Some(98596055) vs 98596055, failures []",
+      "gate": "reclaim.seeded",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "714 repair PUTs acknowledged",
+      "gate": "reclaim.repairs_acknowledged",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "window started Some(5.113181125) retired Some(5.899901375) removed Some(5.93936575) (s on load clock); rewritten log lines 1, deferred 0",
+      "gate": "reclaim.rewrite_completed",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "0 failed background uploads, 0 failed or inexact background reads; probe failures []",
+      "gate": "reclaim.load_acknowledged",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "max upload latency overlapping the rewrite 100.6 ms vs bound 1000 ms (rewrite 833.9 ms)",
+      "gate": "reclaim.upload_stall",
+      "integrity": false,
+      "result": "PASS"
+    },
+    {
+      "detail": "crossing PUT 76.6 ms vs bounds 1000 / 421 ms (slowest repair before crossing 123.5 ms, 686 of them; rewrite 833.9 ms; reply 9.6 ms before the copy started)",
+      "gate": "reclaim.trigger_not_billed_for_rewrite",
+      "integrity": false,
+      "result": "PASS"
+    },
+    {
+      "detail": "5440/5440 exact; stats 5440/100254189 vs 5440/100254189; first problems []",
+      "gate": "reclaim.all_exact",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "committed {0: 0, 1: 99592926, 2: 1052943}; pack bytes 100645869 (before 139802975) = live records 100645869; superseded 42724247; ledger rows 0",
+      "gate": "reclaim.superseded_bytes_dropped",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "state=\"complete\" objects=5440 problems=0",
+      "gate": "reclaim.scrub_clean",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "verified blobs=5440 bytes=100254189 log_head=0 problems=0\nchecking blobs (8 hashing threads)",
+      "gate": "reclaim.offline_verify",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "5440/5440 exact after restart",
+      "gate": "reclaim.restart_exact",
+      "integrity": true,
+      "result": "PASS"
+    }
+  ],
+  "harness": "ssync-storage-q1",
+  "harness_version": "0.1.0",
+  "note": "Synthetic opaque objects; loopback HTTP/1.1; isolated server metrics, not LAN client results.",
+  "scenario": {
+    "approach_seconds": 39.300821542,
+    "background_objects": 3440,
+    "committed_after": {
+      "0": 0,
+      "1": 99592926,
+      "2": 1052943
+    },
+    "committed_before": {
+      "0": 139802975
+    },
+    "fixture": {
+      "background_batch_writers": 2,
+      "background_put_writers": 0,
+      "background_size_range": [
+        16,
+        1024
+      ],
+      "objects": 2000,
+      "seed_record_bytes": 98596055,
+      "size_range": [
+        32768,
+        65535
+      ]
+    },
+    "layout_after": {
+      "loose_blob_bytes": 0,
+      "loose_blob_files": 0,
+      "pack_bytes_allocated": 100704256,
+      "pack_bytes_logical": 100645869,
+      "pack_metadata": {
+        "committed": {
+          "allocated": 4096,
+          "bytes": 122
+        },
+        "damaged": {
+          "allocated": 4096,
+          "bytes": 21
+        },
+        "index": {
+          "allocated": 495616,
+          "bytes": 442049
+        }
+      },
+      "pack_segments": 2,
+      "tmp_entries": 0,
+      "total_entries": 12
+    },
+    "layout_before": {
+      "loose_blob_bytes": 0,
+      "loose_blob_files": 0,
+      "pack_bytes_allocated": 149454848,
+      "pack_bytes_logical": 139802975,
+      "pack_metadata": {
+        "committed": {
+          "allocated": 4096,
+          "bytes": 109
+        },
+        "damaged": {
+          "allocated": 135168,
+          "bytes": 106966
+        },
+        "index": {
+          "allocated": 167936,
+          "bytes": 164666
+        }
+      },
+      "pack_segments": 1,
+      "tmp_entries": 0,
+      "total_entries": 11
+    },
+    "load": {
+      "batch_frames": 16,
+      "batch_latency_during": {
+        "count": 22,
+        "max": 0.10058524999999996,
+        "min": 0.038016874999999395,
+        "p50": 0.049025541999999867,
+        "p90": 0.06742008300000002,
+        "p99": 0.10058524999999996
+      },
+      "interval_ms": 20,
+      "max_batch_latency_during_seconds": 0.10058524999999996,
+      "max_put_latency_during_seconds": 0.0,
+      "max_write_latency_during_seconds": 0.10058524999999996,
+      "put_interval_ms": 5,
+      "put_latency_during": {
+        "count": 0,
+        "max": null,
+        "min": null,
+        "p50": null,
+        "p90": null,
+        "p99": null
+      },
+      "put_probe": false,
+      "put_writers": 0,
+      "read_latency_after": {
+        "count": 206,
+        "max": 0.003916374999999306,
+        "min": 0.0014189589999986651,
+        "p50": 0.002132083000000229,
+        "p90": 0.002998082999999596,
+        "p99": 0.003811083000000437
+      },
+      "read_latency_before": {
+        "count": 292,
+        "max": 0.13997195899999992,
+        "min": 0.001391582999999974,
+        "p50": 0.0023205840000000144,
+        "p90": 0.01598758300000025,
+        "p99": 0.0889743329999999
+      },
+      "read_latency_during": {
+        "count": 55,
+        "max": 0.027119291999999184,
+        "min": 0.0016434580000002086,
+        "p50": 0.0022346249999998236,
+        "p90": 0.003794250000000332,
+        "p99": 0.019008792000000163
+      },
+      "read_requests": 553,
+      "readers": 2,
+      "trigger_put": {
+        "latency_seconds": 0.07658512499999937,
+        "overlapped_rewrite": false,
+        "repair_latency_before_crossing": {
+          "count": 686,
+          "max": 0.123523708,
+          "min": 0.04636125,
+          "p50": 0.054297042,
+          "p90": 0.070489083,
+          "p99": 0.077283459
+        },
+        "repairs_before_crossing": 686,
+        "replied_before_copy_started": true,
+        "reply_to_copy_start_seconds": 0.009570958000000296,
+        "slowest_repair_before_crossing_seconds": 0.123523708
+      },
+      "write_latency_after": {
+        "count": 88,
+        "max": 0.060878624999999964,
+        "min": 0.03395570799999881,
+        "p50": 0.04320258299999935,
+        "p90": 0.04740654099999997,
+        "p99": 0.05464670799999993
+      },
+      "write_latency_before": {
+        "count": 105,
+        "max": 0.28175812499999964,
+        "min": 0.03139220900000028,
+        "p50": 0.03764587499999994,
+        "p90": 0.16767462500000008,
+        "p99": 0.26628295899999976
+      },
+      "write_latency_during": {
+        "count": 22,
+        "max": 0.10058524999999996,
+        "min": 0.038016874999999395,
+        "p50": 0.049025541999999867,
+        "p90": 0.06742008300000002,
+        "p99": 0.10058524999999996
+      },
+      "write_requests": 215,
+      "writers": 2
+    },
+    "name": "reclaim",
+    "note": "Internal superseded-damage reclaim via PUT repair after an injected single-byte fault; not GC-candidate compaction (v1 sweep stays 409 sweep_disabled).",
+    "repairs": 714,
+    "scrub": {
+      "bytes": 100645938,
+      "examined": 5441,
+      "objects": 5440,
+      "problems": 0,
+      "seconds": 0.168698709,
+      "slices": 22,
+      "state": "complete",
+      "unstable": 0
+    },
+    "seed_seconds": 0.633803583,
+    "server_log_reclaim_lines": [
+      "pack reclaim: segment 0 rewritten into 1 (3680 records, 42724247 superseded bytes dropped)"
+    ],
+    "server_log_rewritten": 1,
+    "superseded_bytes": 42724247,
+    "window_seconds": {
+      "removed": 5.93936575,
+      "reserved": 5.105477208,
+      "retired": 5.899901375,
+      "started": 5.113181125
+    }
+  },
+  "seed": 1,
+  "server_bin": "/Users/acaz/projects/sSync-server/.worktrees/task_storagequal/target/release/ssync-server",
+  "server_sha256": "fd3df14e145013ea3f6686e2873c269f87419c8036a8f99b62193d44267e94cc",
+  "started_unix": 1796593978
+}

@@ -1,0 +1,30 @@
+[
+  {
+    "key": "step",
+    "value": "seeded@1300ms"
+  },
+  {
+    "key": "step",
+    "value": "learned@1832ms"
+  },
+  {
+    "key": "step",
+    "value": "unlocked@4531ms"
+  },
+  {
+    "key": "network",
+    "value": "class=Wifi mobileOptIn=false allowMobileData=false"
+  },
+  {
+    "key": "step",
+    "value": "folder-B-open@4780ms"
+  },
+  {
+    "key": "step",
+    "value": "export-queued@5639ms"
+  },
+  {
+    "key": "step",
+    "value": "pin-B@5887ms"
+  }
+]

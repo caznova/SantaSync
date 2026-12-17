@@ -1,0 +1,31 @@
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+Fresh paired fixture via device loopback
+56549
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.PinFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.PinFocusDeviceTest:
+INSTRUMENTATION_STATUS: test=switchingFoldersReprioritizesPartiallyDownloadedPins
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: pinFocusSteps=A=4194350, A-in-flight+B=4202588, A-resume=4194350, A-retained=4194304
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.PinFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=switchingFoldersReprioritizesPartiallyDownloadedPins
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 3.811
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

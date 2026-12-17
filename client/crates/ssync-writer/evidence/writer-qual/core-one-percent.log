@@ -1,0 +1,4 @@
+test adaptive_writer::one_percent_edit_measured_upload_bodies_under_two_percent ... source_bytes=838860800 changed_bytes=8388608 PUT_bodies=8388654 log_bodies=3593 reused_chunks=99/100 ratio=1.000434% (MemoryRemote actual bodies, not HTTP/TLS framing)
+test writer_wire::ordinary_upload_real_wire_one_percent ... REAL_HTTP durable=false source_bytes=838860800 changed_bytes=8388608 initial_TCP_bytes=838898195 overwrite_TCP_bytes=8393966 reused_chunks=99/100 upload_ratio=1.000639% restored_bytes=838860800 limits=enabled
+test writer_wire::queued_upload_real_wire_one_percent ... REAL_HTTP durable=true source_bytes=838860800 changed_bytes=8388608 initial_TCP_bytes=838898344 overwrite_TCP_bytes=8394115 reused_chunks=99/100 upload_ratio=1.000656% restored_bytes=838860800 limits=enabled
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 285 filtered out; finished in 841.71s

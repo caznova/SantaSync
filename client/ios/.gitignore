@@ -1,0 +1,7 @@
+build/
+native/target/
+SsyncIOSKit/Sources/SsyncBindings/Generated/
+SsyncIOSKit/.build/
+DerivedData/
+xcuserdata/
+*.xcuserdata/

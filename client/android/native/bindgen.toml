@@ -1,0 +1,7 @@
+[crates.ssync_ffi.bindings.kotlin]
+android = true
+cdylib_name = "ssync_android"
+
+[crates.ssync_android.bindings.kotlin]
+android = true
+cdylib_name = "ssync_android"

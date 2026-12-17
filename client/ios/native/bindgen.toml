@@ -1,0 +1,5 @@
+[crates.ssync_ffi.bindings.swift]
+ffi_module_name = "ssync_ffiFFI"
+
+[crates.ssync_ios.bindings.swift]
+ffi_module_name = "ssync_iosFFI"

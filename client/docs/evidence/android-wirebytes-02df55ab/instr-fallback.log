@@ -1,0 +1,25 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ThumbnailFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.ThumbnailFocusDeviceTest:
+INSTRUMENTATION_STATUS: test=oversizedAndMixedThumbnailFallback
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: thumbnailFallback=estimatedBudget:16384 mixedReqResp:411/643925 contractedGets:2 noSpaceReqResp:210/428243 noSpacePublished:0 oversizeReqResp:277/215985 oversizeGet:1048618/1048617 oversizeGood:3 oversizeBadFailed:1 oversizeBadCached:0 overCapReqDeclared:143/33554433 overCapCap:33554432 overCapErr:Protocol overCapPublished:0 nextNormalReqResp:143/2359 nextNormalSha256:2/2 totalBatchPosts:7 totalBlobGets:3
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ThumbnailFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=oversizedAndMixedThumbnailFallback
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 4.575
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

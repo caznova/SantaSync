@@ -1,0 +1,22 @@
+test encoding::corpus_compression_decisions_exact_stored_bytes_and_round_trip ... WRITERQUAL corpus name=notes.txt plain=300000 chunks=1 flags=[1] stored=153398 raw=300046 class="saving"
+WRITERQUAL corpus name=zeros.bin plain=4195304 chunks=2 flags=[1, 1] stored=258 raw=4195396 class="saving"
+WRITERQUAL corpus name=small.txt plain=200 chunks=1 flags=[1] stored=64 raw=246 class="saving"
+WRITERQUAL corpus name=dir.zip/readme plain=300000 chunks=1 flags=[1] stored=154033 raw=300046 class="saving"
+WRITERQUAL corpus name=mixed.dat plain=4294304 chunks=2 flags=[0, 1] stored=4244436 raw=4294396 class="per-chunk: probe skip, then saving"
+WRITERQUAL corpus name=clip plain=4195304 chunks=2 flags=[0, 1] stored=4194415 raw=4195396 class="per-chunk: magic skip, then saving"
+WRITERQUAL corpus name=noise.bin plain=4195304 chunks=2 flags=[0, 0] stored=4195396 raw=4195396 class="probe skip"
+WRITERQUAL corpus name=empty.txt plain=0 chunks=0 flags=[] stored=0 raw=0 class="no chunk"
+WRITERQUAL corpus name=tiny.txt plain=1 chunks=1 flags=[0] stored=47 raw=47 class="tried, not smaller"
+WRITERQUAL corpus name=marginal.dat plain=1048576 chunks=1 flags=[0] stored=1048622 raw=1048622 class="tried, under 10%"
+WRITERQUAL corpus name=head-zero.dat plain=1052672 chunks=1 flags=[0] stored=1052718 raw=1052718 class="tried, under 10%"
+WRITERQUAL corpus name=head-noise.dat plain=1052672 chunks=1 flags=[0] stored=1052718 raw=1052718 class="probe skip: saving missed"
+WRITERQUAL corpus name=Photo.JPG plain=300000 chunks=1 flags=[0] stored=300046 raw=300046 class="name skip: saving missed"
+WRITERQUAL corpus name=scan.pdf plain=300000 chunks=1 flags=[0] stored=300046 raw=300046 class="name skip: saving missed"
+WRITERQUAL corpus name=archive.tar.gz plain=300000 chunks=1 flags=[0] stored=300046 raw=300046 class="name skip: saving missed"
+WRITERQUAL corpus name=gzip-magic plain=300002 chunks=1 flags=[0] stored=300048 raw=300048 class="magic skip: saving missed"
+WRITERQUAL corpus-total plain=21834339 chunks=19 stored_on=17296291 stored_off=21835213 saved=4538922
+test encoding::real_wire_corpus_edit_and_restore_with_bounded_memory ... ignored, requires SSYNC_SERVER_BIN pinned server; real HTTP wire, restore and peak RSS gate
+test encoding::real_wire_default_jobs_against_upload_limit ... ignored, requires SSYNC_SERVER_BIN pinned server; upload_busy observation with limits on
+test encoding::resume_keeps_each_chunk_encoding_when_the_option_changes ... ok
+test encoding::unchanged_reimport_sends_nothing_and_a_small_edit_resends_the_whole_file ... WRITERQUAL edit source=12582912 changed=125829 unchanged_PUT_bytes=0 edit_PUT_bytes=12583050 ratio=100.001% reused_chunks=0/3
+test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 112 filtered out; finished in 10.61s

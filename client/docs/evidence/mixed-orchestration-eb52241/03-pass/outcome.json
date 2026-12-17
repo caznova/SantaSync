@@ -1,0 +1,31 @@
+{
+  "test": "io.acaz.ssync.MixedOrchestrationDeviceTest#mixedLanesOverlapThroughAppOrchestration",
+  "pass": true,
+  "installed_sha256": {
+    "io.acaz.ssync": "30725b5f3328c525d11a5e326d0c356839379aa681cac7e59ddf08323aab852f",
+    "io.acaz.ssync.test": "a484fbf8234eea3b2bf7562bde37e59f1c5d7dc383eaba5775a1c81a91fdef3a"
+  },
+  "upload_source_sha256": "4e52557adab323b10fc918232470b0db940afbc48f87aa1808133d00752be07c",
+  "instrumentation_exit": 0,
+  "passed": true,
+  "export_documents": [
+    {
+      "path": "/storage/emulated/0/Download/export.bin",
+      "sha256": "bb68f75e53a94153c826fbd3514617875f1c53bad76a922b3a989611d3666471",
+      "bytes": 4194341,
+      "matches": true
+    }
+  ],
+  "downloads": [
+    "total 8208",
+    "-rw-rw---- 1 u0_a135 media_rw 4194341 2026-12-07 21:26 export.bin",
+    "-rw-rw---- 1 u0_a135 media_rw 4194341 2026-12-07 21:26 upload.bin"
+  ],
+  "peer": {
+    "port": 61913,
+    "token_sha256": "7a3e616292d44eaa855b819ac57cea97cccd62fb75d4078f48827861fd5c89aa"
+  },
+  "sanitized": {
+    "files_with_token": []
+  }
+}

@@ -1,0 +1,24 @@
+Evidence directory: /Users/aof/work/ssync-client-work/photokit-offline-2bd3c46d-tmxllbon9
+mock.xcresult: 9 passed, 0 failed, 0 skipped; iPhone 17 Pro, iOS 26.5 (23F77), E985643E-4D82-44E7-8F53-227FC5B72BEB
+mock-repeat.xcresult: 9 passed, 0 failed, 0 skipped; iPhone 17 Pro, iOS 26.5 (23F77), E985643E-4D82-44E7-8F53-227FC5B72BEB
+
+Passed PhotoLogicTests/testCleanupAlreadyMissingSkipsDeleteAndClearsJournal()
+Passed PhotoLogicTests/testCleanupDeletesOnlyTrackedAssetsAndClearsJournalAfterRefetch()
+Passed PhotoLogicTests/testCleanupNonAuthorizedLeavesJournalAndAssetsUntouched()
+Passed PhotoLogicTests/testCleanupRetainsJournalWhenDeletionTransactionThrows()
+Passed PhotoLogicTests/testCleanupRetainsJournalWhenRefetchStillFindsTrackedAsset()
+Passed PhotoLogicTests/testCleanupWithoutJournalDoesNotRequestAuthorization()
+Passed PhotoLogicTests/testPickerDoesNotFallbackAfterCapturedCleanupErrorOrSubmitPartialBatch()
+Passed PhotoLogicTests/testPickerMissingBothRepresentationsDoesNotEnqueue()
+Passed PhotoLogicTests/testPickerPassesJPEGAndVideoInOrderUsingInPlaceThenDelivered()
+
+Cleanup log:
++ xcrun simctl shutdown E985643E-4D82-44E7-8F53-227FC5B72BEB
++ xcrun simctl delete E985643E-4D82-44E7-8F53-227FC5B72BEB
++ xcrun simctl list devices --json
+Owned simulator deleted; baseline device IDs and states unchanged.
+Baseline booted devices: ['138C5C46-849C-4B02-B2FF-6CA9173DFB20']
+Owned simulator device directory absent.
+No Photos or PhotosUI direct linkage in the XCTest binary.
+
+Real PhotoKit UI tests: NOT RUN.

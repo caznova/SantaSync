@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "subject": {
+    "commit": "3f208c2967d43539270f09addc6b17f8b081c27a",
+    "tree": "d74c5c20f089bf85714086ae697f6fa53578d81f",
+    "cargo_lock_sha256": "3d5c3861ebc87017b9ef09e63680ea07329c8494a2cec15ff54cd3537ea46a14"
+  },
+  "source": {
+    "pipeline_id": "pipe_mxky2rlwb8su",
+    "task_id": "tmxky2rlw",
+    "transcript_basename": "tmxky2rlw.log",
+    "transcript_sha256": "ce6436efe73e980305a9e3c459b70ba2e7382d0f87ddd32448c769da92796f42",
+    "checkout_result_line": 57,
+    "sandbox_probe_result_line": 62,
+    "invocation_line": 69,
+    "test_result_line": 70,
+    "test_tool_use_id": "call_599e3a4c5e844ac9a9b9fa48",
+    "case_list_commit": "7906d16ac10d182443566caa05ac1ccf9d42521b",
+    "case_list_path": "docs/evidence/S4_RERUN_3F208C29.md",
+    "case_list_comparison": "exact_ordered_match",
+    "retested": false
+  },
+  "historical_run": {
+    "suite": "packfile::lifecycle::tests",
+    "sandbox_policy": "(version 1) (allow default) (deny network*)",
+    "sandbox_probe_result": "BIND-DENIED: [Errno 1] Operation not permitted",
+    "test_binary_argv": [
+      "ssync_server-0bf80bb0c91d7fa0",
+      "packfile::lifecycle::tests",
+      "--skip",
+      "policy_rewrites_at_most_one_eligible_segment_per_fence_and_skips_without_room",
+      "--skip",
+      "reclaim_reserves_room_like_an_upload_and_releases_it"
+    ],
+    "summary": {
+      "status": "ok",
+      "passed": 21,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 353,
+      "elapsed_seconds": 11.51
+    }
+  },
+  "results": [
+    {
+      "name": "packfile::lifecycle::tests::reclaim_refuses_an_untracked_segment_at_target_before_reserving",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::reclaim_refuses_a_nonempty_rowless_segment_without_removing_it",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::reclaim_refuses_a_poisoned_store",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::reclaim_refuses_damage_waiting_for_repair_and_segments_without_superseded_damage",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::a_crash_after_reserving_past_a_failed_first_append_reopens_cleanly",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::readers_keep_their_pinned_inode_and_an_online_scrub_recaptures_across_a_reclaim",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::reclaim_rewrites_only_superseded_damage_and_preserves_every_live_byte",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::reclaim_after_a_rolled_back_rotation_keeps_the_boundary_gapless",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::crash_during_the_copy_beside_an_unfenced_upload_reopens_cleanly",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::an_abandoned_copy_beside_an_unfenced_upload_then_a_crash_reopens_cleanly",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::queued_writer_at_survey_cannot_append_to_the_retiring_generation",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::startup_removes_a_retired_leftover_and_scanners_never_open_a_retired_segment",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::a_failed_copy_beside_a_fence_leaves_a_gapless_boundary",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::rotation_during_the_copy_moves_past_the_copy_and_the_boundary_stays_gapless",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::survey_classifies_records_from_the_pack_state_alone_and_applies_the_threshold",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::two_uncommitted_segments_without_a_reservation_row_still_refuse",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::uploads_and_fences_proceed_beside_the_reclaim_copy",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::repair_and_mark_during_the_copy_keep_their_say",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::interrupted_reservation_publication_poisoned_until_restart",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::every_crash_cutpoint_reopens_to_the_same_live_set_and_the_reclaim_can_resume",
+      "status": "ok"
+    },
+    {
+      "name": "packfile::lifecycle::tests::fenced_upload_beside_copy_survives_reclaim_publication_cuts",
+      "status": "ok"
+    }
+  ],
+  "excluded": [
+    {
+      "name": "packfile::lifecycle::tests::policy_rewrites_at_most_one_eligible_segment_per_fence_and_skips_without_room",
+      "reason": "low_space_out_of_scope",
+      "status": "not_run"
+    },
+    {
+      "name": "packfile::lifecycle::tests::reclaim_reserves_room_like_an_upload_and_releases_it",
+      "reason": "low_space_out_of_scope",
+      "status": "not_run"
+    }
+  ],
+  "raw_artifacts": {
+    "test_binary": {
+      "basename": "ssync_server-0bf80bb0c91d7fa0",
+      "availability": "available_in_local_scratch_at_recovery",
+      "published": false,
+      "size_bytes": 31064432,
+      "sha256": "aa2518980ec37d79ceb748ed911e8fbd2150d351e37c44adcae00f19cd64f588",
+      "matches_historical_sha256": true
+    },
+    "test_log": {
+      "basename": "lifecycle-21.log",
+      "availability": "available_in_local_scratch_at_recovery",
+      "published": false,
+      "size_bytes": 2326,
+      "sha256": "ac8652237274b5ef7a25964cbe303dd3131e37e57005363f885c12fd5810ef52",
+      "transcript_comparison": "exact_match_after_appending_one_lf_to_tool_result"
+    }
+  }
+}

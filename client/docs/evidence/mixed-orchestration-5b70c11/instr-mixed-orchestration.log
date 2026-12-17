@@ -1,0 +1,61 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.MixedOrchestrationDeviceTest:
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: step=seeded@1300ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=learned@1832ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=unlocked@4531ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: network=class=Wifi mobileOptIn=false allowMobileData=false
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=folder-B-open@4780ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=export-queued@5639ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=pin-B@5887ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stack=androidx.compose.ui.test.ComposeTimeoutException: Condition still not satisfied after 60000 ms
+	at androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.waitUntil(ComposeUiTest.android.kt:887)
+	at androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:482)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.shown(MixedOrchestrationDeviceTest.kt:41)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.longPress(MixedOrchestrationDeviceTest.kt:44)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:216)
+
+INSTRUMENTATION_STATUS: stream=
+Error in mixedLanesOverlapThroughAppOrchestration(io.acaz.ssync.MixedOrchestrationDeviceTest):
+androidx.compose.ui.test.ComposeTimeoutException: Condition still not satisfied after 60000 ms
+	at androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.waitUntil(ComposeUiTest.android.kt:887)
+	at androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:482)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.shown(MixedOrchestrationDeviceTest.kt:41)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.longPress(MixedOrchestrationDeviceTest.kt:44)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:216)
+
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 67.237
+There was 1 failure:
+1) mixedLanesOverlapThroughAppOrchestration(io.acaz.ssync.MixedOrchestrationDeviceTest)
+androidx.compose.ui.test.ComposeTimeoutException: Condition still not satisfied after 60000 ms
+	at androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.waitUntil(ComposeUiTest.android.kt:887)
+	at androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:482)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.shown(MixedOrchestrationDeviceTest.kt:41)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.longPress(MixedOrchestrationDeviceTest.kt:44)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:216)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

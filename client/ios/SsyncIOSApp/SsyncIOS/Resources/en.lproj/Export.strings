@@ -1,0 +1,5 @@
+"error.exportDestinationChanged" = "Selected export folder changed. Choose the folder again.";
+"error.crossVolumeExportUnsupported" = "Cannot export safely to a different volume. Choose a local Files folder or use Share.";
+"error.ambiguousExportPublication" = "Export may have completed. Check Files and acknowledge the uncertain publication before retrying cleanup.";
+"error.exportFolderOnly" = "Export did not finish. A newly created folder may remain in Files.";
+"export.locationUncertain" = "File was exported, but the destination folder changed immediately afterward. Verify the exported file in Files.";

@@ -1,0 +1,25 @@
+
+io.acaz.ssync.SafWideFolderCursorCancelDeviceTest:INSTRUMENTATION_STATUS: synthetic_tree_grant=picker
+INSTRUMENTATION_STATUS_CODE: 2
+
+Error in wideFolderDropsTailUnenumeratedReleasesProviderCursorsAndBoundsResidentMemory(io.acaz.ssync.SafWideFolderCursorCancelDeviceTest):
+java.lang.AssertionError: every provider child cursor released after the tail drop expected:<3> but was:<2>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at io.acaz.ssync.SafWideFolderCursorCancelDeviceTest.wideFolderDropsTailUnenumeratedReleasesProviderCursorsAndBoundsResidentMemory(SafWideFolderCursorCancelDeviceTest.kt:142)
+
+
+Time: 2.458
+There was 1 failure:
+1) wideFolderDropsTailUnenumeratedReleasesProviderCursorsAndBoundsResidentMemory(io.acaz.ssync.SafWideFolderCursorCancelDeviceTest)
+java.lang.AssertionError: every provider child cursor released after the tail drop expected:<3> but was:<2>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at io.acaz.ssync.SafWideFolderCursorCancelDeviceTest.wideFolderDropsTailUnenumeratedReleasesProviderCursorsAndBoundsResidentMemory(SafWideFolderCursorCancelDeviceTest.kt:142)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+

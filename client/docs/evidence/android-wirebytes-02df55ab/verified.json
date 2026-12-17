@@ -1,0 +1,78 @@
+{
+  "budgeted": {
+    "pairs": [
+      [
+        277,
+        4689
+      ],
+      [
+        6173,
+        108077
+      ]
+    ],
+    "request_bytes_total": 6450,
+    "response_bytes_total": 112766,
+    "frames": "[4, 92]",
+    "jpeg_bytes": 105278,
+    "observed_blob_gets": 0,
+    "budgetedGrid": "thumbs:96 batches:2(4,92) perItemGets:0 bytes:sha256:96/96 reserve:NoSpace stale:zeroed focus:switched nativeHeap:23002160 jvm:9780400"
+  },
+  "browser": {
+    "pairs": [
+      [
+        277,
+        4689
+      ],
+      [
+        277,
+        854291
+      ],
+      [
+        143,
+        2344
+      ]
+    ],
+    "request_bytes_total": 697,
+    "response_bytes_total": 861324,
+    "frames": "[4, 4, 2]",
+    "jpeg_bytes": 860544,
+    "observed_blob_gets": 0,
+    "thumbnailStale": "retained:4@rev3 demoted-dropped:6@rev5 zeroed:10 windows:4@rev3,4@rev5,6@rev5 steps:[0, 0, 4, 4, 6, 0]"
+  },
+  "fallback": {
+    "estimated_dispatch_budget_bytes": 16384,
+    "mixed_batch": {
+      "request_bytes": 411,
+      "response_bytes": 643925
+    },
+    "contracted_fallback_gets": 2,
+    "nospace_resize": {
+      "request_bytes": 210,
+      "response_bytes": 428243,
+      "published_blobs": 0
+    },
+    "oversize_fallback": {
+      "request_bytes": 277,
+      "response_bytes": 215985,
+      "fallback_get_bytes": 1048618,
+      "hard_thumb_cap_bytes": 1048617,
+      "good_delivered": 3,
+      "bad_failed": 1,
+      "bad_cached": 0
+    },
+    "batch_response_hard_cap": {
+      "request_bytes": 143,
+      "declared_response_bytes": 33554433,
+      "hard_batch_cap_bytes": 33554432,
+      "error": "Protocol",
+      "published_blobs": 0
+    },
+    "next_normal_preview": {
+      "request_bytes": 143,
+      "response_bytes": 2359,
+      "sha256_verified": "2/2"
+    },
+    "total_batch_posts": 7,
+    "total_blob_gets": 3
+  }
+}

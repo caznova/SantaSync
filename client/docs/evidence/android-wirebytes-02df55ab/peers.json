@@ -1,0 +1,29 @@
+[
+  {
+    "test": "budgetedGridDrainsInOneOrTwoBatches",
+    "slug": "budgeted",
+    "port": 59926,
+    "data_dir": "/tmp/sswb-5br2aftx/peer-budgeted/data",
+    "token_sha256": "b97eb67539fb44a867610d3d6e21f10387d179b452af7ae46bcfa47270e10b3f",
+    "adb_port": 59596,
+    "emulator_serial": "emulator-5554"
+  },
+  {
+    "test": "browserSwitchPrioritizesLargeThumbnailsAndDrainsSmallOnes",
+    "slug": "browser",
+    "port": 60113,
+    "data_dir": "/tmp/sswb-5br2aftx/peer-browser/data",
+    "token_sha256": "31017596e110f04b9171993ac3133deaaf657ac3625bd8d258badf051aae1f70",
+    "adb_port": 59596,
+    "emulator_serial": "emulator-5554"
+  },
+  {
+    "test": "oversizedAndMixedThumbnailFallback",
+    "slug": "fallback",
+    "port": 60173,
+    "data_dir": "/tmp/sswb-5br2aftx/peer-fallback/data",
+    "token_sha256": "567be6aed0c1a23402729c32c0784752bfe05a0aa9056aece635b8f0517e0334",
+    "adb_port": 59596,
+    "emulator_serial": "emulator-5554"
+  }
+]

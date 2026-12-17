@@ -1,0 +1,58 @@
+# Full workspace regression at 087b036 (crates/, Cargo.toml, Cargo.lock identical to 3e29cc7)
+
+Source: pipeline pipe_mxcft995pid3 task `regress`, raw log sha256 4e384434c0fa3698efb016f8b1bfdbd7cf597df51dbe102adf5e3e11af4842b7
+Venue: Mac Studio (macOS, default features, loopback/in-process). Software-only.
+Not recorded in the raw log: rustc/cargo version, quiet-window sampling. The task worktree was not kept.
+
+1. $ cargo test --workspace --locked --offline
+   raw log: "Duration: 1m49s / Command exited with code 0."
+   Recount of the 19 result lines below: 550 passed; 0 failed; 0 ignored (17 test binaries + 2 empty doc-test blocks).
+   Lines are the task's own `grep -E "(Running|test result:)"` of the full cargo output, as embedded in the raw log
+   (the full per-test output was truncated in the raw log and is not preserved here):
+
+Running unittests src/main.rs (target/debug/deps/ssync_conformance-2d4f5d527231cf42)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/empty_success.rs (target/debug/deps/empty_success-d6c9345b1eb26de4)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/framing.rs (target/debug/deps/framing-d252770504cad49d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+     Running tests/fresh.rs (target/debug/deps/fresh-153da52593b33f6a)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (target/debug/deps/ssync_ownership-34565ff7b86cfb05)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-fd96c6ad2515b2e3)
+test result: ok. 356 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 32.88s
+     Running unittests src/main.rs (target/debug/deps/ssync_server-4462c7d3cf4822cf)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/checkpoint_sidecar.rs (target/debug/deps/checkpoint_sidecar-d7496b7553fc87e2)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+     Running tests/interrupt_matrix.rs (target/debug/deps/interrupt_matrix-c7fe28945959e975)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.10s
+     Running tests/managed_format.rs (target/debug/deps/managed_format-65e223e961dbc79e)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/managed_http.rs (target/debug/deps/managed_http-91f8f89c99e53381)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+     Running tests/managed_process.rs (target/debug/deps/managed_process-7cb6b8018617cb71)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+     Running tests/review_stalls.rs (target/debug/deps/review_stalls-37fb19b2cb6b499c)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/server.rs (target/debug/deps/server-d5ab30911354a7b1)
+test result: ok. 95 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.69s
+     Running tests/storage2.rs (target/debug/deps/storage2-f673836bb09555b3)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+     Running tests/storage_wire.rs (target/debug/deps/storage_wire-a282b41b568e588f)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+     Running unittests src/main.rs (target/debug/deps/ssync_storage_q1-c48dd951b3ddd81c)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.11s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+2. $ bash deploy/test-recovery-tools.sh
+   exit 0 -- "PASS: leftover not reused; bootout before recover; failed bootout/inspection fail closed; already absent can retry"
+
+3. $ bash deploy/test-recovery-rehearsal.sh        (used target/debug/ssync-server; private mktemp fixture)
+   exit 0 -- "PASS: install, seed, offline verify, backup, restore-check, failed-backup legs, device loss, restore, and
+   byte-exact recovery of the vault, three log records, two blobs and the checkpoint slot"
+
+4. deploy/test-offline.py -- NOT RUN. `docker image inspect ssync-server:local` -> "image missing"
+   (the script needs the native release binary plus a matching server image via SSYNC_IMAGE). Not credited.

@@ -1,0 +1,25 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ParityUiTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.ParityUiTest:
+INSTRUMENTATION_STATUS: test=transfersScreenFiltersAndControls
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: transferPauseTrace=export=1048576B held->Pause->Running, release->Paused@0B, Resume->Completed
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ParityUiTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=transfersScreenFiltersAndControls
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 5.052
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

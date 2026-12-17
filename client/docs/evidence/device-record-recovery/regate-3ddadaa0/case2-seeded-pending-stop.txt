@@ -1,0 +1,8 @@
+
+io.acaz.ssync.ParityUiTest:.
+
+Time: 1.815
+
+OK (1 test)
+
+

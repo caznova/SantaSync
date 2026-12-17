@@ -1,0 +1,26 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ThumbnailFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.ThumbnailFocusDeviceTest:
+INSTRUMENTATION_STATUS: test=budgetedGridDrainsInOneOrTwoBatches
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: budgetedGrid=thumbs:96 batches:2(4,92) perItemGets:0 bytes:sha256:96/96 reserve:NoSpace stale:zeroed focus:switched nativeHeap:23002160 jvm:9780400
+INSTRUMENTATION_STATUS: thumbnailWire=POST request/response body bytes:[(277, 4689), (6173, 108077)] totals:6450/112766 frames:[4, 92] jpegBytes:105278 observedBlobGets:0
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ThumbnailFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=budgetedGridDrainsInOneOrTwoBatches
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 11.912
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

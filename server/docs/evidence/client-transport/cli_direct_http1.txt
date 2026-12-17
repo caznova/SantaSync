@@ -1,0 +1,57 @@
+corpus files=48 total_bytes=6566976 manifest_sha256=be23041a1afb2c419180b65a0363e2fe3f62b0bf59ed7e973d1de78b182ee64a
+
+=== Experiment 2a: Unmodified ssync CLI direct HTTP/1.1 control ===
+[init] exit=0 elapsed_ms=1622
+[recovery-key redacted]
+[recovery-key redacted]
+[import] exit=0 elapsed_ms=2831
+progress files=0/48 bytes=0/6566976 bytes_per_second=0
+import files=48 bytes_read=6566976 skipped=0 unchanged=0 failed=0 thumbnail_failures=0 directories=6 files_acked=48 bytes=6566976 thumbnails=0 source_files_confirmed=48 all_source_paths_confirmed=true restore_verified=false
+[sync] exit=0 elapsed_ms=1606
+sync head_seq=2 applied_records=2 rejected_records=0 changed=true
+[get] exit=0 elapsed_ms=3367
+get jobs=8 restored=48 verified_skipped=0
+[verify] exit=0 elapsed_ms=2870
+verify files=48 bytes=6566976 blob_refs=48 bad_files=0 rejected_records=0
+[scrub] exit=0 elapsed_ms=2929
+verify files=48 bytes=6566976 blob_refs=48 bad_files=0 rejected_records=0
+[status] exit=0 elapsed_ms=1618
+server=http://127.0.0.1:56758/v1
+head_seq=2
+indexed_seq=2
+files=48
+directories=6
+total_bytes=6566976
+pinned_bytes=0
+cache_bytes=6569184
+thumb_bytes=0
+index_bytes=737280
+vault_id=eccac2ae558c8381ae48eeaad11b5cce
+roundtrip_verify files=48/48 mismatches=0
+
+=== Experiment 2b: Unmodified ssync CLI via http1-observe proxy (protocol verification) ===
+READY 127.0.0.1:56853
+[init] exit=0 elapsed_ms=1653
+[import] exit=0 elapsed_ms=2729
+[sync] exit=0 elapsed_ms=1624
+[get] exit=0 elapsed_ms=3402
+roundtrip_verify files=48/48 mismatches=0
+SUMMARY {"mode":"http1-observe","connections":46,"http1_connections":46,"h2c_connections":0,"http1_requests":105,"methods":{"GET":54,"PUT":49,"POST":2},"statuses":{"200":54,"201":51}}
+proxy exit=0
+
+=== Experiment 3: Unmodified ssync CLI import --jobs 8 under --enable-limits ===
+[limits]
+requests_per_second = 10
+request_burst = 10
+global_requests_per_second = 100
+global_request_burst = 100
+auth_denials_per_second = 10
+auth_denial_burst = 20
+uploads_per_credential = 2
+uploads_global = 4
+[import under limits] exit=1 elapsed_ms=2042
+progress files=0/48 bytes=0/6566976 bytes_per_second=0
+import incomplete files_processed=4 bytes_read=4380176 files_acked=0 bytes=0 thumbnails=0
+ssync: rate limited (rate_limited)
+
+server /v1/stats after cli pressure: {"blob_bytes":1131776,"blob_count":4,"capabilities":["batch_blobs","fetch_batch","blob_16m_framed","packfile","h2"],"log_bytes":411,"log_head":1,"ops":{"active_uploads":0,"audit_dropped_total":0,"disk_available_bytes":2385326891008,"disk_sample_age_s":4,"disk_state":"ok","disk_warning_bytes":1073741824,"rate_rejections_total":22,"schema":1,"scrub_enabled":false,"upload_limit":4,"upload_rejections_total":6},"protocol":1,"protocol_revision":3,"server_version":"0.1.0","vault_initialized":true,"waiting_polls":0}

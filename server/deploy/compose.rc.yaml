@@ -1,0 +1,9 @@
+# Config-only RC override for use alongside deploy/compose.yaml.
+# Preserves production defaults in deploy/compose.yaml while requiring an
+# explicit SSYNC_IMAGE, removing build, and forbidding registry pulls so
+# Compose can only select the inspected local tag.
+services:
+  server:
+    image: ${SSYNC_IMAGE:?Set SSYNC_IMAGE to the inspected RC tag}
+    build: !reset null
+    pull_policy: never

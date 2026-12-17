@@ -1,0 +1,31 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.SafQueueDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.SafQueueDeviceTest:
+INSTRUMENTATION_STATUS: test=queueSafDuringNetworkTransition
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: policyEvents=click-ready,command-admitted,core-enter,core-return,performClick-return,persisted-published
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: policyAfterRemove=memory=TransferPolicyConfig(paused=false, wifiLanOnly=true, windows=[]); cachedPrefs=TransferPolicyConfig(paused=false, wifiLanOnly=true, windows=[]); lifecycle=RESUMED; notices=[]
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: policyRemoveReadback=persisted=TransferPolicyConfig(paused=false, wifiLanOnly=true, windows=[]); core=Network; manager=Network; removeNodes=0
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: waitingForWifi=1
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.SafQueueDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=queueSafDuringNetworkTransition
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 13.622
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

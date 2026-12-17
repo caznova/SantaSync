@@ -1,0 +1,2 @@
+# sSync-server 3a94dfc, clean tree, cargo build --locked --release -p ssync-server
+aad26086743033891efc97137abd63b4d0f83810c011e5d4941ca9c6f516e955  target/release/ssync-server

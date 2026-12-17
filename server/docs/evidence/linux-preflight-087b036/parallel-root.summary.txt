@@ -1,0 +1,63 @@
+# Bounded extract of parallel-root.log (original sha256 in RAW-SHA256SUMS.txt).
+# Kept: cargo Running/Doc-tests/Finished lines, 'running N tests', 'test result', any SKIP line.
+# Dropped: per-test lines, fixture diagnostics, 120 'Compiling' lines.
+# Recount from original: result_blocks=19 passed=547 failed=0 ignored=0 all_ok=True per_test_ok_lines=547 FAILED=0 panicked=0 SKIP=0
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.59s
+     Running unittests src/main.rs (target/debug/deps/ssync_conformance-4a8e4e7a9b8e91c4)
+running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/empty_success.rs (target/debug/deps/empty_success-bc63d3b9938b6d53)
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/framing.rs (target/debug/deps/framing-5d37b242cbb86211)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/fresh.rs (target/debug/deps/fresh-84de9ffa7b04c5bd)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/ssync_ownership-be6c387393e6038b)
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-affeeb27dc196b25)
+running 355 tests
+test result: ok. 355 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.77s
+     Running unittests src/main.rs (target/debug/deps/ssync_server-43e5bc39a4d8a193)
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/checkpoint_sidecar.rs (target/debug/deps/checkpoint_sidecar-84f815c103d64ee1)
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/interrupt_matrix.rs (target/debug/deps/interrupt_matrix-f4fba2462649b884)
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.09s
+     Running tests/managed_format.rs (target/debug/deps/managed_format-8118f259fb9cfa10)
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/managed_http.rs (target/debug/deps/managed_http-4307f72b46745085)
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/managed_process.rs (target/debug/deps/managed_process-4afdde499efbca37)
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/review_stalls.rs (target/debug/deps/review_stalls-5ba44952c96d3e54)
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/server.rs (target/debug/deps/server-d45e1161e564e6d0)
+running 94 tests
+test result: ok. 94 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.60s
+     Running tests/storage2.rs (target/debug/deps/storage2-c9ce82fed4158ffa)
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/storage_wire.rs (target/debug/deps/storage_wire-88e62d5d23c6d92d)
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running unittests src/main.rs (target/debug/deps/ssync_storage_q1-91c8c5510afc2aa4)
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+   Doc-tests ssync_ownership
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests ssync_server
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

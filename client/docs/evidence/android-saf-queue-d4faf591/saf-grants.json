@@ -1,0 +1,42 @@
+[
+  {
+    "phase": "queued",
+    "persisted_grants": 1,
+    "picked_source_name_in_platform_uri": true
+  },
+  {
+    "phase": "killed",
+    "persisted_grants": 1,
+    "picked_source_name_in_platform_uri": true
+  },
+  {
+    "phase": "completed",
+    "persisted_grants": 0,
+    "picked_source_name_in_platform_uri": false
+  },
+  {
+    "phase": "timed-wake",
+    "persisted_grants": 0,
+    "picked_source_name_in_platform_uri": false
+  },
+  {
+    "phase": "network-wake",
+    "persisted_grants": 0,
+    "picked_source_name_in_platform_uri": false
+  },
+  {
+    "phase": "relinked",
+    "persisted_grants": 0,
+    "picked_source_name_in_platform_uri": false
+  },
+  {
+    "phase": "locked",
+    "persisted_grants": 1,
+    "picked_source_name_in_platform_uri": true
+  },
+  {
+    "phase": "forgotten",
+    "persisted_grants": 0,
+    "picked_source_name_in_platform_uri": false
+  }
+]

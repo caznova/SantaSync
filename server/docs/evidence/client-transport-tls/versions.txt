@@ -1,0 +1,29 @@
+server source 3e29cc7a9108e350cc5dbaf12f37f6a8b5474d6d (unmodified git archive)
+client source a5e0d5f5ddfef7180088e91524a4f4473d27b8f3 (git archive)
+stock client: unmodified; test-trust client: + test_trust_root.patch, --features test-trust-root
+Darwin 27.0.0 arm64
+rustc 1.94.1 (e408947bf 2026-03-25) (Homebrew)
+cargo 1.94.1 (Homebrew)
+v26.10.0
+OpenSSL 3.6.4 25 Aug 2026 (Library: OpenSSL 3.6.4 25 Aug 2026)
+3d5c3861ebc87017b9ef09e63680ea07329c8494a2cec15ff54cd3537ea46a14  server Cargo.lock
+c997d31eab7967427a2b74e82f2abe0506af3970652b1042c84156382622cbd5  client Cargo.lock
+18cd7faa36f7186e8f2d5ccf99dc45f88dba3c579121f6c965dabc5dfce8ea06  client ssync-net/src/http.rs (stock)
+7c2dd8faffd9295bd1eaa4fd5b70a3ab50acf2df96499ac3889c8c734c460ddc  client ssync-net/src/http.rs (test-trust)
+8ec4c21cf758bf761a1da27733bfefc58eeae13cd96dac0b188461600e0dea07  ssync-server
+dbc7875c7d87dacd2828c2ec62ff6d5cbd4d096b05f2bb942600274c1d19ba33  ssync (stock)
+fc0c792a9869ee08dc882241da0bbd7b05cb8caad0a65b5574bec808c7eba353  ssync (test-trust)
+c5738fcf40097d9795c97f660be13798be5e9bafbd0e0ca6688c9fd8c21f2bbb  net_probe (test-trust ssync-net)
+b23c994151d8175daa72b87d88a0799d5e8b7f10b624985f9467b1e6a004523a  test_trust_root.patch
+77141ea9011bec21f5b29fad26e1785dfc03598ba3b2ed818c96842906da4d81  proxy_tls.mjs
+b8d1da6479e8f58480f9b34167101319555d206f58239092cf64d2067609c9bc  run.py
+fe0d4b0cbe37a269f0fc82cfca82e01aee98775abd7b843058c048c00350ced8  net_probe.rs (git show 176b0fd, unmodified)
+corpus1 files=48 bytes=6566976 manifest_sha256=c54e9cffa08233afd37faf3efeb88fcf515a772e409a0fed7eb8d499a9be1ca6
+corpus2 files=48 bytes=6566976 manifest_sha256=846f8b590609aa28d842d1de1642408e27b50e3817f6d3d0287f4c27066f1ab7
+disposable PKI (P-256, 1 day; keys never leave the temp dir):
+  rootA: subject=CN=sSync disposable qual root A | issuer=CN=sSync disposable qual root A | X509v3 Basic Constraints: critical | CA:TRUE
+  intA: subject=CN=sSync disposable qual intermediate A | issuer=CN=sSync disposable qual root A | X509v3 Basic Constraints: critical | CA:TRUE, pathlen:0
+  leaf: subject=CN=loopback qual leaf | issuer=CN=sSync disposable qual intermediate A | X509v3 Basic Constraints: critical | CA:FALSE | X509v3 Extended Key Usage: | TLS Web Server Authentication | X509v3 Subject Alternative Name: | IP Address:127.0.0.1
+  leafwrong: subject=CN=loopback wrong-host leaf | issuer=CN=sSync disposable qual intermediate A | X509v3 Basic Constraints: critical | CA:FALSE | X509v3 Extended Key Usage: | TLS Web Server Authentication | X509v3 Subject Alternative Name: | IP Address:127.0.0.2, DNS:wrong-host.invalid
+  rootB: subject=CN=sSync disposable qual root B (untrusted control) | issuer=CN=sSync disposable qual root B (untrusted control) | X509v3 Basic Constraints: critical | CA:TRUE
+openssl verify cross-check: {"chain_rootA_ip127.0.0.1": "OK", "chain_rootB": "REJECTED", "leaf_only_no_intermediate": "REJECTED", "wronghost_leaf_ip127.0.0.1": "REJECTED"}

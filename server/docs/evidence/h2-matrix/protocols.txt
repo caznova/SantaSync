@@ -1,0 +1,8 @@
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+proxy downstream: HTTP/2 TLSv1.3 ALPN=h2
+proxy downstream stream=37 rst=1
+proxy upstream stream=37 rst=1 responded=false
+proxy downstream stream=55 rst=1
+proxy upstream stream=55 rst=1 responded=false
+proxy totals: {"downstream_streams":40,"upstream_streams":40,"upstream_responses":38,"downstream_resets":2,"upstream_resets":2,"session_errors":0} methods={"GET":14,"PUT":14,"POST":8,"HEAD":4}
+proxy exit=0

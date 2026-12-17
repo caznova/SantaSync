@@ -1,0 +1,80 @@
+   Compiling ssync-net v0.1.0 (/Users/aof/projects/sSync-client/.worktrees/task_tmxdklr2c/crates/ssync-net)
+   Compiling ssync-core v0.1.0 (/Users/aof/projects/sSync-client/.worktrees/task_tmxdklr2c/crates/ssync-core)
+   Compiling ssync-writer v0.1.0 (/Users/aof/projects/sSync-client/.worktrees/task_tmxdklr2c/crates/ssync-writer)
+   Compiling ssync-testserver v0.1.0 (/Users/aof/projects/sSync-client/.worktrees/task_tmxdklr2c/crates/ssync-testserver)
+   Compiling ssync-mac-daemon v0.1.0 (/Users/aof/projects/sSync-client/.worktrees/task_tmxdklr2c/macos/daemon)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.92s
+     Running unittests src/main.rs (macos/target/debug/deps/ssync_mac_daemon-52f9d2c1b212dc08)
+
+running 23 tests
+test error::tests::upload_busy_crosses_the_writer_and_remote_boundaries ... ok
+test error::tests::upload_busy_is_typed_and_carries_retry_after ... ok
+test error::tests::forbidden_across_error_boundaries ... ok
+test error::tests::retry_after_milliseconds_saturate_instead_of_wrapping ... ok
+test rpc::import_options_tests::import_compression_defaults_to_core_and_honors_override ... ok
+test rpc::import_options_tests::import_options_pass_compression_and_other_import_settings ... ok
+test upload_cooldown::tests::bounded_and_zero_or_missing_delay_does_not_invent_wait ... ok
+test upload_cooldown::tests::deadline_is_monotonic_and_never_shortened ... ok
+test upload_cooldown::tests::legacy_shared_floor_still_reports_busy ... ok
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+test rpc::durable::tests::source_changed_before_a_chunk_read_requires_reselection ... ok
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"read_only":false,"server_url":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+test durable_lane_tests::reserved_run_retired_before_queue_pop_replies_once ... ok
+test rpc::cooldown_lifecycle_tests::lane_retirement_and_late_denial_keep_only_shared_timing ... ok
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":true,"server_url":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+test durable_lane_tests::snapshot_error_releases_run_and_keeps_lane_alive ... ok
+test durable_lane_tests::retirement_after_end_replies_to_run_and_all_queued_controls ... ok
+test rpc::cooldown_lifecycle_tests::vfs_admission_only_for_ready_writable_work_and_retains_stage ... ok
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+test durable_lane_tests::lock_and_shutdown_settle_run_admitted_during_barrier_once ... ok
+test durable_lane_tests::failed_send_claims_run_reply_once_with_or_without_retirement ... ok
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"pin_count":null,"read_only":false,"server_url":null,"storage":null,"syncing":false,"vault_state":"not_configured"},"event":"state_changed"}
+test durable_lane_tests::cleanup_settles_active_run_for_reset_lock_and_shutdown ... ok
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":2,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":2,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":3,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":3,"read_only":true,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":3,"read_only":true,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":3,"read_only":true,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":0,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":3,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+test vfs_tests::read_only_volume_refuses_changes_except_finder_metadata ... ok
+{"data":{"bytes_done":0,"bytes_per_second":0.0,"bytes_total":0,"file_name":null,"files_done":0,"files_total":0,"job_id":"a57954ae570874c366cb68bc3de84bdc","message":null,"phase":"preparing"},"event":"upload_progress"}
+{"data":{"bytes_done":0,"bytes_per_second":0.0,"bytes_total":0,"file_name":null,"files_done":0,"files_total":0,"job_id":"a57954ae570874c366cb68bc3de84bdc","message":null,"phase":"committing"},"event":"upload_progress"}
+{"data":{"applied_records":1,"changed":true,"head_seq":1,"rejected_records":0},"event":"sync_update"}
+{"data":{"device_name":null,"head_seq":1,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":2,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"bytes_done":0,"bytes_per_second":0.0,"bytes_total":0,"file_name":null,"files_done":0,"files_total":0,"job_id":"a57954ae570874c366cb68bc3de84bdc","message":null,"phase":"done"},"event":"upload_progress"}
+{"data":{"device_name":null,"head_seq":1,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"bytes_done":0,"bytes_per_second":0.0,"bytes_total":4194354,"file_name":null,"files_done":0,"files_total":1,"job_id":"9176edbf3c90bbe3901e00544b536b3c","message":null,"phase":"preparing"},"event":"upload_progress"}
+{"data":{"bytes_done":4194304,"bytes_per_second":18078068.622934833,"bytes_total":4194354,"file_name":null,"files_done":0,"files_total":1,"job_id":"9176edbf3c90bbe3901e00544b536b3c","message":null,"phase":"uploading"},"event":"upload_progress"}
+{"data":{"bytes_done":4194354,"bytes_per_second":16113504.735282129,"bytes_total":4194354,"file_name":null,"files_done":0,"files_total":1,"job_id":"9176edbf3c90bbe3901e00544b536b3c","message":null,"phase":"uploading"},"event":"upload_progress"}
+{"data":{"bytes_done":4194354,"bytes_per_second":0.0,"bytes_total":4194354,"file_name":null,"files_done":0,"files_total":1,"job_id":"9176edbf3c90bbe3901e00544b536b3c","message":null,"phase":"committing"},"event":"upload_progress"}
+{"data":{"applied_records":1,"changed":true,"head_seq":2,"rejected_records":0},"event":"sync_update"}
+{"data":{"device_name":null,"head_seq":2,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"bytes_done":4194354,"bytes_per_second":0.0,"bytes_total":4194354,"file_name":null,"files_done":1,"files_total":1,"job_id":"9176edbf3c90bbe3901e00544b536b3c","message":null,"phase":"done"},"event":"upload_progress"}
+{"data":{"device_name":null,"head_seq":2,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"device_name":null,"head_seq":2,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+test vfs_tests::purge_cancels_queued_work_and_discards_unwinding_reads ... ok
+{"data":{"bytes_done":0,"bytes_per_second":0.0,"bytes_total":10,"file_name":null,"files_done":0,"files_total":1,"job_id":"54abeeeb59a72fd7db68530882cd1766","message":null,"phase":"preparing"},"event":"upload_progress"}
+{"data":{"bytes_done":10,"bytes_per_second":7697.731632442552,"bytes_total":10,"file_name":null,"files_done":0,"files_total":1,"job_id":"54abeeeb59a72fd7db68530882cd1766","message":null,"phase":"uploading"},"event":"upload_progress"}
+{"data":{"bytes_done":10,"bytes_per_second":0.0,"bytes_total":10,"file_name":null,"files_done":0,"files_total":1,"job_id":"54abeeeb59a72fd7db68530882cd1766","message":null,"phase":"committing"},"event":"upload_progress"}
+{"data":{"applied_records":1,"changed":true,"head_seq":3,"rejected_records":0},"event":"sync_update"}
+{"data":{"device_name":null,"head_seq":3,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":1,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+{"data":{"bytes_done":10,"bytes_per_second":0.0,"bytes_total":10,"file_name":null,"files_done":1,"files_total":1,"job_id":"54abeeeb59a72fd7db68530882cd1766","message":null,"phase":"done"},"event":"upload_progress"}
+{"data":{"device_name":null,"head_seq":3,"mount_mode":null,"mount_path":null,"mounted":false,"pending_uploads":0,"read_only":false,"server_url":null,"syncing":false,"vault_state":"unlocked"},"event":"state_changed"}
+test vfs_tests::stage_publish_browse ... ok
+test vfs_tests::overlapping_reads_share_fetch_and_hit_lookahead ... ok
+test vfs_tests::cache_evicts_oldest_block_at_budget ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s

@@ -1,0 +1,12 @@
+
+io.acaz.ssync.TransferManagerStopPendingDeviceTest:INSTRUMENTATION_STATUS: stopCheckpoint=open staged tail; enumerated=256; active=Running; finished=Done; no Pending rows
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: stopCheckpoint=settled; enumerated=256; durable rows=2; active=Done; both payloads verified
+INSTRUMENTATION_STATUS_CODE: 2
+.
+
+Time: 5.619
+
+OK (1 test)
+
+

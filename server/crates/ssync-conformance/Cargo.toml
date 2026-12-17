@@ -1,0 +1,19 @@
+[package]
+name = "ssync-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+blake3 = { workspace = true }
+clap = { workspace = true }
+hex = { workspace = true }
+httparse = "1.10"
+mime = "0.3"
+chunked_transfer = "1.5"
+rand = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+ureq = { version = "=3.5.2", default-features = false }

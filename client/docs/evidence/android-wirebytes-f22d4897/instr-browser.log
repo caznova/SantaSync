@@ -1,0 +1,26 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ThumbnailFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.ThumbnailFocusDeviceTest:
+INSTRUMENTATION_STATUS: test=browserSwitchPrioritizesLargeThumbnailsAndDrainsSmallOnes
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: thumbnailStale=retained:4@rev3 demoted-dropped:6@rev5 zeroed:10 windows:4@rev3,4@rev5,6@rev5 steps:[0, 0, 4, 4, 6, 0]
+INSTRUMENTATION_STATUS: thumbnailWire=POST request/response body bytes:[(277, 4689), (277, 854291), (143, 2344)] totals:697/861324 frames:[4, 4, 2] jpegBytes:860544 observedBlobGets:0
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ThumbnailFocusDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=browserSwitchPrioritizesLargeThumbnailsAndDrainsSmallOnes
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 3.468
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

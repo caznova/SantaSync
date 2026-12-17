@@ -1,0 +1,138 @@
+diff --git a/crates/ssync-writer/tests/cases/recovery.rs b/crates/ssync-writer/tests/cases/recovery.rs
+index 910a0054..49714673 100644
+--- a/crates/ssync-writer/tests/cases/recovery.rs
++++ b/crates/ssync-writer/tests/cases/recovery.rs
+@@ -719,6 +719,133 @@ fn sibling_stage_recovery(jobs: usize) {
+     );
+ }
+ 
++/// Q2 review probe, not part of the candidate. The uncertain append is cut in two
++/// consecutive runs, so the second undo starts from a snapshot that already holds every
++/// sibling stage and its chunks, with a source generation change in between.
++#[test]
++fn q2_probe_sibling_generation_changes_across_two_undone_appends() {
++    const FILES: usize = 1016;
++    const STAGED: usize = 1008;
++    let names: Vec<String> = (0..FILES).map(|i| format!("f{i:05}.bin")).collect();
++    let bodies: Vec<Vec<u8>> = (0..FILES)
++        .map(|i| format!("body-{i:05}-{}", i * 7919).into_bytes())
++        .collect();
++    let options = ImportOptions { jobs: 4, ..opts() };
++    let digest = |b: &[u8]| *blake3::hash(b).as_bytes();
++    for (case, victim) in [
++        ("double-cut", None),
++        ("sibling-edited-before-second-cut", Some(1004)),
++        ("sibling-edited-then-reverted", Some(1004)),
++        ("receipt-file-edited-before-second-cut", Some(10)),
++    ] {
++        let r = server();
++        let src = tempdir().unwrap();
++        let state = tempdir().unwrap();
++        let corpus: Vec<(&str, &[u8])> = names
++            .iter()
++            .zip(&bodies)
++            .map(|(n, b)| (n.as_str(), b.as_slice()))
++            .collect();
++        put_files(src.path(), &corpus);
++        let replace = |i: usize, body: &[u8]| {
++            let path = src.path().join(&names[i]);
++            let old_time = path.metadata().unwrap().modified().unwrap();
++            let new_path = src.path().join("replacement");
++            fs::write(&new_path, body).unwrap();
++            fs::File::open(&new_path)
++                .unwrap()
++                .set_modified(old_time)
++                .unwrap();
++            fs::rename(new_path, path).unwrap();
++        };
++
++        let stop = ssync_net::TransportInterrupt::new();
++        let first = Hooked::new(&r);
++        let armed = Once::new();
++        let run_a =
++            writer(&Stoppable(&first, &stop)).import(src.path(), state.path(), &options, |p| {
++                if p.files_done == STAGED as u64 {
++                    armed.call_once(|| stop.interrupt());
++                }
++            });
++        assert!(run_a.is_err(), "{case}: {run_a:?}");
++        assert_eq!(undo_marker(state.path()), (2, true), "{case}: run A");
++        let staged_a = staged_map(state.path());
++        assert_eq!(staged_a.len(), STAGED, "{case}: run A stages");
++        assert_eq!(r.call_count(CallKind::PutBlob), STAGED, "{case}: run A PUTs");
++
++        let edited = victim.map(|i| (i, vec![b'x'; bodies[i].len()]));
++        if let Some((i, body)) = &edited {
++            replace(*i, body);
++        }
++        let second =
++            Hooked::new(&r).hook(Box::new(|_, _, _, _| Err(RemoteError::Network("cut".into()))));
++        let run_b = writer(&second).import(src.path(), state.path(), &options, |_| {});
++        assert!(run_b.is_err(), "{case}: {run_b:?}");
++        assert_eq!(r.log_head().unwrap(), 0, "{case}: run B head");
++        assert_eq!(undo_marker(state.path()), (2, true), "{case}: run B");
++        let staged_b = staged_map(state.path());
++        let puts_b = r.call_count(CallKind::PutBlob);
++        assert_eq!(staged_b.len(), STAGED, "{case}: run B stages");
++        assert_eq!(puts_b, STAGED + usize::from(victim.is_some()), "{case}: run B PUTs");
++        for (name, a) in &staged_a {
++            match &edited {
++                Some((i, body)) if names[*i] == *name => {
++                    assert_eq!(staged_b[name].0, digest(body), "{case}/{name}: B digest");
++                    assert_ne!(staged_b[name].1, a.1, "{case}/{name}: pre-change ID reused");
++                }
++                _ => assert_eq!(staged_b[name], *a, "{case}/{name}: stage lost by first undo"),
++            }
++        }
++
++        let reverted = case == "sibling-edited-then-reverted";
++        if reverted {
++            replace(1004, &bodies[1004]);
++        }
++        let report = writer(&r)
++            .import(src.path(), state.path(), &options, |_| {})
++            .unwrap();
++        assert!(report.is_success(), "{case}: {report:?}");
++        let referenced = final_refs(&r);
++        let stored: BTreeSet<Hash> = r.blob_ids().into_iter().collect();
++        let referenced_ids: BTreeSet<Hash> = referenced.values().map(|&(_, id)| id).collect();
++        assert_eq!(referenced.len(), FILES, "{case}: every file referenced once");
++        assert_eq!(referenced_ids.len(), FILES, "{case}: distinct identities");
++        assert!(referenced_ids.is_subset(&stored), "{case}: referenced blob missing");
++        assert_eq!(r.log_head().unwrap(), 2, "{case}: two committed records");
++        let excess: BTreeSet<Hash> = stored.difference(&referenced_ids).copied().collect();
++        let mut expected_excess = BTreeSet::new();
++        for (name, b) in &staged_b {
++            let is_victim = victim.is_some_and(|i| names[i] == *name);
++            if is_victim && reverted {
++                assert_eq!(referenced[name].0, staged_a[name].0, "{case}/{name}: digest");
++                assert_ne!(referenced[name].1, staged_a[name].1, "{case}/{name}: A key back");
++                assert_ne!(referenced[name].1, b.1, "{case}/{name}: B key survived");
++                expected_excess.extend([staged_a[name].1, b.1]);
++            } else {
++                assert_eq!(referenced[name], *b, "{case}/{name}: stage lost by second undo");
++                if is_victim {
++                    expected_excess.insert(staged_a[name].1);
++                }
++            }
++        }
++        assert_eq!(excess, expected_excess, "{case}: excess blobs");
++        let puts = r.call_count(CallKind::PutBlob);
++        assert_eq!(
++            puts,
++            FILES + expected_excess.len(),
++            "{case}: no duplicate PUTs"
++        );
++        eprintln!(
++            "q2-probe jobs=4 {case}: staged_a={} puts_b={puts_b} puts_total={puts} stored={} referenced={} excess={} head_final=2",
++            staged_a.len(),
++            stored.len(),
++            referenced_ids.len(),
++            excess.len()
++        );
++    }
++}
++
+ #[test]
+ fn falling_head_after_an_ack_rolls_back_this_runs_memory_only() {
+     let r = server();

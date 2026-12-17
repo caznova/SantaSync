@@ -1,0 +1,21 @@
+# Native storage re-gate at 3e29cc7
+
+S2 batch scale, 20-round process-crash integrity, and superseded-damage reclaim under concurrent uploads passed their measured gates. These are loopback HTTP/1.1 server results, not LAN or power-loss results. The adjacent JSON files are the unmodified harness reports; `windows.tsv` gives actual process exits, UTC windows, sampled load and observed competition for every invocation.
+
+## Build and timing
+
+Clean source `3e29cc7a9108e350cc5dbaf12f37f6a8b5474d6d`, dedicated `task_storagequal` worktree, Mac13,2 (20 logical CPUs), macOS 27.0.1 (26A434), APFS data volume `/dev/disk3s5`. Homebrew cargo 1.94.1, rustc 1.94.1 (`e408947bfd200af42db322daf0fadfe7e26d3bd1`), LLVM 21.1.8, aarch64-apple-darwin; Xcode 27.2 (27B52). Built each package with `cargo build --release --locked --no-default-features -p PACKAGE`; no `s1-overlap-diag`.
+
+| SHA-256 | Artifact |
+|---|---|
+| `fd3df14e145013ea3f6686e2873c269f87419c8036a8f99b62193d44267e94cc` | `target/release/ssync-server` (also hashed by harness each run) |
+| `67171d242d896d7229c358f8c195c423246b7b25edd7a4a5727b316483bf6431` | `target/release/ssync-storage-q1` |
+| `3d5c3861ebc87017b9ef09e63680ea07329c8494a2cec15ff54cd3537ea46a14` | `Cargo.lock` |
+
+Both builds finished before measurement. Each invocation used `ssync-storage-q1 --server ABS_RELEASE_SERVER --work /tmp/sq.NrHnYA/ID --report /tmp/sq.NrHnYA/ID.json SCENARIO`, default seed 1, fresh nonexistent child of a mode-0700 `mktemp` root, umask 077. Runs never overlapped each other. Before launch, waited while process samples matched another storage harness/server, fio, hyperfine, Cargo, rustc or xcodebuild. Rechecked about every 3 s during execution. Other builds/tests started mid-run; retained those results separately and repeated affected scale and crash measurements on new paths. The baseline reclaim also overlapped compilation; the single-PUT/probe reclaim did not. A driver timeout occurred while waiting **between** crash and reclaim, not inside a gate. Shared host, not reserved: no competing benchmark observed in the selected windows, not proof of an idle machine (system services and a virtualization process active). No loose APFS experiments or changes to thresholds or durability.
+
+## Gate evidence
+
+- **Scale** (`scale --objects 100000`, batch 1024, concurrency 8): five windows without sampled competitors (`s4` through `s8`) achieved **11,112.3 / 11,087.6 / 11,018.1 / 10,992.3 / 11,012.9 acknowledged objects/s** respectively; target 5,000/s. The contended runs `s1` through `s3` achieved 5,996.8 / 11,196.8 / 10,796.5. Every run acknowledged 100,000/100,000 with zero failed requests, fetched 100,000/100,000 byte-exact (410,044,292 B), rotated to two packs, passed 15/15 integrity gates, and exited **3 solely for `gc.compaction_reclaim=NOT_IMPLEMENTED`**. The three unmarked candidates stayed readable.
+- **Crash** (`crash --rounds 20 --batch 64 --concurrency 4`): `c2` recorded 356 acknowledged batches (22,784 objects) and 80 unknown batches (5,120 objects retried). Across 20 SIGKILLs: zero failed restarts, missing acknowledged objects, wrong bytes or failed retries. Final verify: 27,904 blobs / 229,517,081 payload B / zero problems; pack file 231,526,169 B, exactly the expected record bytes. Contended `c`: 326 acknowledged and 80 unknown batches, final 25,984 blobs / 213,938,814 B, likewise clean. Both passed 6/6 integrity gates and exited **3 solely for `crash.power_loss=NOT_IMPLEMENTED`**. Page cache survived; no power cut or flush-drop test.
+- **Reclaim under upload/read load**: both `r` (`reclaim`, two batch writers and two readers) and `p` (same plus `--bg-put-writers 2 --bg-put-probe`) exited **0**, passing 9/9 integrity and both latency gates. Respectively 714 / 708 repair PUTs acknowledged; zero failed background uploads or failed/inexact reads. All 5,440 / 3,402 objects byte-exact before and after restart, offline verify 100,254,189 / 99,186,874 payload B with zero problems. Rewrite 833.9 / 888.5 ms; max overlapping upload 100.6 / 598.3 ms against unchanged 1,000 ms bound; crossing PUT 76.6 / 170.3 ms against dynamic 421 / 337 ms bounds. Final logical pack sizes 100,645,869 / 99,431,818 B equaled live records; damage ledgers empty. This tests internal superseded-record reclaim, not deletion of GC candidates.

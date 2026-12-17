@@ -1,0 +1,5 @@
+# Android playback binding
+
+This cdylib links the ordinary `ssync-ffi` bindings and one Android-specific operation into **one** library (one SQLCipher runtime). The fixed client API has a reader tied to a version but no version identifier. `open_snapshot` pairs that reader with the selected node's write sequence from the core's supported read-only store opener. Both point lookups use the unique node ID index, without fetching file content, copying a chunk list, or retaining a second connection or key. A concurrent replacement changes the sequence and the open is retried. The Kotlin adapter serializes this short-lived key borrow against Lock/reset. The token stays only in RAM, scoped to the playing source and installation. If the core adds an identity accessor on `FileReader`, remove this adapter in favor of it.
+
+Build with `scripts/build-android-libs.sh`; the Gradle host integration test uses the same composition. Rust dependencies are this checkout's path dependencies; no copied/modified core or FFI sources.

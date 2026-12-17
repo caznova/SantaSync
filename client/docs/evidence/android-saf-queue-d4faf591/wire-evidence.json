@@ -1,0 +1,118 @@
+{
+  "mode": "strict",
+  "routes": [
+    {
+      "method": "GET",
+      "route": "/v1/blobs/:id",
+      "requests": 13,
+      "statuses": {
+        "200": 13
+      },
+      "requestBytes": 0,
+      "responseBytes": 50332383,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "GET",
+      "route": "/v1/log",
+      "requests": 47,
+      "statuses": {
+        "200": 47
+      },
+      "requestBytes": 0,
+      "responseBytes": 21460,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "GET",
+      "route": "/v1/stats",
+      "requests": 133,
+      "statuses": {
+        "200": 133
+      },
+      "requestBytes": 0,
+      "responseBytes": 32815,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "GET",
+      "route": "/v1/storage/features",
+      "requests": 135,
+      "statuses": {
+        "404": 135
+      },
+      "requestBytes": 0,
+      "responseBytes": 8235,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "GET",
+      "route": "/v1/vault",
+      "requests": 52,
+      "statuses": {
+        "200": 52
+      },
+      "requestBytes": 0,
+      "responseBytes": 32500,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "HEAD",
+      "route": "/v1/blobs/:id",
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "requestBytes": 0,
+      "responseBytes": 0,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "POST",
+      "route": "/v1/blobs/batch",
+      "requests": 3,
+      "statuses": {
+        "200": 3
+      },
+      "requestBytes": 72205,
+      "responseBytes": 141,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "POST",
+      "route": "/v1/blobs/fetch-batch",
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "requestBytes": 572,
+      "responseBytes": 172668,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "POST",
+      "route": "/v1/log",
+      "requests": 4,
+      "statuses": {
+        "201": 4
+      },
+      "requestBytes": 1612,
+      "responseBytes": 36,
+      "retryAfterSeconds": {}
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/blobs/:id",
+      "requests": 21,
+      "statuses": {
+        "201": 13,
+        "withheld": 8
+      },
+      "requestBytes": 50332383,
+      "responseBytes": 0,
+      "retryAfterSeconds": {}
+    }
+  ],
+  "successfulBlobGets": 13,
+  "successfulBlobBytes": 50332383
+}

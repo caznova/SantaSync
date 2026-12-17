@@ -1,0 +1,25 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.PinProgressDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.PinProgressDeviceTest:
+INSTRUMENTATION_STATUS: test=zeroBudgetAndAllMissFramesDoNotCountAsStoredProgress
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: pinMissProgress=zero budget=0/0; all miss wire/stored=178/0; remaining=2; failed=2; steps=1
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.PinProgressDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=zeroBudgetAndAllMissFramesDoNotCountAsStoredProgress
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 0.43
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

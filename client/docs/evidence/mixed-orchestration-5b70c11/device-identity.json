@@ -1,0 +1,9 @@
+{
+  "ro.build.fingerprint": "Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys",
+  "ro.build.version.sdk": "36",
+  "ro.product.cpu.abi": "arm64-v8a",
+  "avd": "ssync-mixed-orchestration-api36",
+  "serial": "emulator-5554",
+  "adb_server_port": 59335,
+  "avd_home": "/tmp/ssmixed-d3ulhxmz/avd"
+}

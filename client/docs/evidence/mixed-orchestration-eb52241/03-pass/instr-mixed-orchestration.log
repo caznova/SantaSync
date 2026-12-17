@@ -1,0 +1,59 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.MixedOrchestrationDeviceTest:
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: step=seeded@1260ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=learned@1773ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=unlocked@4354ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: network=class=Wifi mobileOptIn=false allowMobileData=false
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=folder-B-open@4618ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=export-queued@5490ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=pin-B@5739ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: browser={"at":"before-pin-A-long-press","focus":"A","window":"app","dialogs":0,"popups":0,"viewports":[{"displayed":true,"bounds":"Rect.fromLTRB(0.0, 136.0, 320.0, 592.0)"}],"rows":{"A":[],"B":[],"local":[],"export.bin":[],"pin.bin":[{"displayed":true,"bounds":"Rect.fromLTRB(0.0, 136.0, 320.0, 208.0)"}],"visible.png":[]}}
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=pin-A@6603ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=upload-queued@7159ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=folder-B-reopened@7568ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: barrier_part_0={"overlap":true,"tap":{"sinceArmMs":3206,"allLive":true,"oldestLiveParkMs":3029,"lanes":{"pin":{"requests":1,"reqBytes":0,"respBytes":0,"payloadBytes":4194350,"parked":1,"aborted":0,"live":1,"firstLiveMs":1447,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":1,"reqBytes":0,"respBytes":0,"payloadBytes":4194350,"parked":1,"aborted":0,"live":1,"firstLiveMs":1224,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":1,"reqBytes":0,"respBytes":0,"payloadBytes":3759,"parked":1,"aborted":0,"live":1,"firstLiveMs":177,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":2,"reqBytes":4194433,"respBytes":0,"payloadBytes":4194433,"parked":2,"aborted":0,"live":2,"firstLiveMs":3017,"learnedIds":2,"learnedPayloadBytes":4194433}},"routes":{"PUT \/v1\/blobs\/{id
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: barrier_part_1=}":2,"GET \/v1\/log":1,"GET \/v1\/stats":1,"GET \/v1\/vault":1,"GET \/v1\/blobs\/{id}":3},"unattributedReads":0,"mixedBatches":0},"app":{"pinWork":"BLOCKED,RUNNING,SUCCEEDED","pinLocal":"None\/None","pins":"pin.bin:0\/1:0\/4194341, pin.bin:0\/1:0\/4194341","export":"Running:0\/4194341","upload":"Running:0\/4194341","uploadWork":"RUNNING","thumbBytes":"0"}}
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: saf=readback-open=true
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: final_part_0={"complete":true,"tap":{"sinceArmMs":3736,"allLive":false,"oldestLiveParkMs":0,"lanes":{"pin":{"requests":5,"reqBytes":0,"respBytes":12583216,"payloadBytes":12583216,"parked":1,"aborted":0,"live":0,"firstLiveMs":1447,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":2,"reqBytes":0,"respBytes":4194433,"payloadBytes":4194433,"parked":1,"aborted":0,"live":0,"firstLiveMs":1224,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":1,"reqBytes":0,"respBytes":3759,"payloadBytes":3759,"parked":1,"aborted":0,"live":0,"firstLiveMs":177,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":2,"reqBytes":4194433,"respBytes":0,"payloadBytes":4194433,"parked":2,"aborted":0,"live":0,"firstLiveMs":3017,"learnedIds":2,"learnedPayloadBytes":4194433}},"routes":{"POST
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: final_part_1= \/v1\/log":1,"PUT \/v1\/blobs\/{id}":2,"GET \/v1\/log":4,"GET \/v1\/stats":2,"GET \/v1\/vault":4,"GET \/v1\/blobs\/{id}":8},"unattributedReads":0,"mixedBatches":0},"app":{"pinWork":"SUCCEEDED,SUCCEEDED,SUCCEEDED","pinLocal":"Full\/Full","pins":"pin.bin:1\/1:4194341\/4194341, pin.bin:1\/1:4194341\/4194341","export":"Completed:4194341\/4194341","upload":"Done:4194341\/4194341","uploadWork":"SUCCEEDED,SUCCEEDED","thumbBytes":"3759"},"drain":[{"ms":252,"pin":12583216,"export":4194350,"thumbnail":3759,"upload":0},{"ms":506,"pin":12583216,"export":4194433,"thumbnail":3759,"upload":0}],"safReadback":"4194341:bb68f75e53a94153c826fbd3514617875f1c53bad76a922b3a989611d3666471"}
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: timeline=["4356ms armed","4533ms withhold thumbnail GET \/v1\/blobs\/{id} ids=1 resp=3759B","5580ms withhold export GET \/v1\/blobs\/{id} ids=1 resp=4194350B","5803ms withhold pin GET \/v1\/blobs\/{id} ids=1 resp=4194350B","7373ms withhold upload PUT \/v1\/blobs\/{id} ids=0 resp=0B","7406ms withhold upload PUT \/v1\/blobs\/{id} ids=0 resp=0B","7579ms deliver upload PUT \/v1\/blobs\/{id} ids=0","7579ms released","7580ms deliver pin GET \/v1\/blobs\/{id} ids=1","7589ms deliver export GET \/v1\/blobs\/{id} ids=1","7753ms deliver thumbnail GET \/v1\/blobs\/{id} ids=1","7776ms deliver upload PUT \/v1\/blobs\/{id} ids=0"]
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: step=lane-and-byte-assertions-passed@8416ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 9.154
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

@@ -1,0 +1,12 @@
+=== Experiment 4b-1: Direct h2c control (public ssync_net::HttpRemote::with_h2c(true)) ===
+exit=0
+h2c_concurrent_result=PASS jobs=8 single_blobs=64 single_created=64 single_bytes=6881280 batch_blobs=128 batch_created=128 batch_bytes=262144 verified_single=64 verified_batch=128 log_head=1 put_ms=967 bput_ms=185 get_ms=50 bfetch_ms=24 total_ms=1234 server_blobs=192 server_bytes=7143424 ops={schema=1, active_uploads=0, upload_limit=None, rate_rejections_total=0, upload_rejections_total=0, disk_state=ok}
+
+=== Experiment 4b-2: Disposable h2c -> h2c proxy (both legs HTTP/2) ===
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:57052
+exit=0
+h2c_concurrent_result=PASS jobs=8 single_blobs=64 single_created=64 single_bytes=6881280 batch_blobs=128 batch_created=128 batch_bytes=262144 verified_single=64 verified_batch=128 log_head=1 put_ms=932 bput_ms=189 get_ms=48 bfetch_ms=23 total_ms=1203 server_blobs=192 server_bytes=7143424 ops={schema=1, active_uploads=0, upload_limit=None, rate_rejections_total=0, upload_rejections_total=0, disk_state=ok}
+proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+SUMMARY {"mode":"h2c","downstream_sessions":1,"upstream_sessions":1,"upstream_goaways":0,"downstream_streams":142,"upstream_streams":142,"replies":142,"injected_resets":0,"tls_client_errors":0,"transport_errors":0,"methods":{"GET":68,"PUT":65,"POST":9},"statuses":{"200":76,"201":66},"protocols_observed":["proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","proxy downstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN"]}
+proxy exit=0

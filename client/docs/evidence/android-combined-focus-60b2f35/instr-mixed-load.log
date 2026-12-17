@@ -1,0 +1,92 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedLoadDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.MixedLoadDeviceTest:
+INSTRUMENTATION_STATUS: test=mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedLoadDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stack=io.acaz.ssync.SsyncError$Io: Permission denied (os error 13)
+	at io.acaz.ssync.RealVaultKt.app(RealVault.kt:515)
+	at io.acaz.ssync.RealVault.exportEnqueueFile-qJGtvoU(RealVault.kt:1671)
+	at io.acaz.ssync.MixedLoadDeviceTest.mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch(MixedLoadDeviceTest.kt:74)
+	... 31 trimmed
+Caused by: uniffi.ssync_ffi.SsyncException$Io: v1=Permission denied (os error 13)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9753)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverter.liftFromRustBuffer(ssync_ffi.kt:200)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterRustBuffer.lift(ssync_ffi.kt:217)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9721)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9720)
+	at uniffi.ssync_ffi.Ssync_ffiKt.uniffiCheckCallStatus(ssync_ffi.kt:284)
+	at uniffi.ssync_ffi.Ssync_ffiKt.access$uniffiCheckCallStatus(ssync_ffi.kt:1)
+	at uniffi.ssync_ffi.Vault.exportEnqueueFile-qJGtvoU(ssync_ffi.kt:12242)
+	at io.acaz.ssync.RealVault.exportEnqueueFile-qJGtvoU(RealVault.kt:421)
+	... 33 more
+
+INSTRUMENTATION_STATUS: stream=
+Error in mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch(io.acaz.ssync.MixedLoadDeviceTest):
+io.acaz.ssync.SsyncError$Io: Permission denied (os error 13)
+	at io.acaz.ssync.RealVaultKt.app(RealVault.kt:515)
+	at io.acaz.ssync.RealVault.exportEnqueueFile-qJGtvoU(RealVault.kt:1671)
+	at io.acaz.ssync.MixedLoadDeviceTest.mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch(MixedLoadDeviceTest.kt:74)
+	... 31 trimmed
+Caused by: uniffi.ssync_ffi.SsyncException$Io: v1=Permission denied (os error 13)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9753)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverter.liftFromRustBuffer(ssync_ffi.kt:200)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterRustBuffer.lift(ssync_ffi.kt:217)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9721)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9720)
+	at uniffi.ssync_ffi.Ssync_ffiKt.uniffiCheckCallStatus(ssync_ffi.kt:284)
+	at uniffi.ssync_ffi.Ssync_ffiKt.access$uniffiCheckCallStatus(ssync_ffi.kt:1)
+	at uniffi.ssync_ffi.Vault.exportEnqueueFile-qJGtvoU(ssync_ffi.kt:12242)
+	at io.acaz.ssync.RealVault.exportEnqueueFile-qJGtvoU(RealVault.kt:421)
+	... 33 more
+
+INSTRUMENTATION_STATUS: test=mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 1.499
+There was 1 failure:
+1) mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch(io.acaz.ssync.MixedLoadDeviceTest)
+io.acaz.ssync.SsyncError$Io: Permission denied (os error 13)
+	at io.acaz.ssync.RealVaultKt.app(RealVault.kt:515)
+	at io.acaz.ssync.RealVault.exportEnqueueFile-qJGtvoU(RealVault.kt:1671)
+	at io.acaz.ssync.MixedLoadDeviceTest.mixedLoadRetainsPerLaneProgressAcrossBrowserFocusSwitch(MixedLoadDeviceTest.kt:74)
+	... 31 trimmed
+Caused by: uniffi.ssync_ffi.SsyncException$Io: v1=Permission denied (os error 13)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9753)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.read(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverter.liftFromRustBuffer(ssync_ffi.kt:200)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.liftFromRustBuffer(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterRustBuffer.lift(ssync_ffi.kt:217)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.FfiConverterTypeSsyncError.lift(ssync_ffi.kt:9730)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9721)
+	at uniffi.ssync_ffi.SsyncException$ErrorHandler.lift(ssync_ffi.kt:9720)
+	at uniffi.ssync_ffi.Ssync_ffiKt.uniffiCheckCallStatus(ssync_ffi.kt:284)
+	at uniffi.ssync_ffi.Ssync_ffiKt.access$uniffiCheckCallStatus(ssync_ffi.kt:1)
+	at uniffi.ssync_ffi.Vault.exportEnqueueFile-qJGtvoU(ssync_ffi.kt:12242)
+	at io.acaz.ssync.RealVault.exportEnqueueFile-qJGtvoU(RealVault.kt:421)
+	... 33 more
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

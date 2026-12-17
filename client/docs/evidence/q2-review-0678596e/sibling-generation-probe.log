@@ -1,0 +1,7 @@
+running 1 test
+q2-probe jobs=4 double-cut: staged_a=1008 puts_b=1008 puts_total=1016 stored=1016 referenced=1016 excess=0 head_final=2
+q2-probe jobs=4 sibling-edited-before-second-cut: staged_a=1008 puts_b=1009 puts_total=1017 stored=1017 referenced=1016 excess=1 head_final=2
+q2-probe jobs=4 sibling-edited-then-reverted: staged_a=1008 puts_b=1009 puts_total=1018 stored=1018 referenced=1016 excess=2 head_final=2
+q2-probe jobs=4 receipt-file-edited-before-second-cut: staged_a=1008 puts_b=1009 puts_total=1017 stored=1017 referenced=1016 excess=1 head_final=2
+test recovery::q2_probe_sibling_generation_changes_across_two_undone_appends ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 15.36s

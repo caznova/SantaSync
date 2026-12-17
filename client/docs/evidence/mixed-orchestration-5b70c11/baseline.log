@@ -1,0 +1,43 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.MixedOrchestrationDeviceTest:
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: step=seeded@1106ms
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.MixedOrchestrationDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: tap learned no blob id for the upload lane: {"pin":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":0,"learnedPayloadBytes":0}}
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:153)
+
+INSTRUMENTATION_STATUS: stream=
+Error in mixedLanesOverlapThroughAppOrchestration(io.acaz.ssync.MixedOrchestrationDeviceTest):
+java.lang.AssertionError: tap learned no blob id for the upload lane: {"pin":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":0,"learnedPayloadBytes":0}}
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:153)
+
+INSTRUMENTATION_STATUS: test=mixedLanesOverlapThroughAppOrchestration
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 2.559
+There was 1 failure:
+1) mixedLanesOverlapThroughAppOrchestration(io.acaz.ssync.MixedOrchestrationDeviceTest)
+java.lang.AssertionError: tap learned no blob id for the upload lane: {"pin":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":4,"learnedPayloadBytes":8388866},"export":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":2,"learnedPayloadBytes":4194433},"thumbnail":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":1,"learnedPayloadBytes":3759},"upload":{"requests":0,"reqBytes":0,"respBytes":0,"payloadBytes":0,"parked":0,"aborted":0,"live":0,"firstLiveMs":null,"learnedIds":0,"learnedPayloadBytes":0}}
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at io.acaz.ssync.MixedOrchestrationDeviceTest.mixedLanesOverlapThroughAppOrchestration(MixedOrchestrationDeviceTest.kt:153)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

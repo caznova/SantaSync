@@ -1,0 +1,7 @@
+direct h2c stream=1 GET health auth=false status=200
+direct h2c stream=3 GET stats auth=false status=401
+direct h2c stream=5 GET stats auth=true status=200
+proxy: verified IP SAN; TLSv1.3 ALPN=h2
+proxy h2 -> h2c stream=1 GET health auth=false status=200
+proxy h2 -> h2c stream=3 GET stats auth=false status=401
+proxy h2 -> h2c stream=5 GET stats auth=true status=200

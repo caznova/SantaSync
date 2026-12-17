@@ -1,0 +1,4 @@
+8f8f8b35df354b8fe29a01a638cc9b37dea362ee3e0896bd7780ba79c586c4ad  android/app/src/main/jniLibs/arm64-v8a/libssync_android.so
+149eb49b6e2b1aff6033423ef68cb8d6f3e92dcd714e7ed6ebebeb2a9d2067f1  android/app/src/main/jniLibs/x86_64/libssync_android.so
+0c6ae40709572757948d78923887dd37848f716d760717514accf0e866b1da29  android/app/src/main/java/uniffi/ssync_ffi/ssync_ffi.kt
+9e7ccce3475bc7bb8fbf64b754e33b4b482f2fb5f2856ce1b89be0da3e54622  target/release/examples/binding_fixture

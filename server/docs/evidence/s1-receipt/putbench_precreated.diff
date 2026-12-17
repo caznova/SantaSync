@@ -1,0 +1,36 @@
+--- target/s1c/driver/putbench.rs	2026-12-07 02:36:29
++++ target/s1c/driver/putbench_precreated.rs	2026-12-07 02:52:36
+@@ -150,6 +150,25 @@
+     let objs = Arc::new(objs);
+ 
+     let mut srv = Server::new(&bin, &work)?;
++    // --precreate-shards: a mature vault's shape. Initialize the store once so
++    // the directory is a valid data directory (a start refuses shard
++    // directories without a journal), stop it, and create every one of the
++    // 256 x 256 shard leaves outside the clock. Ingestion, read-back, verify
++    // and restart are then exactly the pinned driver's.
++    // A valueless flag: arg() would consume the following token, so test
++    // for the flag itself.
++    let precreated = std::env::args().any(|a| a == "--precreate-shards");
++    if precreated {
++        srv.start()?;
++        srv.stop()?;
++        let blobs = srv.data.join("blobs");
++        for a in 0..=255u8 {
++            let aa = blobs.join(format!("{a:02x}"));
++            for b in 0..=255u8 {
++                std::fs::create_dir_all(aa.join(format!("{b:02x}")))?;
++            }
++        }
++    }
+     let addr = srv.start()?;
+     let next = Arc::new(AtomicU64::new(0));
+     let lat = Arc::new(Mutex::new(Vec::<f64>::with_capacity(objects as usize)));
+@@ -240,6 +259,7 @@
+         "server_bin": bin, "server_sha256": sha256(&bin),
+         "work_dir": work, "work_mount": out("df", &["-Pk", &work.to_string_lossy()]),
+         "uname": out("uname", &["-a"]),
++        "precreated_shards": precreated,
+         "seed": seed, "objects": objects, "sizes": [min, max], "payload_bytes": payload, "concurrency": conc,
+         "ingest": {
+             "acknowledged": acked, "created": created.load(Ordering::Relaxed), "existing": existing.load(Ordering::Relaxed),

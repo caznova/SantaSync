@@ -1,0 +1,193 @@
+{
+  "trace": "/Users/acaz/projects/sSync-server/.worktrees/task_overlap/target/s1-overlap-traces/diag-c1-n2000.trace.jsonl",
+  "puts": 2000,
+  "ingest_wall_s": 39.7721,
+  "put_rate_per_s": 50.29,
+  "total_syncs": 7415,
+  "syncs_per_put": 3.708,
+  "sync_rate_per_s": 186.44,
+  "mean_sync_spacing_ms": 5.364,
+  "sync_busy_fraction": 0.8281,
+  "sync_overlap_when_active": 1.0,
+  "sync_overlap_overall": 0.828,
+  "completion_gap_ms": {
+    "p10": 0.091,
+    "p50": 6.071,
+    "p90": 8.236,
+    "p99": 11.278,
+    "frac_under_0_5ms": 0.1709,
+    "frac_under_1_0ms": 0.172
+  },
+  "active_sync_histogram_frac": {
+    "0": 0.1719,
+    "1": 0.8281
+  },
+  "phases": {
+    "aa_sync": {
+      "count": 1963,
+      "sum_s": 10.335,
+      "mean_ms": 5.265,
+      "p50_ms": 5.207,
+      "p90_ms": 5.877,
+      "p99_ms": 9.65,
+      "max_ms": 18.68,
+      "mean_c0": 1.0,
+      "max_c0": 1,
+      "overlap_when_active": 1.0,
+      "overlap_overall": 0.26,
+      "busy_fraction": 0.2598
+    },
+    "installed_verify": {
+      "count": 2000,
+      "sum_s": 0.37,
+      "mean_ms": 0.185,
+      "p50_ms": 0.136,
+      "p90_ms": 0.32,
+      "p99_ms": 0.558,
+      "max_ms": 1.979,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    },
+    "leaf_sync": {
+      "count": 2000,
+      "sum_s": 10.388,
+      "mean_ms": 5.194,
+      "p50_ms": 5.018,
+      "p90_ms": 5.906,
+      "p99_ms": 8.968,
+      "max_ms": 42.652,
+      "mean_c0": 1.0,
+      "max_c0": 1,
+      "overlap_when_active": 1.0,
+      "overlap_overall": 0.261,
+      "busy_fraction": 0.2612
+    },
+    "pack_fence": {
+      "count": 2000,
+      "sum_s": 0.002,
+      "mean_ms": 0.001,
+      "p50_ms": 0.001,
+      "p90_ms": 0.001,
+      "p99_ms": 0.003,
+      "max_ms": 0.108,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    },
+    "persist": {
+      "count": 2000,
+      "sum_s": 0.638,
+      "mean_ms": 0.319,
+      "p50_ms": 0.28,
+      "p90_ms": 0.552,
+      "p99_ms": 0.888,
+      "max_ms": 3.382,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    },
+    "put_total": {
+      "count": 2000,
+      "sum_s": 39.255,
+      "mean_ms": 19.627,
+      "p50_ms": 19.242,
+      "p90_ms": 23.646,
+      "p99_ms": 31.307,
+      "max_ms": 56.795,
+      "mean_c0": 1.0,
+      "max_c0": 1
+    },
+    "queue_wait": {
+      "count": 2000,
+      "sum_s": 0.044,
+      "mean_ms": 0.022,
+      "p50_ms": 0.013,
+      "p90_ms": 0.033,
+      "p99_ms": 0.201,
+      "max_ms": 1.124,
+      "mean_c0": 1.0,
+      "max_c0": 1
+    },
+    "reserve": {
+      "count": 2000,
+      "sum_s": 0.164,
+      "mean_ms": 0.082,
+      "p50_ms": 0.068,
+      "p90_ms": 0.125,
+      "p99_ms": 0.394,
+      "max_ms": 3.505,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    },
+    "root_sync": {
+      "count": 1452,
+      "sum_s": 1.08,
+      "mean_ms": 0.744,
+      "p50_ms": 0.083,
+      "p90_ms": 4.619,
+      "p99_ms": 7.311,
+      "max_ms": 13.671,
+      "mean_c0": 1.0,
+      "max_c0": 1,
+      "overlap_when_active": 1.0,
+      "overlap_overall": 0.027,
+      "busy_fraction": 0.0271
+    },
+    "shard_lock_wait": {
+      "count": 2000,
+      "sum_s": 0.0,
+      "mean_ms": 0.0,
+      "p50_ms": 0.0,
+      "p90_ms": 0.0,
+      "p99_ms": 0.0,
+      "max_ms": 0.027,
+      "mean_c0": 1.0,
+      "max_c0": 1
+    },
+    "stage_sync": {
+      "count": 2000,
+      "sum_s": 11.133,
+      "mean_ms": 5.566,
+      "p50_ms": 5.476,
+      "p90_ms": 6.267,
+      "p99_ms": 9.389,
+      "max_ms": 13.232,
+      "mean_c0": 1.0,
+      "max_c0": 1,
+      "overlap_when_active": 1.0,
+      "overlap_overall": 0.28,
+      "busy_fraction": 0.2799
+    },
+    "stage_verify": {
+      "count": 2000,
+      "sum_s": 0.528,
+      "mean_ms": 0.264,
+      "p50_ms": 0.201,
+      "p90_ms": 0.41,
+      "p99_ms": 0.818,
+      "max_ms": 3.105,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    },
+    "stage_write": {
+      "count": 2000,
+      "sum_s": 1.557,
+      "mean_ms": 0.779,
+      "p50_ms": 0.66,
+      "p90_ms": 1.297,
+      "p99_ms": 2.457,
+      "max_ms": 6.25,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    },
+    "upload_temp": {
+      "count": 2000,
+      "sum_s": 1.945,
+      "mean_ms": 0.973,
+      "p50_ms": 0.612,
+      "p90_ms": 1.766,
+      "p99_ms": 2.613,
+      "max_ms": 3.957,
+      "mean_c0": 0.0,
+      "max_c0": 0
+    }
+  }
+}

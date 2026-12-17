@@ -1,0 +1,87 @@
+diff --git a/crates/ssync-cli/Cargo.toml b/crates/ssync-cli/Cargo.toml
+index e21990c..2e9791f 100644
+--- a/crates/ssync-cli/Cargo.toml
++++ b/crates/ssync-cli/Cargo.toml
+@@ -10,6 +10,10 @@ publish.workspace = true
+ name = "ssync"
+ path = "src/main.rs"
+ 
++[features]
++# QUALIFICATION-ONLY passthrough; see ssync-net feature of the same name.
++test-trust-root = ["ssync-net/test-trust-root"]
++
+ [dependencies]
+ anyhow = { workspace = true }
+ blake3 = { workspace = true }
+diff --git a/crates/ssync-net/Cargo.toml b/crates/ssync-net/Cargo.toml
+index 5ad9057..ac33082 100644
+--- a/crates/ssync-net/Cargo.toml
++++ b/crates/ssync-net/Cargo.toml
+@@ -8,6 +8,10 @@ publish.workspace = true
+ 
+ [features]
+ async-fixture = []
++# QUALIFICATION-ONLY (not part of client a5e0d5f5): when enabled AND the process
++# environment names SSYNC_TEST_TRUST_ROOT_PEM, that PEM file's certificates
++# *replace* the compiled-in WebPKI roots. Default off; release builds unaffected.
++test-trust-root = []
+ 
+ [dependencies]
+ thiserror = { workspace = true }
+diff --git a/crates/ssync-net/src/http.rs b/crates/ssync-net/src/http.rs
+index a186d6f..fc65d90 100644
+--- a/crates/ssync-net/src/http.rs
++++ b/crates/ssync-net/src/http.rs
+@@ -132,6 +132,36 @@ fn transport(err: ureq::Error) -> RemoteError {
+     }
+ }
+ 
++/// QUALIFICATION-ONLY trust injection (feature `test-trust-root`, default off).
++/// Process-scoped: reads `SSYNC_TEST_TRUST_ROOT_PEM` once per client. Fails closed
++/// on an unreadable/empty/non-certificate file instead of falling back to WebPKI.
++/// Only the root store changes; chain building, hostname checks, SNI and ALPN are
++/// the unmodified rustls/webpki verifier used by both the HTTP/1.1 and h2 stacks.
++#[cfg(feature = "test-trust-root")]
++fn test_trust_root() -> RemoteResult<Option<ureq::tls::TlsConfig>> {
++    use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
++    let Some(path) = std::env::var_os("SSYNC_TEST_TRUST_ROOT_PEM") else {
++        return Ok(None);
++    };
++    let bad = || invalid("invalid test trust root");
++    let pem = std::fs::read(path).map_err(|_| bad())?;
++    let mut roots = Vec::new();
++    for item in parse_pem(&pem) {
++        match item.map_err(|_| bad())? {
++            PemItem::Certificate(c) => roots.push(c),
++            _ => return Err(bad()),
++        }
++    }
++    if roots.is_empty() {
++        return Err(bad());
++    }
++    Ok(Some(
++        TlsConfig::builder()
++            .root_certs(RootCerts::new_with_certs(&roots))
++            .build(),
++    ))
++}
++
+ fn read_error(err: io::Error) -> RemoteError {
+     if err.kind() == io::ErrorKind::InvalidData {
+         protocol("invalid HTTP framing")
+@@ -209,8 +239,13 @@ impl HttpRemote {
+             .timeout_resolve(Some(connect))
+             .timeout_recv_response(Some(read))
+             .timeout_per_read(Some(read))
+-            .timeout_per_write(Some(read))
+-            .build();
++            .timeout_per_write(Some(read));
++        #[cfg(feature = "test-trust-root")]
++        let config = match test_trust_root()? {
++            Some(tls) => config.tls_config(tls),
++            None => config,
++        };
++        let config = config.build();
+         let upload_admission = admission_for_scope(&base.admission_scope(), &bearer);
+         Ok(Self {
+             pool: Arc::new(socket::Pool::new(config)),

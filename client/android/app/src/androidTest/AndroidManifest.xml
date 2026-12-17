@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries><package android:name="io.acaz.ssync" /></queries>
+    <application>
+        <provider android:name="io.acaz.ssync.R10SafControl" android:authorities="io.acaz.ssync.test.r10.control" android:process=":r10saf" android:exported="true" />
+        <provider android:name="io.acaz.ssync.R10Saf" android:authorities="io.acaz.ssync.test.r10" android:process=":r10saf" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
+        <provider android:name="io.acaz.ssync.TestRecipient" android:authorities="io.acaz.ssync.test.recipient" android:exported="true" />
+        <provider android:name="io.acaz.ssync.SyntheticSafControlProvider" android:authorities="io.acaz.ssync.test.saf.control" android:exported="true" />
+        <provider
+            android:name="io.acaz.ssync.SyntheticDisposableSafProvider"
+            android:authorities="io.acaz.ssync.test.saf"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>

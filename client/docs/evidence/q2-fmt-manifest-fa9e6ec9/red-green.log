@@ -1,0 +1,21 @@
+# red/green on fa9e6ec9b0940d458b982ac34d867a857a75d536 (rustc 1.94.1)
+## fmt red: 4d5d5e3f versions of pins.rs and macos rpc.rs swapped in
+root fmt exit=1
+macos fmt exit=1
+## fmt green: HEAD
+root fmt exit=0
+macos fmt exit=0
+## manifest red: historical SHA256SUMS vs HEAD tree (expected: only recovery.rs fails)
+../../tests/cases/recovery.rs: FAILED
+shasum: WARNING: 1 computed checksum did NOT match
+## manifest green: SHA256SUMS.current-source
+../../tests/cases/recovery.rs: OK
+../../tests/cases/encoding.rs: OK
+../../tests/writer.rs: OK
+## historical SHA256SUMS vs 6d810a6d blobs: 11/11 match (git show loop)
+## lint red: recovery.rs from 6d810a6d
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/ssync-writer/tests/cases/recovery.rs:513:19
+error: could not compile `ssync-writer` (test "writer") due to 1 previous error
+## lint green: HEAD
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.34s

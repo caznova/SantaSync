@@ -1,0 +1,5 @@
+$ SSYNC_DEVICE_UPLOADS_ONLY=1 SSYNC_DEVICE_REQUIRE_CLEAN=1 SSYNC_DEVICE_REQUIRE_ISOLATED=1 scripts/device-test.sh
+Device test output: <scratch>/wrapper/run-77HPuPlR
+shasum: /Users/acaz/work/sSync-client-work/plans/w4-scan.py: No such file or directory
+exit-status: 1
+controller-complete: absent; scripts/device/run.py was never started

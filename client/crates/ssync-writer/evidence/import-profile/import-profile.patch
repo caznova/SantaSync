@@ -1,0 +1,36 @@
+--- a/crates/ssync-writer/src/import.rs
++++ b/crates/ssync-writer/src/import.rs
+@@ -484,7 +484,9 @@
+                 continue;
+             }
+             let before_planning = batch.state.change_count();
++            let start = std::time::Instant::now();
+             let results = files.group(batch.state, &work)?;
++            eprintln!("group_us={}", start.elapsed().as_micros());
+             for (
+                 Work {
+                     index,
+@@ -868,6 +870,7 @@
+     }
+ 
+     fn flush(&mut self) -> Result<()> {
++        struct Clock(std::time::Instant); impl Drop for Clock { fn drop(&mut self) { eprintln!("flush_us={}",self.0.elapsed().as_micros()); } } let _clock=Clock(std::time::Instant::now());
+         self.reject_missing_previews()?;
+         let (id, bytes) = loop {
+             if self.record.ops.is_empty() {
+--- a/crates/ssync-writer/tests/writer.rs
++++ b/crates/ssync-writer/tests/writer.rs
+@@ -563,3 +563,13 @@
+     assert_eq!(r[0].1.ops.len(), 1000);
+     assert_eq!(r[1].1.ops.len(), 1);
+ }
++
++#[test]
++fn bounded_import_profile() {
++    let r = server(); let w = writer(&r); let src=tempdir().unwrap(); let state=tempdir().unwrap();
++    for i in 0..128u8 { fs::write(src.path().join(format!("{i:03}.bin")), [i;1024]).unwrap(); }
++    let t=std::time::Instant::now();
++    let result=w.import(src.path(),state.path(),&Default::default(), |_| {}).unwrap();
++    let us=t.elapsed().as_micros(); assert!(result.is_success()); assert_eq!(result.imported_files,128);
++    eprintln!("import_us={us} put={} batch={} append={}",r.call_count(CallKind::PutBlob),r.call_count(CallKind::BatchPut),r.call_count(CallKind::AppendLog));
++}

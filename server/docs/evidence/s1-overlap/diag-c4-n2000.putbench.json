@@ -1,0 +1,88 @@
+{
+  "checks": {
+    "all_acknowledged": true,
+    "all_created_201": true,
+    "offline_verify": true,
+    "read_back_byte_exact": true,
+    "restart_read_back_byte_exact": true,
+    "stats_totals": true
+  },
+  "concurrency": 4,
+  "finished_unix": 1796589829,
+  "harness": "putbench (S1 single-PUT comparison driver)",
+  "ingest": {
+    "acknowledged": 2000,
+    "created": 2000,
+    "existing": 0,
+    "failed": 0,
+    "failures_first": [],
+    "loadavg_after": "{ 11.59 10.54 10.90 }",
+    "loadavg_before": "{ 12.74 10.55 10.92 }",
+    "objects_per_second": 64.85085164675834,
+    "payload_bytes_per_second": 6329336.603199785,
+    "request_latency_seconds": {
+      "count": 2000,
+      "max": 0.105138,
+      "mean": 0.06164171072849998,
+      "min": 0.032502208,
+      "p50": 0.060937083,
+      "p90": 0.075694083,
+      "p99": 0.088981875,
+      "p999": 0.099559334
+    },
+    "wall_seconds_monotonic": 30.839995917
+  },
+  "integrity_ok": true,
+  "label": "diag-c4",
+  "layout": {
+    "data_bytes": 195196797,
+    "data_files": 2002,
+    "loose_tree_bytes": 195196715,
+    "loose_tree_files": 2000,
+    "pack_bytes": 0,
+    "pack_files": 0
+  },
+  "objects": 2000,
+  "offline_verify": "verified blobs=2000 bytes=195196715 log_head=0 problems=0\nchecking blobs (8 hashing threads)",
+  "payload_bytes": 195196715,
+  "read_back": {
+    "exact": 2000,
+    "first_problems": [],
+    "seconds": 0.112216167
+  },
+  "restart": {
+    "exact": 2000,
+    "first_problems": [],
+    "seconds": 0.051966125
+  },
+  "seed": 1,
+  "server_bin": "/Users/acaz/projects/sSync-server/.worktrees/task_overlap/target/s1-overlap-diag/release/ssync-server",
+  "server_sha256": "1f74e87bf6efd99043ad556c539daccedc75e6d0cd77b6ce89e9fc3bf7ca1823",
+  "sizes": [
+    65536,
+    131072
+  ],
+  "started_unix": 1796589797,
+  "stats": {
+    "blob_bytes": 195196715,
+    "blob_count": 2000,
+    "capabilities": [
+      "batch_blobs",
+      "fetch_batch",
+      "blob_16m_framed",
+      "packfile",
+      "h2",
+      "gc"
+    ],
+    "log_bytes": 0,
+    "log_head": 0,
+    "protocol": 1,
+    "protocol_revision": 3,
+    "server_version": "0.1.0",
+    "vault_initialized": false,
+    "waiting_polls": 0
+  },
+  "uname": "Darwin CazStudio2022.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:22:49 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6000 arm64",
+  "work_dir": "/private/tmp/s1ov-diag-c4-n2000-fq0i09du/work",
+  "work_mount": "Filesystem   1024-blocks       Used  Available Capacity  Mounted on\n/dev/disk3s5  3902665360 1502362400 2373281576    39%    /System/Volumes/Data"
+}

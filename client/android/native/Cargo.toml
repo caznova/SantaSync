@@ -1,0 +1,21 @@
+[package]
+name = "ssync-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ssync-ffi = { path = "../../crates/ssync-ffi" }
+ssync-core = { path = "../../crates/ssync-core" }
+ssync-format = { path = "../../crates/ssync-format" }
+uniffi = "0.32.2"
+hex = "0.4.3"
+zeroize = "1.9.2"
+rusqlite = "0.43.0"

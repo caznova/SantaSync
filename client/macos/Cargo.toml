@@ -1,0 +1,12 @@
+[workspace]
+members = ["daemon", "fsevents"]
+resolver = "3"
+
+# Lifecycle deadlines include a real password unlock and encrypted chunk
+# streaming. Compile Argon2 and ssync-format as in release without optimizing
+# the daemon or changing the vault parameters.
+[profile.test.package.argon2]
+opt-level = 3
+
+[profile.test.package.ssync-format]
+opt-level = 3

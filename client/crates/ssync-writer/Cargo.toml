@@ -1,0 +1,35 @@
+[package]
+name = "ssync-writer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ssync-format = { workspace = true }
+ssync-net = { workspace = true }
+blake3 = { workspace = true }
+image = { workspace = true }
+prost = { workspace = true }
+rusqlite = { workspace = true, features = ["fallible_uint", "backup"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+kamadak-exif = "=0.6.2"
+jpeg-decoder = { version = "=0.3.2", default-features = false }
+infer = { version = "=0.22.0", default-features = false }
+mime_guess = "=2.0.5"
+nix = { version = "=0.32.0", features = ["resource"] }
+wait-timeout = "=0.2.1"
+rayon = "=1.12.0"
+rustix = { version = "=1.1.6", features = ["fs", "event", "process"] }
+zeroize = { workspace = true }
+
+unicode-normalization = { workspace = true }
+
+[dev-dependencies]
+chacha20poly1305 = { workspace = true }
+rusqlite = { workspace = true, features = ["functions"] }
+ssync-testserver = { workspace = true }
+tempfile = { workspace = true }

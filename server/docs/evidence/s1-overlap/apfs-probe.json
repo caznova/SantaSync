@@ -1,0 +1,47 @@
+[
+  {
+    "workers": 1,
+    "items": 240,
+    "syncs": 720,
+    "wall_s": 4.145,
+    "items_per_s": 57.9,
+    "syncs_per_s": 173.69,
+    "mean_sync_spacing_ms": 5.757,
+    "sync_dur_mean_ms": 5.431,
+    "sync_dur_p50_ms": 5.048,
+    "sync_dur_p90_ms": 6.083,
+    "effective_overlap": 0.943,
+    "completion_gap_p50_ms": 5.299,
+    "completion_gap_frac_under_0_5ms": 0.0
+  },
+  {
+    "workers": 4,
+    "items": 240,
+    "syncs": 720,
+    "wall_s": 2.843,
+    "items_per_s": 84.42,
+    "syncs_per_s": 253.27,
+    "mean_sync_spacing_ms": 3.948,
+    "sync_dur_mean_ms": 13.062,
+    "sync_dur_p50_ms": 12.759,
+    "sync_dur_p90_ms": 17.087,
+    "effective_overlap": 3.308,
+    "completion_gap_p50_ms": 5.096,
+    "completion_gap_frac_under_0_5ms": 0.2907
+  },
+  {
+    "workers": 16,
+    "items": 240,
+    "syncs": 720,
+    "wall_s": 2.347,
+    "items_per_s": 102.27,
+    "syncs_per_s": 306.8,
+    "mean_sync_spacing_ms": 3.259,
+    "sync_dur_mean_ms": 19.201,
+    "sync_dur_p50_ms": 17.585,
+    "sync_dur_p90_ms": 29.342,
+    "effective_overlap": 5.891,
+    "completion_gap_p50_ms": 0.093,
+    "completion_gap_frac_under_0_5ms": 0.5271
+  }
+]

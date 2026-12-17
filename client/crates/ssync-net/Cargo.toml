@@ -1,0 +1,38 @@
+[package]
+name = "ssync-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+async-fixture = []
+
+[dependencies]
+thiserror = { workspace = true }
+blake3 = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ureq = { workspace = true }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+socket2 = "0.6"
+hyper = { version = "1", features = ["client", "http2"] }
+h2 = { version = "=0.4.21", features = ["unstable"] }
+httparse = "1.10.1"
+tokio = { version = "1.54.1", features = ["sync", "time", "rt-multi-thread", "net", "io-util", "macros"] }
+# ureq TRACE logs wire data; DEBUG logs peer-supplied headers that may echo the token.
+log = { version = "=0.4.35", features = ["max_level_info"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix = { version = "=1.1.6", features = ["time"] }
+
+[dev-dependencies]
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server"] }
+rcgen = { version = "0.13.2", default-features = false, features = ["ring"] }
+tempfile = { workspace = true }

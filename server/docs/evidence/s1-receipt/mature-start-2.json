@@ -1,0 +1,89 @@
+{
+  "checks": {
+    "all_acknowledged": true,
+    "all_created_201": true,
+    "offline_verify": true,
+    "read_back_byte_exact": true,
+    "restart_read_back_byte_exact": true,
+    "stats_totals": true
+  },
+  "concurrency": 16,
+  "finished_unix": 1796587400,
+  "harness": "putbench (S1 single-PUT comparison driver)",
+  "ingest": {
+    "acknowledged": 2000,
+    "created": 2000,
+    "existing": 0,
+    "failed": 0,
+    "failures_first": [],
+    "loadavg_after": "{ 5.36 7.26 6.87 }",
+    "loadavg_before": "{ 6.47 7.60 6.98 }",
+    "objects_per_second": 81.42131779965219,
+    "payload_bytes_per_second": 7946586.882731568,
+    "request_latency_seconds": {
+      "count": 2000,
+      "max": 0.333335834,
+      "mean": 0.19599226998749988,
+      "min": 0.0499505,
+      "p50": 0.193450334,
+      "p90": 0.243686834,
+      "p99": 0.286391459,
+      "p999": 0.317544917
+    },
+    "wall_seconds_monotonic": 24.563591625
+  },
+  "integrity_ok": true,
+  "label": "start",
+  "layout": {
+    "data_bytes": 195196797,
+    "data_files": 2002,
+    "loose_tree_bytes": 195196715,
+    "loose_tree_files": 2000,
+    "pack_bytes": 0,
+    "pack_files": 0
+  },
+  "objects": 2000,
+  "offline_verify": "verified blobs=2000 bytes=195196715 log_head=0 problems=0\nchecking blobs (8 hashing threads)",
+  "payload_bytes": 195196715,
+  "precreated_shards": true,
+  "read_back": {
+    "exact": 2000,
+    "first_problems": [],
+    "seconds": 0.136953083
+  },
+  "restart": {
+    "exact": 2000,
+    "first_problems": [],
+    "seconds": 2.644507542
+  },
+  "seed": 1,
+  "server_bin": "/Users/acaz/projects/sSync-server/.worktrees/task_s1compatible/target/s1c/server-f386322",
+  "server_sha256": "ca5c697a1835ac22acbd8c7a057a2ce7569d1587c5d67728abe5f3b3db32f784",
+  "sizes": [
+    65536,
+    131072
+  ],
+  "started_unix": 1796587359,
+  "stats": {
+    "blob_bytes": 195196715,
+    "blob_count": 2000,
+    "capabilities": [
+      "batch_blobs",
+      "fetch_batch",
+      "blob_16m_framed",
+      "packfile",
+      "h2",
+      "gc"
+    ],
+    "log_bytes": 0,
+    "log_head": 0,
+    "protocol": 1,
+    "protocol_revision": 3,
+    "server_version": "0.1.0",
+    "vault_initialized": false,
+    "waiting_polls": 0
+  },
+  "uname": "Darwin CazStudio2022.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:22:49 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6000 arm64",
+  "work_dir": "/private/tmp/s1c-8isoem__/mature-start-2",
+  "work_mount": "Filesystem   1024-blocks       Used  Available Capacity  Mounted on\n/dev/disk3s5  3902665360 1482320076 2393323900    39%    /System/Volumes/Data"
+}

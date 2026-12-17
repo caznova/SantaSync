@@ -1,0 +1,57 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        000000000000000000000001 = {
+            isa = PBXProject;
+            attributes = { LastUpgradeCheck = 2700; };
+            buildConfigurationList = 000000000000000000000009;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = 000000000000000000000003;
+            productRefGroup = 000000000000000000000004;
+            targets = (000000000000000000000002);
+        };
+        000000000000000000000002 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 00000000000000000000000A;
+            buildPhases = (000000000000000000000008);
+            name = QueueUITests;
+            productName = QueueUITests;
+            productReference = 000000000000000000000006;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        000000000000000000000003 = { isa = PBXGroup; children = (000000000000000000000005, 00000000000000000000000D, 00000000000000000000000F, 000000000000000000000011, 000000000000000000000013, 000000000000000000000004); sourceTree = "<group>"; };
+        000000000000000000000004 = { isa = PBXGroup; name = Products; children = (000000000000000000000006); sourceTree = "<group>"; };
+        000000000000000000000005 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueUITests.swift; sourceTree = "<group>"; };
+        000000000000000000000006 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = QueueUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        000000000000000000000007 = { isa = PBXBuildFile; fileRef = 000000000000000000000005; };
+        000000000000000000000008 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000007, 00000000000000000000000E, 000000000000000000000010, 000000000000000000000012, 000000000000000000000014); runOnlyForDeploymentPostprocessing = 0; };
+        00000000000000000000000D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryUITests.swift; sourceTree = "<group>"; };
+        00000000000000000000000E = { isa = PBXBuildFile; fileRef = 00000000000000000000000D; };
+        00000000000000000000000F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisibleWindowSupport.swift; sourceTree = "<group>"; };
+        000000000000000000000010 = { isa = PBXBuildFile; fileRef = 00000000000000000000000F; };
+        000000000000000000000011 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisibleWindowQueueUITests.swift; sourceTree = "<group>"; };
+        000000000000000000000012 = { isa = PBXBuildFile; fileRef = 000000000000000000000011; };
+        000000000000000000000013 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisibleWindowRecoveryUITests.swift; sourceTree = "<group>"; };
+        000000000000000000000014 = { isa = PBXBuildFile; fileRef = 000000000000000000000013; };
+        000000000000000000000009 = { isa = XCConfigurationList; buildConfigurations = (00000000000000000000000B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+        00000000000000000000000A = { isa = XCConfigurationList; buildConfigurations = (00000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+        00000000000000000000000B = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; }; };
+        00000000000000000000000C = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            buildSettings = {
+                CODE_SIGN_IDENTITY = "-";
+                GENERATE_INFOPLIST_FILE = YES;
+                PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.queue-uitests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SWIFT_VERSION = 5.0;
+            };
+        };
+    };
+    rootObject = 000000000000000000000001;
+}

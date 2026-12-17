@@ -1,0 +1,5 @@
+.DS_Store
+.worktrees/
+target/
+*.private/
+*.xcresult/

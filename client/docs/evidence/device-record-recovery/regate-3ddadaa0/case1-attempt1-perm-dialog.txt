@@ -1,0 +1,49 @@
+
+io.acaz.ssync.ParityUiTest:
+Error in transfersScreenFiltersAndControls(io.acaz.ssync.ParityUiTest):
+java.lang.IllegalStateException: No compose hierarchies found in the app. Possible reasons include: (1) the Activity that calls setContent did not launch; (2) setContent was not called; (3) setContent was called before the ComposeTestRule ran. If setContent is called by the Activity, make sure the Activity is launched after the ComposeTestRule runs
+	at androidx.compose.ui.test.TestOwnerKt.getAllSemanticsNodes(TestOwner.kt:106)
+	at androidx.compose.ui.test.TestOwnerKt.getAllSemanticsNodes$default(TestOwner.kt:98)
+	at androidx.compose.ui.test.SemanticsNodeInteractionCollection.fetchSemanticsNodes(SemanticsNodeInteraction.kt:249)
+	at androidx.compose.ui.test.SemanticsNodeInteractionCollection.fetchSemanticsNodes$default(SemanticsNodeInteraction.kt:245)
+	at io.acaz.ssync.ParityUiTest.exists(ParityUiTest.kt:82)
+	at io.acaz.ssync.ParityUiTest.waitFor$lambda$0(ParityUiTest.kt:83)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda61.invoke(D8$$SyntheticClass:0)
+	at androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.waitUntil(ComposeUiTest.android.kt:879)
+	at androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:482)
+	at io.acaz.ssync.ParityUiTest.waitFor(ParityUiTest.kt:83)
+	at io.acaz.ssync.ParityUiTest.waitFor$default(ParityUiTest.kt:83)
+	at io.acaz.ssync.ParityUiTest.shown(ParityUiTest.kt:84)
+	at io.acaz.ssync.ParityUiTest.transfersScreenFiltersAndControls$lambda$4(ParityUiTest.kt:651)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda28.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ParityUiTest.withContent(ParityUiTest.kt:119)
+	at io.acaz.ssync.ParityUiTest.withContent$default(ParityUiTest.kt:95)
+	at io.acaz.ssync.ParityUiTest.transfersScreenFiltersAndControls(ParityUiTest.kt:622)
+
+
+Time: 8.994
+There was 1 failure:
+1) transfersScreenFiltersAndControls(io.acaz.ssync.ParityUiTest)
+java.lang.IllegalStateException: No compose hierarchies found in the app. Possible reasons include: (1) the Activity that calls setContent did not launch; (2) setContent was not called; (3) setContent was called before the ComposeTestRule ran. If setContent is called by the Activity, make sure the Activity is launched after the ComposeTestRule runs
+	at androidx.compose.ui.test.TestOwnerKt.getAllSemanticsNodes(TestOwner.kt:106)
+	at androidx.compose.ui.test.TestOwnerKt.getAllSemanticsNodes$default(TestOwner.kt:98)
+	at androidx.compose.ui.test.SemanticsNodeInteractionCollection.fetchSemanticsNodes(SemanticsNodeInteraction.kt:249)
+	at androidx.compose.ui.test.SemanticsNodeInteractionCollection.fetchSemanticsNodes$default(SemanticsNodeInteraction.kt:245)
+	at io.acaz.ssync.ParityUiTest.exists(ParityUiTest.kt:82)
+	at io.acaz.ssync.ParityUiTest.waitFor$lambda$0(ParityUiTest.kt:83)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda61.invoke(D8$$SyntheticClass:0)
+	at androidx.compose.ui.test.AndroidComposeUiTestEnvironment$AndroidComposeUiTestImpl.waitUntil(ComposeUiTest.android.kt:879)
+	at androidx.compose.ui.test.junit4.AndroidComposeTestRule.waitUntil(AndroidComposeTestRule.android.kt:482)
+	at io.acaz.ssync.ParityUiTest.waitFor(ParityUiTest.kt:83)
+	at io.acaz.ssync.ParityUiTest.waitFor$default(ParityUiTest.kt:83)
+	at io.acaz.ssync.ParityUiTest.shown(ParityUiTest.kt:84)
+	at io.acaz.ssync.ParityUiTest.transfersScreenFiltersAndControls$lambda$4(ParityUiTest.kt:651)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda28.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ParityUiTest.withContent(ParityUiTest.kt:119)
+	at io.acaz.ssync.ParityUiTest.withContent$default(ParityUiTest.kt:95)
+	at io.acaz.ssync.ParityUiTest.transfersScreenFiltersAndControls(ParityUiTest.kt:622)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+

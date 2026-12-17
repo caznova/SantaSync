@@ -1,0 +1,25 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.UploadAdmissionWorkerTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.UploadAdmissionWorkerTest:
+INSTRUMENTATION_STATUS: test=serverCooldownFencesProductionOwnerAndWakeReplacement
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: uploadAdmissionOwner=hint=90000; default=30000; earlyDrain=blocked; replacements=2; rows=unchanged
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.UploadAdmissionWorkerTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=serverCooldownFencesProductionOwnerAndWakeReplacement
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 0.367
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

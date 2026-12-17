@@ -1,0 +1,22 @@
+# sha256, bytes, name of the uncommitted originals these extracts were verified against
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  clippy.exit
+f34b37b628370048f816f497b209bbd1a4e54bd2e1d87844cb7e863d5b8552bf    4426  clippy.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  fd-repeat.exit
+6531b8520d7aabbf7647897a9c1177fe3d7729db44e901a93e762d970d3918de   47620  fd-repeat.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  fmt.exit
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855       0  fmt.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  parallel-nonroot.exit
+cfbcc7e4ac93d16e008e039a572b17040ae60219230f182c947351e736ecc9c6   58844  parallel-nonroot.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  parallel-root.exit
+d4f2324a63e1fbffb02083b963e0334d28c674b7a1bf8ea071c4451e49bf1515   62418  parallel-root.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  permission-nonroot.exit
+03a9ef40535806831ba841e691605ea72a8d06b7a3ae140da5903c22a16148d9     363  permission-nonroot.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  permission-root.exit
+abfb52bab38e1d0185c6ca9749a36248a514ae461684ded93b7f995de202d2f3     535  permission-root.log
+c43b36867fc8e493cd146b0bddae743ae42fe971629f23d46893a9bc063ca13b     161  runner.out
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa       2  toolchain.exit
+7c590370e1420728d33e904999f475c8fcaba21e71f6c0b8c63853070d040b03     512  toolchain.log
+49f0fd9e0f52c2d891afdd7591aba376ed1789bb02f1e650d6def544d51a2b91    7544  linux-check-container-087b036-lp.json
+75216fc77c8d578027a90f3bb76149bd209d1404ba3662e4b67757d2f85c3452  107433  pipe_mxcft995pid3/linuxpre.log
+a4192f43c9c4b8ffe1f352119dc3e5aa4c369ca3088074b577f3a0be011f0136  199292  pipe_mxcft995pid3/microabba.log
+4e384434c0fa3698efb016f8b1bfdbd7cf597df51dbe102adf5e3e11af4842b7   52174  pipe_mxcft995pid3/regress.log

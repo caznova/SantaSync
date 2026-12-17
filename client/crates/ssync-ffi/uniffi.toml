@@ -1,0 +1,9 @@
+[bindings.kotlin]
+android = true
+cdylib_name = "ssync_ffi"
+
+# Swift's generator backtick-quotes keyword names and reuses the quoted name as
+# the C vtable field, which breaks the bridging header. Rename for Swift only;
+# Kotlin and Python keep `open`.
+[bindings.swift.rename]
+"TransferSources.open" = "open_source"

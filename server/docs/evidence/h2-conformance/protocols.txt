@@ -1,0 +1,5 @@
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+client (fixture CA and IP SAN verified): HTTP/2 TLSv1.3 ALPN=h2
+proxy downstream: HTTP/2 TLSv1.3 ALPN=h2
+stream totals: {"client":521,"downstream":521,"upstream":521,"replies":521,"errors":0} methods={"GET":132,"POST":331,"DELETE":4,"HEAD":15,"PUT":39}
+fixture adapter exit=0

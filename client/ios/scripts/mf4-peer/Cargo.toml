@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "ios-mf4-peer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ssync-format = { path = "../../../crates/ssync-format" }
+ssync-net = { path = "../../../crates/ssync-net" }
+ssync-testserver = { path = "../../../crates/ssync-testserver" }

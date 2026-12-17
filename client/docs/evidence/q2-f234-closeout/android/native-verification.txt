@@ -1,0 +1,2 @@
+arm64-v8a: AArch64; APK library matches clean build (original or NDK --strip-unneeded); generated Kotlin byte-identical to app input
+x86_64: Advanced Micro Devices X86-64; APK library matches clean build (original or NDK --strip-unneeded); generated Kotlin byte-identical to app input

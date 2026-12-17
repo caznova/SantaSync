@@ -1,0 +1,34 @@
+services:
+  server:
+    image: ${SSYNC_IMAGE:-ssync-server:local}
+    build:
+      context: ..
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "${SSYNC_TAILSCALE_IP:?Set SSYNC_TAILSCALE_IP in deploy/.env}:8787:8787"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'test "$$SSYNC_RUN" = container || { echo "Set SSYNC_RUN=container for Compose" >&2; exit 1; }; exec /usr/local/bin/ssync-server "$$@"'
+      - ssync-server
+    environment:
+      SSYNC_RUN: ${SSYNC_RUN:?Set SSYNC_RUN=container in deploy/.env}
+      SSYNC_TOKENS_FILE: /run/secrets/ssync-tokens
+    volumes:
+      - type: bind
+        source: ${SSYNC_HOST_DATA_DIR:?Set SSYNC_HOST_DATA_DIR in deploy/.env}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SSYNC_HOST_TOKENS_FILE:?Set SSYNC_HOST_TOKENS_FILE in deploy/.env}
+        target: /run/secrets/ssync-tokens
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 40s

@@ -1,0 +1,24 @@
+{
+  "test": "io.acaz.ssync.MixedOrchestrationDeviceTest#mixedLanesOverlapThroughAppOrchestration",
+  "pass": false,
+  "installed_sha256": {
+    "io.acaz.ssync": "30725b5f3328c525d11a5e326d0c356839379aa681cac7e59ddf08323aab852f",
+    "io.acaz.ssync.test": "3b96a457724919dd714e54d408386b9e0f9a3197ee8eab8344e2dd14ed78966e"
+  },
+  "upload_source_sha256": "4e52557adab323b10fc918232470b0db940afbc48f87aa1808133d00752be07c",
+  "instrumentation_exit": 0,
+  "passed": false,
+  "export_documents": [],
+  "downloads": [
+    "total 6924",
+    "-rw-rw---- 1 u0_a128 media_rw 2883584 2026-12-07 21:18 export.bin",
+    "-rw-rw---- 1 u0_a128 media_rw 4194341 2026-12-07 21:16 upload.bin"
+  ],
+  "peer": {
+    "port": 59609,
+    "token_sha256": "a68e1c385ccc79fbef4699b0ce508718266ef6678461ad20a4ad17bf98ebb814"
+  },
+  "sanitized": {
+    "files_with_token": []
+  }
+}

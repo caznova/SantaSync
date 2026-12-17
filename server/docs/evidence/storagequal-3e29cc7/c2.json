@@ -1,0 +1,497 @@
+{
+  "environment": {
+    "cpus": 20,
+    "hostname": "CazStudio2022.local",
+    "meminfo_total": null,
+    "uname": "Darwin CazStudio2022.local 27.0.0 Darwin Kernel Version 27.0.0: Tue Aug 11 21:22:49 PDT 2026; root:xnu-13432.1.9~1/RELEASE_ARM64_T6000 arm64",
+    "work_dir": "/private/tmp/sq.NrHnYA/c2",
+    "work_mount": "Filesystem   512-blocks       Used  Available Capacity iused       ifree %iused  Mounted on\n/dev/disk3s5 7805330720 3067617424 4683670528    40% 5948633 23418352640    0%   /System/Volumes/Data"
+  },
+  "exit": 3,
+  "finished_unix": 1796594220,
+  "gates": [
+    {
+      "detail": "20 kills, 0 failed restarts",
+      "gate": "crash.restarts",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "0 acknowledged objects absent after restart",
+      "gate": "crash.acked_durable",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "0 objects with wrong bytes",
+      "gate": "crash.byte_exact",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "0 failed retries of unacknowledged batches",
+      "gate": "crash.retry_reconciles",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "verified blobs=27904 bytes=229517081 log_head=0 problems=0\nchecking blobs (8 hashing threads)",
+      "gate": "crash.final_offline_verify",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "pack file bytes 231526169 vs unique records 231526169",
+      "gate": "crash.no_orphan_pack_bytes",
+      "integrity": true,
+      "result": "PASS"
+    },
+    {
+      "detail": "process SIGKILL only; page cache survives. No power-loss / flush-drop simulation was run",
+      "gate": "crash.power_loss",
+      "integrity": false,
+      "result": "NOT_IMPLEMENTED"
+    }
+  ],
+  "harness": "ssync-storage-q1",
+  "harness_version": "0.1.0",
+  "note": "Synthetic opaque objects; loopback HTTP/1.1; isolated server metrics, not LAN client results.",
+  "scenario": {
+    "final": {
+      "objects": 27904,
+      "packs": {
+        "detail": {
+          "committed": {
+            "0": 231526169
+          },
+          "segments": [
+            {
+              "file_bytes": 231526169,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "expected_record_bytes": 231526169,
+        "pack_file_bytes": 231526169
+      },
+      "payload_bytes": 229517081,
+      "verify": "verified blobs=27904 bytes=229517081 log_head=0 problems=0\nchecking blobs (8 hashing threads)"
+    },
+    "fixture": {
+      "batch": 64,
+      "concurrency": 4,
+      "max_kill_ms": 1500,
+      "size_range": [
+        16,
+        16384
+      ]
+    },
+    "name": "crash",
+    "rounds": [
+      {
+        "acked_batches": 36,
+        "kill_after_ms": 1357,
+        "load_seconds": 1.373622167,
+        "packs_after_kill": {
+          "committed": {
+            "0": 19992265
+          },
+          "segments": [
+            {
+              "file_bytes": 19992265,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 0,
+        "previous_unknown_retried": 0,
+        "round": 0,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 17,
+        "kill_after_ms": 602,
+        "load_seconds": 0.613552875,
+        "packs_after_kill": {
+          "committed": {
+            "0": 31064821
+          },
+          "segments": [
+            {
+              "file_bytes": 31064821,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 123,
+        "previous_unknown_retried": 4,
+        "round": 1,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 12,
+        "kill_after_ms": 399,
+        "load_seconds": 0.410263584,
+        "packs_after_kill": {
+          "committed": {
+            "0": 39631359
+          },
+          "segments": [
+            {
+              "file_bytes": 39631359,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 129,
+        "previous_unknown_retried": 4,
+        "round": 2,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 38,
+        "kill_after_ms": 1397,
+        "load_seconds": 1.408406125,
+        "packs_after_kill": {
+          "committed": {
+            "0": 61250038
+          },
+          "segments": [
+            {
+              "file_bytes": 61673522,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 129,
+        "previous_unknown_retried": 4,
+        "round": 3,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 21,
+        "kill_after_ms": 802,
+        "load_seconds": 0.805116583,
+        "packs_after_kill": {
+          "committed": {
+            "0": 74393430
+          },
+          "segments": [
+            {
+              "file_bytes": 75403169,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 56,
+        "previous_unknown_retried": 4,
+        "round": 4,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 7,
+        "kill_after_ms": 264,
+        "load_seconds": 0.268005375,
+        "packs_after_kill": {
+          "committed": {
+            "0": 80448829
+          },
+          "segments": [
+            {
+              "file_bytes": 80639632,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 36,
+        "previous_unknown_retried": 4,
+        "round": 5,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 13,
+        "kill_after_ms": 489,
+        "load_seconds": 0.564717459,
+        "packs_after_kill": {
+          "committed": {
+            "0": 90256531
+          },
+          "segments": [
+            {
+              "file_bytes": 90260734,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 73,
+        "previous_unknown_retried": 4,
+        "round": 6,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 23,
+        "kill_after_ms": 798,
+        "load_seconds": 0.809983125,
+        "packs_after_kill": {
+          "committed": {
+            "0": 104294472
+          },
+          "segments": [
+            {
+              "file_bytes": 104294472,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 139,
+        "previous_unknown_retried": 4,
+        "round": 7,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 22,
+        "kill_after_ms": 890,
+        "load_seconds": 0.897281833,
+        "packs_after_kill": {
+          "committed": {
+            "0": 118209606
+          },
+          "segments": [
+            {
+              "file_bytes": 118289463,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 115,
+        "previous_unknown_retried": 4,
+        "round": 8,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 11,
+        "kill_after_ms": 332,
+        "load_seconds": 0.337097166,
+        "packs_after_kill": {
+          "committed": {
+            "0": 126012144
+          },
+          "segments": [
+            {
+              "file_bytes": 126012144,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 137,
+        "previous_unknown_retried": 4,
+        "round": 9,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 12,
+        "kill_after_ms": 457,
+        "load_seconds": 0.465672166,
+        "packs_after_kill": {
+          "committed": {
+            "0": 133862286
+          },
+          "segments": [
+            {
+              "file_bytes": 134736703,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 118,
+        "previous_unknown_retried": 4,
+        "round": 10,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 8,
+        "kill_after_ms": 326,
+        "load_seconds": 0.342454375,
+        "packs_after_kill": {
+          "committed": {
+            "0": 141264467
+          },
+          "segments": [
+            {
+              "file_bytes": 141459495,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 46,
+        "previous_unknown_retried": 4,
+        "round": 11,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 6,
+        "kill_after_ms": 248,
+        "load_seconds": 0.259407625,
+        "packs_after_kill": {
+          "committed": {
+            "0": 146088749
+          },
+          "segments": [
+            {
+              "file_bytes": 146227537,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 201,
+        "previous_unknown_retried": 4,
+        "round": 12,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 4,
+        "kill_after_ms": 179,
+        "load_seconds": 0.181791875,
+        "packs_after_kill": {
+          "committed": {
+            "0": 149346258
+          },
+          "segments": [
+            {
+              "file_bytes": 150682701,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 146,
+        "previous_unknown_retried": 4,
+        "round": 13,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 32,
+        "kill_after_ms": 1265,
+        "load_seconds": 1.273136875,
+        "packs_after_kill": {
+          "committed": {
+            "0": 168899038
+          },
+          "segments": [
+            {
+              "file_bytes": 169605752,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 24,
+        "previous_unknown_retried": 4,
+        "round": 14,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 23,
+        "kill_after_ms": 960,
+        "load_seconds": 0.964815583,
+        "packs_after_kill": {
+          "committed": {
+            "0": 184044599
+          },
+          "segments": [
+            {
+              "file_bytes": 184044599,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 58,
+        "previous_unknown_retried": 4,
+        "round": 15,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 28,
+        "kill_after_ms": 905,
+        "load_seconds": 0.918091625,
+        "packs_after_kill": {
+          "committed": {
+            "0": 200967837
+          },
+          "segments": [
+            {
+              "file_bytes": 201033354,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 145,
+        "previous_unknown_retried": 4,
+        "round": 16,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 25,
+        "kill_after_ms": 998,
+        "load_seconds": 1.009473875,
+        "packs_after_kill": {
+          "committed": {
+            "0": 215651044
+          },
+          "segments": [
+            {
+              "file_bytes": 216463080,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 129,
+        "previous_unknown_retried": 4,
+        "round": 17,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 12,
+        "kill_after_ms": 487,
+        "load_seconds": 0.491560666,
+        "packs_after_kill": {
+          "committed": {
+            "0": 224606764
+          },
+          "segments": [
+            {
+              "file_bytes": 225226785,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 45,
+        "previous_unknown_retried": 4,
+        "round": 18,
+        "unknown_batches": 4
+      },
+      {
+        "acked_batches": 6,
+        "kill_after_ms": 230,
+        "load_seconds": 0.242921583,
+        "packs_after_kill": {
+          "committed": {
+            "0": 230561444
+          },
+          "segments": [
+            {
+              "file_bytes": 230561444,
+              "name": "00000000.pack"
+            }
+          ]
+        },
+        "previous_unknown_objects_present_before_retry": 78,
+        "previous_unknown_retried": 4,
+        "round": 19,
+        "unknown_batches": 4
+      }
+    ]
+  },
+  "seed": 1,
+  "server_bin": "/Users/acaz/projects/sSync-server/.worktrees/task_storagequal/target/release/ssync-server",
+  "server_sha256": "fd3df14e145013ea3f6686e2873c269f87419c8036a8f99b62193d44267e94cc",
+  "started_unix": 1796594175
+}

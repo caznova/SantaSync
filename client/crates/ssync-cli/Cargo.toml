@@ -1,0 +1,41 @@
+[package]
+name = "ssync-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ssync"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+blake3 = { workspace = true }
+hex = { workspace = true }
+clap = { workspace = true }
+ctrlc = "=3.5.3"
+rpassword = "=7.5.5"
+rusqlite = { workspace = true }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+ssync-core = { workspace = true }
+ssync-format = { workspace = true }
+ssync-net = { workspace = true }
+ssync-writer = { workspace = true }
+tempfile = { workspace = true }
+unicode-normalization = { workspace = true }
+zeroize = { workspace = true }
+
+# macOS libmalloc can retain hundreds of MiB of freed chunk buffers (Malloc Large
+# empty regions). Use a recycling allocator in the CLI process, not in core/FFI.
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = { version = "=0.1.52", default-features = false }
+
+[dev-dependencies]
+chacha20poly1305 = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+ureq = { workspace = true }
+ssync-net = { workspace = true, features = ["async-fixture"] }
+ssync-testserver = { workspace = true }

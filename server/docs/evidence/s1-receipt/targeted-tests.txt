@@ -1,0 +1,44 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-0bf80bb0c91d7fa0)
+
+running 2 tests
+test blobs::tests::loose_shard_receipt_is_not_created_by_a_failed_root_turn ... ok
+test blobs::tests::loose_shard_receipt_skips_the_aa_fence_only_for_an_existing_leaf ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 354 filtered out; finished in 0.94s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-0bf80bb0c91d7fa0)
+
+running 1 test
+stored blob missing, wrong size or hash: 404a5e51f5228845ec398ea32e4cde537bf6128effe28237188f10572af7a18c
+test blobs::tests::loose_root_receipt_covers_only_the_unchanged_shard_entry ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 355 filtered out; finished in 0.41s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-0bf80bb0c91d7fa0)
+
+running 1 test
+stored blob missing, wrong size or hash: 48bc1bf78ab378aad0548afd48fb0acfaa37f7bb0129b05e99af53f1ca16a5ab
+test blobs::tests::new_id_publication_fails_closed_if_staged_bytes_change ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 355 filtered out; finished in 0.09s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running tests/interrupt_matrix.rs (target/debug/deps/interrupt_matrix-13bd4dbdbb1642f5)
+
+running 1 test
+test loose_put_kill_preserves_acknowledged_bytes_and_retries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.43s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running tests/server.rs (target/debug/deps/server-48031616f147ddbf)
+
+running 1 test
+stored blob missing, wrong size or hash: 06720d0874c37b2b2110e462960eb1da12848b2b08dabe2f8e8db39f607eed2c
+stored blob missing, wrong size or hash: 06720d0874c37b2b2110e462960eb1da12848b2b08dabe2f8e8db39f607eed2c
+test live_storage::damaged_blob_reads_evict_once_until_put ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 0.17s

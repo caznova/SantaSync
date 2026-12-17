@@ -1,0 +1,85 @@
+# Bounded extract of fd-repeat.log (original sha256 in RAW-SHA256SUMS.txt).
+# Kept: cargo Running/Doc-tests/Finished lines, 'running N tests', 'test result', any SKIP line.
+# Dropped: per-test lines, fixture diagnostics, 0 'Compiling' lines.
+# Recount from original: result_blocks=20 passed=360 failed=0 ignored=0 all_ok=True per_test_ok_lines=358 FAILED=0 panicked=0 SKIP=0
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/ssync_server-ad973e0013b58d6d)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 337 filtered out; finished in 0.07s

@@ -1,0 +1,53 @@
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ParityUiTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+io.acaz.ssync.ParityUiTest:
+INSTRUMENTATION_STATUS: test=transfersScreenStopPendingKeepsActiveAndFinishedRows
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=io.acaz.ssync.ParityUiTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: Semantic Node has no parent layout with a Scroll SemanticsAction
+	at androidx.compose.ui.test.ActionsKt.scrollToNode(Actions.kt:96)
+	at androidx.compose.ui.test.ActionsKt.performScrollTo(Actions.kt:81)
+	at io.acaz.ssync.ParityUiTest.transfersScreenStopPendingKeepsActiveAndFinishedRows$lambda$1(ParityUiTest.kt:681)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda7.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ParityUiTest.withContent(ParityUiTest.kt:116)
+	at io.acaz.ssync.ParityUiTest.withContent$default(ParityUiTest.kt:92)
+	at io.acaz.ssync.ParityUiTest.transfersScreenStopPendingKeepsActiveAndFinishedRows(ParityUiTest.kt:674)
+
+INSTRUMENTATION_STATUS: stream=
+Error in transfersScreenStopPendingKeepsActiveAndFinishedRows(io.acaz.ssync.ParityUiTest):
+java.lang.AssertionError: Semantic Node has no parent layout with a Scroll SemanticsAction
+	at androidx.compose.ui.test.ActionsKt.scrollToNode(Actions.kt:96)
+	at androidx.compose.ui.test.ActionsKt.performScrollTo(Actions.kt:81)
+	at io.acaz.ssync.ParityUiTest.transfersScreenStopPendingKeepsActiveAndFinishedRows$lambda$1(ParityUiTest.kt:681)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda7.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ParityUiTest.withContent(ParityUiTest.kt:116)
+	at io.acaz.ssync.ParityUiTest.withContent$default(ParityUiTest.kt:92)
+	at io.acaz.ssync.ParityUiTest.transfersScreenStopPendingKeepsActiveAndFinishedRows(ParityUiTest.kt:674)
+
+INSTRUMENTATION_STATUS: test=transfersScreenStopPendingKeepsActiveAndFinishedRows
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 1.562
+There was 1 failure:
+1) transfersScreenStopPendingKeepsActiveAndFinishedRows(io.acaz.ssync.ParityUiTest)
+java.lang.AssertionError: Semantic Node has no parent layout with a Scroll SemanticsAction
+	at androidx.compose.ui.test.ActionsKt.scrollToNode(Actions.kt:96)
+	at androidx.compose.ui.test.ActionsKt.performScrollTo(Actions.kt:81)
+	at io.acaz.ssync.ParityUiTest.transfersScreenStopPendingKeepsActiveAndFinishedRows$lambda$1(ParityUiTest.kt:681)
+	at io.acaz.ssync.ParityUiTest$$ExternalSyntheticLambda7.invoke(D8$$SyntheticClass:0)
+	at io.acaz.ssync.ParityUiTest.withContent(ParityUiTest.kt:116)
+	at io.acaz.ssync.ParityUiTest.withContent$default(ParityUiTest.kt:92)
+	at io.acaz.ssync.ParityUiTest.transfersScreenStopPendingKeepsActiveAndFinishedRows(ParityUiTest.kt:674)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

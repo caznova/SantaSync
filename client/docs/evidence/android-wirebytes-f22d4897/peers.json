@@ -1,0 +1,20 @@
+[
+  {
+    "test": "budgetedGridDrainsInOneOrTwoBatches",
+    "slug": "budgeted",
+    "port": 65106,
+    "data_dir": "/tmp/sswb-w4rzaad8/peer-budgeted/data",
+    "token_sha256": "374e84f7cd552ee0a894fda022fd04b42babfbfd232d81e30d1df20a3b142864",
+    "adb_port": 64781,
+    "emulator_serial": "emulator-5556"
+  },
+  {
+    "test": "browserSwitchPrioritizesLargeThumbnailsAndDrainsSmallOnes",
+    "slug": "browser",
+    "port": 65291,
+    "data_dir": "/tmp/sswb-w4rzaad8/peer-browser/data",
+    "token_sha256": "f57b8fe4a0811217ec2a052b428a34996cdbb42bc586d91eac963f884bb68455",
+    "adb_port": 64781,
+    "emulator_serial": "emulator-5556"
+  }
+]

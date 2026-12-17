@@ -1,0 +1,46 @@
+[limits]
+requests_per_second = 10
+request_burst = 10
+global_requests_per_second = 100
+global_request_burst = 100
+auth_denials_per_second = 10
+auth_denial_burst = 20
+uploads_per_credential = 2
+uploads_global = 4
+
+=== 429 pressure tls-h2 ===
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:61740
+[init] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1634
+  Store this recovery key for vault 4df8b5e422e772c342924f9252376505 somewhere safe; it is shown only once:
+  <recovery-key-redacted>
+[import --jobs 8 under limits] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=1 elapsed_ms=2085
+  progress files=0/48 bytes=0/6566976 bytes_per_second=0
+  import incomplete files_processed=4 bytes_read=4380176 files_acked=0 bytes=0 thumbnails=0
+  ssync: rate limited (rate_limited)
+[net_probe pressure jobs=8 x 4 x 64KiB via https://<proxy>] exit=0
+  unexpected pressure error: Network("HTTP/2 exchange failed")
+  h2c_pressure_result=PASS jobs=8 attempted=32 ok=3 rate_limited=20 upload_busy=8 other_err=1 admission_floor_nonzero_hits=28 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=153 post_recovery=Created ops={schema=1, active_uploads=0, upload_limit=Some(4), rate_rejections_total=43, upload_rejections_total=14, disk_state=ok}
+upstream stream error: ERR_HTTP2_STREAM_ERROR
+upstream stream error: ERR_HTTP2_STREAM_ERROR
+downstream stream error: ERR_HTTP2_STREAM_ERROR
+downstream stream error: ERR_HTTP2_STREAM_ERROR
+SUMMARY {"mode":"tls-h2","tls_handshakes_ok":4,"tls_client_errors":0,"tls_error_codes":{},"downstream_alpn":{"h2":4},"downstream_tls_versions":{"TLSv1.3":4},"downstream_sessions":4,"downstream_requests":75,"max_inflight_requests":8,"max_concurrent_downstream_connections":2,"upstream_sessions":7,"upstream_goaways":9,"upstream_streams":73,"upstream_protocol":"HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","replies":73,"transport_errors":4,"methods":{"GET":6,"PUT":68,"POST":1},"statuses":{"200":6,"201":10,"429":57},"request_bytes":4363686,"response_bytes":23421}
+SUMMARY_JSON {"downstream_alpn": {"h2": 4}, "downstream_requests": 75, "downstream_sessions": 4, "downstream_tls_versions": {"TLSv1.3": 4}, "max_concurrent_downstream_connections": 2, "max_inflight_requests": 8, "methods": {"GET": 6, "POST": 1, "PUT": 68}, "mode": "tls-h2", "replies": 73, "request_bytes": 4363686, "response_bytes": 23421, "statuses": {"200": 6, "201": 10, "429": 57}, "tls_client_errors": 0, "tls_error_codes": {}, "tls_handshakes_ok": 4, "transport_errors": 4, "upstream_goaways": 9, "upstream_protocol": "HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN", "upstream_sessions": 7, "upstream_streams": 73}
+PRESSURE tls-h2 PASS: cli_import_exit=1 cli_rate_limited_msg=True probe=h2c_pressure_result=PASS jobs=8 attempted=32 ok=3 rate_limited=20 upload_busy=8 other_err=1 admission_floor_nonzero_hits=28 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=153 post_recovery=Created proxy_statuses={"200": 6, "201": 10, "429": 57} alpn={'h2': 4} transport_errors=4 upstream_goaways=9 server_ops={"active_uploads": 0, "audit_dropped_total": 0, "disk_available_bytes": 2382935945216, "disk_sample_age_s": 7, "disk_state": "ok", "disk_warning_bytes": 1073741824, "rate_rejections_total": 43, "schema": 1, "scrub_enabled": false, "upload_limit": 4, "upload_rejections_total": 14}
+
+=== 429 pressure tls-h1 ===
+proxy upstream: HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN
+READY 127.0.0.1:61771
+[init] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=0 elapsed_ms=1632
+  Store this recovery key for vault 9b7cc3b1be7f8c5a5f52e8616e785872 somewhere safe; it is shown only once:
+  <recovery-key-redacted>
+[import --jobs 8 under limits] bin=feat trust=SSYNC_TEST_TRUST_ROOT_PEM=<tmp>/pki/rootA.pem exit=1 elapsed_ms=2051
+  progress files=0/48 bytes=0/6566976 bytes_per_second=0
+  import incomplete files_processed=4 bytes_read=4380176 files_acked=0 bytes=0 thumbnails=0
+  ssync: rate limited (rate_limited)
+[net_probe pressure jobs=8 x 4 x 64KiB via https://<proxy>] exit=0
+  h2c_pressure_result=PASS jobs=8 attempted=32 ok=2 rate_limited=22 upload_busy=8 other_err=0 admission_floor_nonzero_hits=30 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=63 post_recovery=Created ops={schema=1, active_uploads=0, upload_limit=Some(4), rate_rejections_total=44, upload_rejections_total=14, disk_state=ok}
+SUMMARY {"mode":"tls-h1","tls_handshakes_ok":17,"tls_client_errors":0,"tls_error_codes":{},"downstream_alpn":{"http/1.1":17},"downstream_tls_versions":{"TLSv1.3":17},"downstream_sessions":0,"downstream_requests":73,"max_inflight_requests":6,"max_concurrent_downstream_connections":6,"upstream_sessions":10,"upstream_goaways":11,"upstream_streams":73,"upstream_protocol":"HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN","replies":73,"transport_errors":0,"methods":{"GET":6,"PUT":66,"POST":1},"statuses":{"200":6,"201":9,"429":58},"request_bytes":6496174,"response_bytes":23504}
+SUMMARY_JSON {"downstream_alpn": {"http/1.1": 17}, "downstream_requests": 73, "downstream_sessions": 0, "downstream_tls_versions": {"TLSv1.3": 17}, "max_concurrent_downstream_connections": 6, "max_inflight_requests": 6, "methods": {"GET": 6, "POST": 1, "PUT": 66}, "mode": "tls-h1", "replies": 73, "request_bytes": 6496174, "response_bytes": 23504, "statuses": {"200": 6, "201": 9, "429": 58}, "tls_client_errors": 0, "tls_error_codes": {}, "tls_handshakes_ok": 17, "transport_errors": 0, "upstream_goaways": 11, "upstream_protocol": "HTTP/2 cleartext prior knowledge (h2c), no TLS/ALPN", "upstream_sessions": 10, "upstream_streams": 73}
+PRESSURE tls-h1 PASS: cli_import_exit=1 cli_rate_limited_msg=True probe=h2c_pressure_result=PASS jobs=8 attempted=32 ok=2 rate_limited=22 upload_busy=8 other_err=0 admission_floor_nonzero_hits=30 max_retry_after_ms=1000 floor_remaining_after_burst_ms=999 burst_ms=63 post_recovery=Created proxy_statuses={"200": 6, "201": 9, "429": 58} alpn={'http/1.1': 17} transport_errors=0 upstream_goaways=11 server_ops={"active_uploads": 0, "audit_dropped_total": 0, "disk_available_bytes": 2382933434368, "disk_sample_age_s": 7, "disk_state": "ok", "disk_warning_bytes": 1073741824, "rate_rejections_total": 44, "schema": 1, "scrub_enabled": false, "upload_limit": 4, "upload_rejections_total": 14}

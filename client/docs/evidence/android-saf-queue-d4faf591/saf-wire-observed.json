@@ -1,0 +1,29 @@
+{
+  "put_attempts": 21,
+  "put_statuses": {
+    "201": 13
+  },
+  "put_refusals": {},
+  "routes": [
+    [
+      "POST /v1/blobs/fetch-batch",
+      200,
+      2
+    ],
+    [
+      "HEAD blob",
+      200,
+      4
+    ],
+    [
+      "POST /v1/log",
+      201,
+      4
+    ],
+    [
+      "POST /v1/blobs/batch",
+      200,
+      3
+    ]
+  ]
+}

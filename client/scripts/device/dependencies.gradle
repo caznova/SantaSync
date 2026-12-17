@@ -1,0 +1,47 @@
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+
+// Applied only by the device runner; this observes resolution without pinning or changing it.
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.tasks.register('deviceEvidenceDependencies') {
+        doLast {
+            def graphs = [:]
+            def configurations = ['debugCompileClasspath', 'debugRuntimeClasspath', 'debugAndroidTestCompileClasspath',
+                                  'debugAndroidTestRuntimeClasspath']
+            if (System.getenv('SSYNC_DEVICE_ARCHIVE_RELEASE') == '1') {
+                configurations += ['releaseCompileClasspath', 'releaseRuntimeClasspath']
+            }
+            configurations.each { name ->
+                def configuration = project.configurations.getByName(name)
+                def graph = configuration.incoming.resolutionResult
+                def edges = graph.allDependencies.collect { edge ->
+                    if (!(edge instanceof ResolvedDependencyResult)) {
+                        throw new GradleException("Unresolved dependency on ${name}: ${edge.requested}", edge.failure)
+                    }
+                    [from: edge.from.id.displayName, requested: edge.requested.displayName,
+                     selected: edge.selected.id.displayName, variant: edge.resolvedVariant.displayName,
+                     constraint: edge.constraint]
+                }.sort { a, b -> a.values().join('\t') <=> b.values().join('\t') }
+                def externalArtifacts = configuration.incoming.artifactView {
+                    componentFilter { it instanceof ModuleComponentIdentifier }
+                }.artifacts.artifacts
+                def artifacts = externalArtifacts.collect { artifact ->
+                    File file = artifact.file
+                    def sha = MessageDigest.getInstance('SHA-256')
+                    file.withInputStream { stream ->
+                        byte[] buf = new byte[64 * 1024]
+                        for (int n; (n = stream.read(buf)) != -1;) sha.update(buf, 0, n)
+                    }
+                    [component: artifact.id.componentIdentifier.displayName,
+                     file: file.name, sha256: sha.digest().encodeHex().toString()]
+                }.sort { a, b -> a.values().join('\t') <=> b.values().join('\t') }
+                graphs[name] = [edges: edges, artifacts: artifacts]
+            }
+            def out = new File(System.getProperty('ssync.device.evidence'), 'gradle-dependencies.json')
+            out.text = JsonOutput.prettyPrint(JsonOutput.toJson([gradle: gradle.gradleVersion, classpaths: graphs])) + '\n'
+        }
+    }
+}

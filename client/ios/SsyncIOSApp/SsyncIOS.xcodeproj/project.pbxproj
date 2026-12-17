@@ -1,0 +1,539 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F13DC362B5C7ED9718469393 /* SsyncIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 765666C3C655ED09C7F07FFB /* SsyncIOSApp.swift */; };
+		D9AB6FB9C099E59C8602CBCC /* AppContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A57DE1B608C201D191B9E530 /* AppContainer.swift */; };
+		69EEB690FE71DB421EE82A49 /* FakeVaultClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E33F2BE5076A4D5CE1D2046E /* FakeVaultClient.swift */; };
+		A99009CDF85F28B9BC83C3CA /* ImportSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60BBE5507B07C066E71C8B9 /* ImportSession.swift */; };
+		4AFAB2BFB428D80C6B1D042B /* SetupLockedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F298E461EE86AA487322709 /* SetupLockedViews.swift */; };
+		4403E3FEACD7B73633572701 /* MainTabAndFilesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2566FE6B5A3FAD3687D1CA20 /* MainTabAndFilesViews.swift */; };
+		3D74673AB81E3D1BF1EB22BD /* MediaAndListsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 607F6CD40EA9ADDDCBEBE26C /* MediaAndListsViews.swift */; };
+		3D2CADFF33848AE9FE4351A9 /* SettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F53AF55D3B9756FCB8764286 /* SettingsViews.swift */; };
+		A848824DE751A5744A6652C2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EA0AC409E76D744361534B9E /* Assets.xcassets */; };
+		A3F543585E824EE459599B44 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A80DED0141C0D3D2E7C2520E /* Localizable.strings */; };
+		071C89242453B35D276766D8 /* Export.strings in Resources */ = {isa = PBXBuildFile; fileRef = EAE3BEA206B76C5533B27DCD /* Export.strings */; };
+		AFFF784BA1AAC9237DE28A17 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0B3639D2785EEC1244B05CEB /* InfoPlist.strings */; };
+		D66649E331190AD86DD05856 /* SsyncIntegrationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E9EF4C56C7C15C383E55C1 /* SsyncIntegrationSupport.swift */; };
+		83B8AFE5D8A771D7B1FAB3DB /* RealVaultIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17FF8CDD7CA0F18B72A7D3E2 /* RealVaultIntegrationTests.swift */; };
+		E96C95F67030B83D351AE7F8 /* UploadBusyRealServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50CE018BC7B0471B930D6E01 /* UploadBusyRealServerTests.swift */; };
+		251C4B03F7DC8F5C934F603B /* RateLimitRealServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 622C35C4321822871CCAEADB /* RateLimitRealServerTests.swift */; };
+		B8CBEDC426F4086329FBCAC0 /* ZeroPlaintextContainerAuditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8D43104D27B276145D09838 /* ZeroPlaintextContainerAuditTests.swift */; };
+		2DE38897D4D147151CD4E06E /* SsyncIOSUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 924E16C573ADA50BE84E2447 /* SsyncIOSUITests.swift */; };
+		98473483AC7A714200ED412F /* SsyncIOSCore in Frameworks */ = {isa = PBXBuildFile; productRef = 2FF6D17BF1DE8452D0013E02 /* SsyncIOSCore */; };
+		3BDE6A93AA2B9B27181E1F74 /* SsyncIOSCore in Frameworks */ = {isa = PBXBuildFile; productRef = BC82408E1FADAF35BE0FA5E5 /* SsyncIOSCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		425D05A558D829F7AD49AE1F /* SsyncIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SsyncIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6BE510466283B0C1F14261F3 /* SsyncIOSIntegrationTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SsyncIOSIntegrationTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		619400E14FDA838AB287E3BA /* SsyncIOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SsyncIOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		765666C3C655ED09C7F07FFB /* SsyncIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SsyncIOSApp.swift; sourceTree = "<group>"; };
+		A57DE1B608C201D191B9E530 /* AppContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppContainer.swift; sourceTree = "<group>"; };
+		E33F2BE5076A4D5CE1D2046E /* FakeVaultClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FakeVaultClient.swift; path = ../SsyncIOSKit/Sources/SsyncIOSFake/FakeVaultClient.swift; sourceTree = SOURCE_ROOT; };
+		A60BBE5507B07C066E71C8B9 /* ImportSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSession.swift; sourceTree = "<group>"; };
+		5F298E461EE86AA487322709 /* SetupLockedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupLockedViews.swift; sourceTree = "<group>"; };
+		2566FE6B5A3FAD3687D1CA20 /* MainTabAndFilesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabAndFilesViews.swift; sourceTree = "<group>"; };
+		607F6CD40EA9ADDDCBEBE26C /* MediaAndListsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaAndListsViews.swift; sourceTree = "<group>"; };
+		F53AF55D3B9756FCB8764286 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
+		EA0AC409E76D744361534B9E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Resources/Assets.xcassets; sourceTree = "<group>"; };
+		2E02D0DC73C0344A3207C92E /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = Resources/en.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B210AA3F6F8D012A7746AA1A /* th */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = th; path = Resources/th.lproj/Localizable.strings; sourceTree = "<group>"; };
+		6E2BE9CD7D0C66D9A08AB4E5 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = Resources/en.lproj/Export.strings; sourceTree = "<group>"; };
+		124CB76DCC57E86826738560 /* th */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = th; path = Resources/th.lproj/Export.strings; sourceTree = "<group>"; };
+		BE7E8FA3B7FF51E5EBDCAFD8 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = Resources/en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		AA135234129AAB4B3B7DDB7F /* th */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = th; path = Resources/th.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		E7E9EF4C56C7C15C383E55C1 /* SsyncIntegrationSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SsyncIntegrationSupport.swift; sourceTree = "<group>"; };
+		17FF8CDD7CA0F18B72A7D3E2 /* RealVaultIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealVaultIntegrationTests.swift; sourceTree = "<group>"; };
+		50CE018BC7B0471B930D6E01 /* UploadBusyRealServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadBusyRealServerTests.swift; sourceTree = "<group>"; };
+		622C35C4321822871CCAEADB /* RateLimitRealServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RateLimitRealServerTests.swift; sourceTree = "<group>"; };
+		E8D43104D27B276145D09838 /* ZeroPlaintextContainerAuditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZeroPlaintextContainerAuditTests.swift; sourceTree = "<group>"; };
+		924E16C573ADA50BE84E2447 /* SsyncIOSUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SsyncIOSUITests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXVariantGroup section */
+		A80DED0141C0D3D2E7C2520E /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				2E02D0DC73C0344A3207C92E /* en */,
+				B210AA3F6F8D012A7746AA1A /* th */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		EAE3BEA206B76C5533B27DCD /* Export.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				6E2BE9CD7D0C66D9A08AB4E5 /* en */,
+				124CB76DCC57E86826738560 /* th */,
+			);
+			name = Export.strings;
+			sourceTree = "<group>";
+		};
+		0B3639D2785EEC1244B05CEB /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				BE7E8FA3B7FF51E5EBDCAFD8 /* en */,
+				AA135234129AAB4B3B7DDB7F /* th */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin PBXGroup section */
+		A2772EB5676ED2B691193947 = {
+			isa = PBXGroup;
+			children = (
+				EFD92C18EB849841DF62B0AD /* SsyncIOS */,
+				D5B2FF19063EF2FDA9448680 /* SsyncIOSIntegrationTests */,
+				8E93B3C8B7AA48BE89CA65CE /* SsyncIOSUITests */,
+				2116D6AA12F4BF2842BA267B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		2116D6AA12F4BF2842BA267B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				425D05A558D829F7AD49AE1F /* SsyncIOS.app */,
+				6BE510466283B0C1F14261F3 /* SsyncIOSIntegrationTests.xctest */,
+				619400E14FDA838AB287E3BA /* SsyncIOSUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EFD92C18EB849841DF62B0AD /* SsyncIOS */ = {
+			isa = PBXGroup;
+			children = (
+				765666C3C655ED09C7F07FFB /* SsyncIOSApp.swift */,
+				A57DE1B608C201D191B9E530 /* AppContainer.swift */,
+				E33F2BE5076A4D5CE1D2046E /* FakeVaultClient.swift */,
+				A60BBE5507B07C066E71C8B9 /* ImportSession.swift */,
+				5F298E461EE86AA487322709 /* SetupLockedViews.swift */,
+				2566FE6B5A3FAD3687D1CA20 /* MainTabAndFilesViews.swift */,
+				607F6CD40EA9ADDDCBEBE26C /* MediaAndListsViews.swift */,
+				F53AF55D3B9756FCB8764286 /* SettingsViews.swift */,
+				EA0AC409E76D744361534B9E /* Assets.xcassets */,
+				A80DED0141C0D3D2E7C2520E /* Localizable.strings */,
+				EAE3BEA206B76C5533B27DCD /* Export.strings */,
+				0B3639D2785EEC1244B05CEB /* InfoPlist.strings */,
+			);
+			path = SsyncIOS;
+			sourceTree = "<group>";
+		};
+		D5B2FF19063EF2FDA9448680 /* SsyncIOSIntegrationTests */ = {
+			isa = PBXGroup;
+			children = (
+				E7E9EF4C56C7C15C383E55C1 /* SsyncIntegrationSupport.swift */,
+				17FF8CDD7CA0F18B72A7D3E2 /* RealVaultIntegrationTests.swift */,
+				50CE018BC7B0471B930D6E01 /* UploadBusyRealServerTests.swift */,
+				622C35C4321822871CCAEADB /* RateLimitRealServerTests.swift */,
+				E8D43104D27B276145D09838 /* ZeroPlaintextContainerAuditTests.swift */,
+			);
+			path = SsyncIOSIntegrationTests;
+			sourceTree = "<group>";
+		};
+		8E93B3C8B7AA48BE89CA65CE /* SsyncIOSUITests */ = {
+			isa = PBXGroup;
+			children = (
+				924E16C573ADA50BE84E2447 /* SsyncIOSUITests.swift */,
+			);
+			path = SsyncIOSUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+		E0ACDD281F994906D78DEA9D = {isa = PBXContainerItemProxy; containerPortal = DF0B58215A4F2CF4D9A67A64; proxyType = 1; remoteGlobalIDString = 5A354C36BF45597A850E1B0F; remoteInfo = SsyncIOS; };
+		56BE9F2BF5F91813813EA00E = {isa = PBXTargetDependency; target = 5A354C36BF45597A850E1B0F; targetProxy = E0ACDD281F994906D78DEA9D; };
+		3C616DF132F12C604948AC0E = {isa = PBXContainerItemProxy; containerPortal = DF0B58215A4F2CF4D9A67A64; proxyType = 1; remoteGlobalIDString = 5A354C36BF45597A850E1B0F; remoteInfo = SsyncIOS; };
+		39955A9DE993A82A13A670C6 = {isa = PBXTargetDependency; target = 5A354C36BF45597A850E1B0F; targetProxy = 3C616DF132F12C604948AC0E; };
+/* Begin PBXNativeTarget section */
+		5A354C36BF45597A850E1B0F /* SsyncIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A14A5DB606B72770A977A9D9 /* Build configuration list for PBXNativeTarget "SsyncIOS" */;
+			buildPhases = (
+				79AAAAEB87D3CCDD1505E38B /* Sources */,
+				ABA53192D7573520A55E2CA6 /* Frameworks */,
+				F76C970CC759F7CFDDEA1F21 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SsyncIOS;
+			packageProductDependencies = (
+				2FF6D17BF1DE8452D0013E02 /* SsyncIOSCore */,
+			);
+			productName = SsyncIOS;
+			productReference = 425D05A558D829F7AD49AE1F /* SsyncIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A04D3F274E19AA52F2EE8939 /* SsyncIOSIntegrationTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D7CDAE0A1F72399631347746 /* Build configuration list for PBXNativeTarget "SsyncIOSIntegrationTests" */;
+			buildPhases = (
+				6BCB1B8C9CCF0FDA166F7CF8 /* Sources */,
+				994FBE05B6375C8C65D68784 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				56BE9F2BF5F91813813EA00E,
+			);
+			name = SsyncIOSIntegrationTests;
+			packageProductDependencies = (
+				BC82408E1FADAF35BE0FA5E5 /* SsyncIOSCore */,
+			);
+			productName = SsyncIOSIntegrationTests;
+			productReference = 6BE510466283B0C1F14261F3 /* SsyncIOSIntegrationTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		41B2E3BCA495A2A76D1550C1 /* SsyncIOSUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4F2AD90AE10E5BD77E5BC546 /* Build configuration list for PBXNativeTarget "SsyncIOSUITests" */;
+			buildPhases = (
+				EE79498585C1A5A5A87AA342 /* Sources */,
+				4E1F4AAF5743FE262669AE5A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				39955A9DE993A82A13A670C6,
+			);
+			name = SsyncIOSUITests;
+			productName = SsyncIOSUITests;
+			productReference = 619400E14FDA838AB287E3BA /* SsyncIOSUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DF0B58215A4F2CF4D9A67A64 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+			};
+			buildConfigurationList = D0BEE9E9A4F119C9409E0DB2 /* Build configuration list for PBXProject "SsyncIOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				th,
+				Base,
+			);
+			mainGroup = A2772EB5676ED2B691193947;
+			packageReferences = (
+				26D967043E6CA0B1CF5BDEA2 /* XCLocalSwiftPackageReference "SsyncIOSKit" */,
+			);
+			productRefGroup = 2116D6AA12F4BF2842BA267B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5A354C36BF45597A850E1B0F /* SsyncIOS */,
+				A04D3F274E19AA52F2EE8939 /* SsyncIOSIntegrationTests */,
+				41B2E3BCA495A2A76D1550C1 /* SsyncIOSUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F76C970CC759F7CFDDEA1F21 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A848824DE751A5744A6652C2 /* Assets.xcassets in Resources */,
+				A3F543585E824EE459599B44 /* Localizable.strings in Resources */,
+				071C89242453B35D276766D8 /* Export.strings in Resources */,
+				AFFF784BA1AAC9237DE28A17 /* InfoPlist.strings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		79AAAAEB87D3CCDD1505E38B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F13DC362B5C7ED9718469393 /* SsyncIOSApp.swift in Sources */,
+				D9AB6FB9C099E59C8602CBCC /* AppContainer.swift in Sources */,
+				69EEB690FE71DB421EE82A49 /* FakeVaultClient.swift in Sources */,
+				A99009CDF85F28B9BC83C3CA /* ImportSession.swift in Sources */,
+				4AFAB2BFB428D80C6B1D042B /* SetupLockedViews.swift in Sources */,
+				4403E3FEACD7B73633572701 /* MainTabAndFilesViews.swift in Sources */,
+				3D74673AB81E3D1BF1EB22BD /* MediaAndListsViews.swift in Sources */,
+				3D2CADFF33848AE9FE4351A9 /* SettingsViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6BCB1B8C9CCF0FDA166F7CF8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D66649E331190AD86DD05856 /* SsyncIntegrationSupport.swift in Sources */,
+				83B8AFE5D8A771D7B1FAB3DB /* RealVaultIntegrationTests.swift in Sources */,
+				E96C95F67030B83D351AE7F8 /* UploadBusyRealServerTests.swift in Sources */,
+				251C4B03F7DC8F5C934F603B /* RateLimitRealServerTests.swift in Sources */,
+				B8CBEDC426F4086329FBCAC0 /* ZeroPlaintextContainerAuditTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EE79498585C1A5A5A87AA342 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2DE38897D4D147151CD4E06E /* SsyncIOSUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		ABA53192D7573520A55E2CA6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				98473483AC7A714200ED412F /* SsyncIOSCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		994FBE05B6375C8C65D68784 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3BDE6A93AA2B9B27181E1F74 /* SsyncIOSCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4E1F4AAF5743FE262669AE5A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		26D967043E6CA0B1CF5BDEA2 /* XCLocalSwiftPackageReference "SsyncIOSKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../SsyncIOSKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		2FF6D17BF1DE8452D0013E02 /* SsyncIOSCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SsyncIOSCore;
+		};
+		BC82408E1FADAF35BE0FA5E5 /* SsyncIOSCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SsyncIOSCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+/* Begin XCBuildConfiguration section */
+		FE2623038A9282E674CDA872 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		E3D58890E951B537A8EFFEFE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		C482E381A6EE7C9EF54EFAF9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SsyncIOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BF58CA5E3A6B8AB3F086D83E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SsyncIOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				EXCLUDED_SOURCE_FILE_NAMES = "FakeVaultClient.swift";
+			};
+			name = Release;
+		};
+		58B57E3EEA362C8D71755469 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.SsyncIOSIntegrationTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SsyncIOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SsyncIOS";
+			};
+			name = Debug;
+		};
+		EE66756B9DEA13AD23E40847 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.SsyncIOSIntegrationTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SsyncIOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SsyncIOS";
+			};
+			name = Release;
+		};
+		4EA77AE1980138EE58B042A7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.SsyncIOSUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = SsyncIOS;
+			};
+			name = Debug;
+		};
+		4CBFF6AA7F6BB48DA488A712 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.acaz.ssync.SsyncIOSUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = SsyncIOS;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		D0BEE9E9A4F119C9409E0DB2 /* Build configuration list for PBXProject "SsyncIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FE2623038A9282E674CDA872 /* Debug */,
+				E3D58890E951B537A8EFFEFE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A14A5DB606B72770A977A9D9 /* Build configuration list for PBXNativeTarget "SsyncIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C482E381A6EE7C9EF54EFAF9 /* Debug */,
+				BF58CA5E3A6B8AB3F086D83E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D7CDAE0A1F72399631347746 /* Build configuration list for PBXNativeTarget "SsyncIOSIntegrationTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				58B57E3EEA362C8D71755469 /* Debug */,
+				EE66756B9DEA13AD23E40847 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4F2AD90AE10E5BD77E5BC546 /* Build configuration list for PBXNativeTarget "SsyncIOSUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4EA77AE1980138EE58B042A7 /* Debug */,
+				4CBFF6AA7F6BB48DA488A712 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = DF0B58215A4F2CF4D9A67A64 /* Project object */;
+}
