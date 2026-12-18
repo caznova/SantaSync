@@ -23,6 +23,7 @@ APP_SOURCES = [
     "AppContainer.swift",
     "FakeVaultClient.swift",
     "ImportSession.swift",
+    "PhotoDayPickerSheet.swift",
     "SetupLockedViews.swift",
     "MainTabAndFilesViews.swift",
     "MediaAndListsViews.swift",

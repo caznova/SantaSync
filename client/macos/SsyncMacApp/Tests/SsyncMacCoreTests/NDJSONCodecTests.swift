@@ -13,8 +13,8 @@ private func line(_ r: DaemonRequest, id: UInt64 = 7) throws -> String {
 @Suite("NDJSON requests")
 struct RequestEncodingTests {
     @Test func allMethodsHaveDistinctNames() {
-        #expect(DaemonRequest.allMethods.count == 72)
-        #expect(Set(DaemonRequest.allMethods).count == 72)
+        #expect(DaemonRequest.allMethods.count == 85)
+        #expect(Set(DaemonRequest.allMethods).count == 85)
     }
 
     @Test(arguments: [

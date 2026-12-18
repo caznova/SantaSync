@@ -43,6 +43,7 @@ struct StorageSettingsView: View {
             Form {
                 security
                 hostInstances
+                versionHistorySection
                 device
                 serverStats
                 if let features = vault.maintenanceFeatures {
@@ -55,7 +56,11 @@ struct StorageSettingsView: View {
                     Button("Forget Local Vault…", role: .destructive) { showForget = true }.accessibilityIdentifier("settings.reset")
                 }
             }.navigationTitle("Settings").modifier(SessionToolbar(container: container))
-            .task { await container.browser.refreshStorageStats(); if !Task.isCancelled { await container.vault.refreshServerStats() } }
+            .task {
+                await container.browser.refreshVersionHistoryLimit()
+                await container.browser.refreshStorageStats()
+                if !Task.isCancelled { await container.vault.refreshServerStats() }
+            }
             .sheet(isPresented: $showChangePassword) { ChangePasswordSheet(container: container) }
             .sheet(isPresented: $showRotateRecoveryKey) { RotateRecoveryKeySheet(container: container) }
             .sheet(isPresented: $showConnection) { UpdateConnectionSheet(container: container) }
@@ -323,6 +328,35 @@ struct StorageSettingsView: View {
             Text("Host Instances")
         } footer: {
             Text("When Stealth Lock Screen is enabled, the host selector is hidden while locked and entering a vault's password automatically connects to its matching host while keeping each host's cache and offline files isolated.")
+        }
+    }
+
+    private var versionHistorySection: some View {
+        Section {
+            Stepper(
+                value: Binding(
+                    get: { Int(container.browser.versionHistoryLimit) },
+                    set: { next in
+                        let clamped = UInt32(min(max(next, Int(VersionHistoryLimits.minVersions)), Int(VersionHistoryLimits.maxVersions)))
+                        Task { _ = await container.browser.setVersionHistoryLimit(clamped) }
+                    }
+                ),
+                in: Int(VersionHistoryLimits.minVersions)...Int(VersionHistoryLimits.maxVersions)
+            ) {
+                LabeledContent("Max versions shown", value: "\(container.browser.versionHistoryLimit)")
+            }
+            .accessibilityIdentifier("settings.versionLimit")
+
+            if container.browser.versionHistoryLimit != VersionHistoryLimits.defaultMaxVersions {
+                Button("Reset Version Limit to Default (5)") {
+                    Task { _ = await container.browser.setVersionHistoryLimit(VersionHistoryLimits.defaultMaxVersions) }
+                }
+                .accessibilityIdentifier("settings.versionLimit.reset")
+            }
+        } header: {
+            Text("Version History & Trash")
+        } footer: {
+            Text("Caps how many past versions are shown per file or folder (including items emptied from Trash). Default is 5.")
         }
     }
 }

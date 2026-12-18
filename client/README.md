@@ -35,16 +35,20 @@ The storage backend lives in the sibling [`../server/`](../server/) workspace. T
 - **Scheduling & Backpressure:** Persistent upload and export queues with upload/download bandwidth caps, Wi-Fi/LAN-only enforcement, configurable daily UTC transfer windows, and automatic monotonic `Retry-After` cooldowns under server load.
 - **Non-Destructive Conflict Handling:** Interactive duplicate resolution (`Skip`, `Overwrite`, `Keep Both`) and concurrent-write preservation ensure conflicting edits from multiple devices never overwrite data silently.
 
+### 6. Soft-Delete Trash, Deleted History & Multi-Version Recovery
+- **Shared Encrypted Trash (`/.ssync-trash`):** Soft-delete moves files and directory trees into a synchronized vault Trash across CLI, macOS, iOS, and Android, preserving original parent metadata for one-click restore alongside selective purge and `Empty Trash`.
+- **Configurable Version History (`1–50`, default `5`):** Browse historical revisions of any file, preview or export an older snapshot without changing the live version, or promote any historical revision back to live **Head** — including browsing and restoring permanently deleted / Empty-Trashed files from append-only journal history prior to server GC sweeps.
+
 ---
 
 ## Native Client Platforms
 
 | Platform | Location | Overview |
 |---|---|---|
-| **macOS App & Daemon** | [`macos/`](macos/README.md) | Native SwiftUI Menu Bar utility + full **Vault Browser** window (macOS 15+). Features list/grid views, Quick Preview lightbox, drag-and-drop uploads, cut/move, Inspector, persistent Transfers queue, Storage & Server telemetry, Touch ID Keychain unlock, automatic lock (sleep/screen-lock/idle), and loopback Finder mount (*Folder* or *Network Drive* mode) backed by `ssync-mac-daemon`. |
-| **iOS App** | [`ios/`](ios/README.md) | Native SwiftUI app powered by `SsyncIOSKit` and UniFFI Rust bindings. Includes Face ID / Touch ID unlock with hardware `.complete` Data Protection and backup exclusion, PhotoKit import, Files picker integration, tracked Share Sheet & file export cleanup on lock, privacy shield, Light/Dark/System themes, and media lightbox streaming. |
-| **Android App** | [`android/`](android/README.md) | Native Jetpack Compose app (API 29+, `arm64-v8a` & `x86_64`) over UniFFI (`libssync_android.so`). Includes BiometricPrompt unlock, `FLAG_SECURE` window protection, Storage Access Framework (SAF) crash-resilient exports, Media3 range-streamed video/audio playback, bounded 64 MiB image decode budget, Light/Dark/System themes, and background sync workers. |
-| **CLI (`ssync`)** | [`crates/ssync-cli/`](crates/ssync-cli/README.md) | Full-featured Unix command-line client for vault creation, high-concurrency resumable `import` and `get --resume` restores, selective `sync-folder` and continuous `watch` folder mirroring, `passwd` and `rotate-recovery-key`, signed `checkpoint` publishing, two-phase `gc`, `scrub` inspection, and shallow/deep cryptographic `verify`. |
+| **macOS App & Daemon** | [`macos/`](macos/README.md) | Native SwiftUI Menu Bar utility + full **Vault Browser** window (macOS 15+). Features list/grid views, Quick Preview lightbox, Trash pane & Version History sheet, drag-and-drop uploads, cut/move, Inspector, persistent Transfers queue, Storage & Server telemetry, Touch ID Keychain unlock, automatic lock (sleep/screen-lock/idle), and loopback Finder mount (*Folder* or *Network Drive* mode) backed by `ssync-mac-daemon`. |
+| **iOS App** | [`ios/`](ios/README.md) | Native SwiftUI app powered by `SsyncIOSKit` and UniFFI Rust bindings. Includes Face ID / Touch ID unlock with hardware `.complete` Data Protection and backup exclusion, **day-grouped PhotoKit photo & video picker** with zero-plaintext unlinked-FD streaming and multi-batch upload pacing, Files picker integration, Trash & Version History recovery, tracked Share Sheet & file export cleanup on lock, privacy shield, Light/Dark/System themes, and media lightbox streaming. |
+| **Android App** | [`android/`](android/README.md) | Native Jetpack Compose app (API 29+, `arm64-v8a` & `x86_64`) over UniFFI (`libssync_android.so`). Includes BiometricPrompt unlock, `FLAG_SECURE` window protection, **day-grouped MediaStore & direct device folder picker** (compatible with Samsung Secure Folder & cross-profile `ACTION_SEND` shares), compact single-row multi-select bar, Trash & Version History recovery, Storage Access Framework (SAF) crash-resilient exports, Media3 range-streamed video/audio playback, bounded 64 MiB image decode budget, Light/Dark/System themes, and background sync workers. |
+| **CLI (`ssync`)** | [`crates/ssync-cli/`](crates/ssync-cli/README.md) | Full-featured Unix command-line client for vault creation, high-concurrency resumable `import` and `get --resume` restores, selective `sync-folder` and continuous `watch` folder mirroring, shared `trash` & `versions` recovery, `passwd` and `rotate-recovery-key`, signed `checkpoint` publishing, two-phase `gc`, `scrub` inspection, and shallow/deep cryptographic `verify`. |
 
 ---
 
@@ -131,7 +135,7 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | Normative HTTP wire protocol between `sSync-client` and `sSync-server` (identical across both repositories) |
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Client-side cryptographic specification: key derivation, XChaCha20-Poly1305 framing, headers, chunks, and v2 extensions |
 | [`docs/CLIENT_API.md`](docs/CLIENT_API.md) | Core-to-UI contract, on-device SQLCipher storage invariants, transfer policies, and CLI specification |
-| [`macos/README.md`](macos/README.md) | macOS architecture, 55-method NDJSON helper RPC reference, security model, and UI testing guide |
+| [`macos/README.md`](macos/README.md) | macOS architecture, 67-method NDJSON helper RPC reference, security model, and UI testing guide |
 | [`ios/README.md`](ios/README.md) | iOS package architecture, Zero-Plaintext container audit, physical-device Data Protection gate, and Simulator test suite |
 | [`android/README.md`](android/README.md) | Android native build pipeline, transfer controls, SAF export resiliency, and viewer memory bounds |
 | [`crates/ssync-cli/README.md`](crates/ssync-cli/README.md) | Detailed CLI operational guide for imports, staged restores, directory watching, and deep verification |

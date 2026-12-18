@@ -359,6 +359,8 @@ final class ExplorerUIState: ObservableObject {
     @Published var moveTargets: [VaultNode] = []
     /// The file shown in the full-screen lightbox (in-memory only); nil when closed.
     @Published var previewTarget: VaultNode?
+    /// The live, trashed, or emptied node shown in the Version History sheet; nil when closed.
+    @Published var versionHistoryTarget: VersionHistorySubject?
     /// Bumped on lock so open lightbox views release players and decrypted bytes immediately.
     @Published private(set) var wipeGeneration: UInt64 = 0
 
@@ -425,6 +427,7 @@ final class ExplorerUIState: ObservableObject {
         pendingBrowserSheet = nil
         moveTargets = []
         previewTarget = nil
+        versionHistoryTarget = nil
         wipeGeneration &+= 1
     }
 }
@@ -532,6 +535,11 @@ private struct ExplorerFileCommands: Commands {
             // Space, Return, ⌘A and ⌘X are handled by `BrowserKeyMonitor` so text fields keep them.
             Button("Quick Look  (Space)") { explorer.preview(browser.selectedNode) }
                 .disabled(!canQuickLook)
+            Button("Version History…") {
+                if let node = browser.selectedNode { explorer.versionHistoryTarget = .live(node) }
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+            .disabled(!inBrowserList || browser.selectedNode == nil)
             Button("Rename…") {
                 if let node = browser.selectedNode { explorer.renameTarget = node }
             }
@@ -558,7 +566,7 @@ private struct ExplorerFileCommands: Commands {
     }
 
     private var deleteTitle: String {
-        browser.selectedIDs.count > 1 ? "Delete \(browser.selectedIDs.count) Items…" : "Delete…"
+        browser.selectedIDs.count > 1 ? "Move \(browser.selectedIDs.count) Items to Trash…" : "Move to Trash…"
     }
 
     private var inBrowserList: Bool { unlocked && (browser.section == .files || browser.section == .search) }
@@ -647,6 +655,8 @@ private struct VaultCommands: Commands {
                 .disabled(vm.screen != .unlocked || vm.isSyncing)
             Button("Find…") { browser.section = .search }
                 .keyboardShortcut("f")
+                .disabled(vm.screen != .unlocked)
+            Button("Trash & Deleted History") { browser.section = .trash }
                 .disabled(vm.screen != .unlocked)
             Divider()
             Button("Back") { Task { await browser.goBack() } }

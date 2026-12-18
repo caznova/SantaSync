@@ -47,11 +47,14 @@ internal class TransferSourceStore(private val dir: File) {
             // It was not installation-bound; never adopt it on a new installation.
             if (dir.isFile) Files.delete(dir.toPath())
             Files.createDirectories(dir.toPath())
-            val salt = if (install.exists()) install.readBytes().also {
-                if (it.size != KEY_BYTES) throw IOException("Invalid source store generation")
-            } else ByteArray(KEY_BYTES).also {
-                random.nextBytes(it)
-                atomicWrite(install, it)
+            val existingSalt = if (install.isFile) runCatching { install.readBytes() }.getOrNull() else null
+            val salt = if (existingSalt != null && existingSalt.size == KEY_BYTES) {
+                existingSalt
+            } else {
+                ByteArray(KEY_BYTES).also {
+                    random.nextBytes(it)
+                    atomicWrite(install, it)
+                }
             }
             key = hkdf(sessionKey, salt, RECORD_INFO)
             names = hkdf(sessionKey, salt, NAME_INFO)
@@ -63,7 +66,7 @@ internal class TransferSourceStore(private val dir: File) {
                 catch (_: java.io.EOFException) { null }
                 catch (_: java.io.UTFDataFormatException) { null }
                 if (record == null || file.name != fileName(record.jobId)) {
-                    Files.delete(file.toPath())
+                    Files.deleteIfExists(file.toPath())
                 } else records[record.jobId] = record
             }
         } catch (_: IOException) {
@@ -179,9 +182,13 @@ internal class TransferSourceStore(private val dir: File) {
     private fun atomicWrite(target: File, bytes: ByteArray) {
         temporary.outputStream().use { out ->
             out.write(bytes)
-            out.fd.sync()
+            try { out.fd.sync() } catch (_: java.io.SyncFailedException) { /* virtual/SDP fs */ }
         }
-        Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        try {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     companion object {

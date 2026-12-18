@@ -137,9 +137,10 @@ internal object RamThumbs {
     }
 
     private fun image(context: Context, uri: Uri): ByteArray? {
+        val localFile = if (uri.scheme == ContentResolver.SCHEME_FILE) runCatching { localRegularFile(uri) }.getOrNull() else null
         val resolver = context.contentResolver
         val viaImageDecoder = runCatching {
-            val source = ImageDecoder.createSource(resolver, uri)
+            val source = if (localFile != null) ImageDecoder.createSource(localFile) else ImageDecoder.createSource(resolver, uri)
             ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 val w = info.size.width
                 val h = info.size.height
@@ -162,13 +163,14 @@ internal object RamThumbs {
                 viaImageDecoder.recycle()
             }
         }
+        fun openStream() = if (localFile != null) localFile.inputStream() else resolver.openInputStream(uri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+        openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_DIM) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val decoded = openStream()?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
         return try {
             compress(decoded)
         } finally {
@@ -177,7 +179,11 @@ internal object RamThumbs {
     }
 
     private fun video(context: Context, uri: Uri): ByteArray? = MediaMetadataRetriever().use { mmr ->
-        mmr.setDataSource(context, uri)
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            mmr.setDataSource(localRegularFile(uri).absolutePath)
+        } else {
+            mmr.setDataSource(context, uri)
+        }
         val frame = mmr.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, MAX_DIM, MAX_DIM)
             ?: return null
         try {
@@ -326,8 +332,14 @@ class TransferManager internal constructor(
         val key = exportSessionKey()
         try {
             owner.publish {
-                sources.unlock(key)
-                exportStore.unlock(key)
+                try {
+                    sources.unlock(key)
+                } catch (_: SsyncError.Io) {
+                    runCatching { sources.wipe() }
+                    sources.unlock(key)
+                }
+                // Keep export receipts fail-closed on disk if damaged, without bricking uploads or queue edits.
+                runCatching { exportStore.unlock(key) }
             }
         } finally {
             key.fill(0)
@@ -338,6 +350,16 @@ class TransferManager internal constructor(
             paused = app.settings.transferPolicy.value.paused
             _pausedFlow.value = paused
             initializedOwner = owner
+        }
+    }
+
+    private fun ensureExportStoreUnlocked(owner: Installation) {
+        if (exportStore.unlocked) return
+        val key = exportSessionKey()
+        try {
+            owner.publish { exportStore.unlock(key) }
+        } finally {
+            key.fill(0)
         }
     }
 
@@ -457,20 +479,33 @@ class TransferManager internal constructor(
     }
 
     private fun releaseUnreferencedGrants() {
-        val exportRecords = exportStore.all()
+        if (!sources.unlocked) return
+        if (!exportStore.unlocked && runCatching { exportStore.hasReceipts() }.getOrDefault(true)) return
+        if (otherSlotHasDurableRecords()) return
+        val exportRecords = if (exportStore.unlocked) exportStore.all() else emptyList()
         val pendingCleanupTrees = exportRecords.flatMap { it.pendingOwnedUris.values }.toSet()
         val referencedRead = sources.all().map { it.tree ?: it.uri }.toSet() +
             exportRecords.map { it.destUri }.toSet() + pendingCleanupTrees
         val referencedWrite = exportRecords.map { it.destUri }.toSet() + pendingCleanupTrees
-        var failed = false
         for (permission in app.contentResolver.persistedUriPermissions) {
-            try {
+            runCatching {
                 val uri = permission.uri.toString()
                 releaseGrant(permission, retainRead = uri in referencedRead, retainWrite = uri in referencedWrite)
-            } catch (_: SsyncError.Io) { failed = true }
+            }
         }
-        if (failed) throw SsyncError.Io("Could not release transfer sources")
     }
+
+    private fun otherSlotHasDurableRecords(): Boolean = runCatching {
+        val slots = app.settings.hostInstances.value
+        if (slots.size <= 1) return false
+        val active = app.currentSlotId
+        slots.any { slot ->
+            slot.id != active && (
+                app.slotSourceStoreFile(slot.id).listFiles()?.any { it.name != "generation" } == true ||
+                    app.slotExportStoreDir(slot.id).listFiles()?.any { it.name != "generation" } == true
+                )
+        }
+    }.getOrDefault(false)
 
     private fun persistGrant(uri: Uri): Boolean = try {
         app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -570,6 +605,17 @@ class TransferManager internal constructor(
         plan(owner, parentId, uris.asSequence().map(::describe))
     }
 
+    /** Direct local files and/or folders picked through the in-app storage browser. */
+    internal fun planUploadLocalPaths(owner: Installation, parentId: String, paths: List<File>) = owner.call {
+        val walk = LocalPathsWalk(paths, cancelled = { !owner.current })
+        try {
+            plan(owner, parentId, walk)
+        } catch (e: Exception) {
+            walk.close()
+            throw e
+        }
+    }
+
     /**
      * Enumerates the picked tree through the bounded [SourceTreeWalk]: one projected child cursor
      * per directory, streamed lazily into the staged admission, never offset-paginated. The walk
@@ -659,7 +705,8 @@ class TransferManager internal constructor(
                 admission.cancel()
                 reportFailure(owner, e)
             }
-            requestDrain(owner)
+            requestDrain(owner, wakeNow = true)
+            drainImmediateIfNeeded(owner)
         }
         batchJobs += batch
         batch.invokeOnCompletion {
@@ -706,7 +753,7 @@ class TransferManager internal constructor(
             val job = app.transferVault.transferList(0u, 1u).singleOrNull { it.id == id }
                 ?: throw SsyncError.Io("Could not associate the upload source")
             val grant = tree ?: file.uri
-            val persisted = hasReadGrant(grant) || persistGrant(grant)
+            val persisted = if (isDirectFileUri(grant)) hasDirectStoragePermission(app) else (hasReadGrant(grant) || persistGrant(grant))
             val record = TransferSourceStore.Record(id, job.nodeId, file.uri.toString(), tree?.toString(), file.lastModified)
             owner.publish {
                 sources.put(record, persisted)
@@ -717,6 +764,11 @@ class TransferManager internal constructor(
             throw e
         }
     }
+
+    private fun isDirectFileUri(uri: Uri) = uri.scheme == ContentResolver.SCHEME_FILE
+
+    private fun isMediaStoreUri(uri: Uri) =
+        uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority == android.provider.MediaStore.AUTHORITY
 
     private fun hasReadGrant(uri: Uri) = app.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
 
@@ -743,6 +795,30 @@ class TransferManager internal constructor(
                 PolicyBlockReason.Paused -> Unit
                 PolicyBlockReason.Schedule -> scheduleWindow(owner)
                 else -> Jobs.enqueueUploads(app, owner, wakeNow && _policyBlock.value == null) // NetworkType.CONNECTED and core reclassification at admission
+            }
+        }
+    }
+
+    /**
+     * Drains transient (non-persistable Share / GET_CONTENT) uploads immediately in-process while
+     * the receiving Activity's temporary URI grant is active, and acts as an in-app fallback if
+     * WorkManager is unavailable in an isolated profile such as Samsung Secure Folder.
+     */
+    private suspend fun drainImmediateIfNeeded(owner: Installation) {
+        if (!owner.current) return
+        if (transientJobs.isEmpty() && !app.schedulerUnavailable.value) return
+        if (_policyBlock.value != null) return
+        if (app.uploadRetryGate.remainingMillis() > 0L || app.rateLimitGate.remainingMillis() > 0L) return
+        when (val outcome = backgroundDrain(owner, isStopped = { false })) {
+            DrainOutcome.Ran, DrainOutcome.Cancelled -> Unit
+            is DrainOutcome.Blocked -> if (outcome.reason == PolicyBlockReason.Schedule) scheduleWindow(owner)
+            is DrainOutcome.Failed -> {
+                owner.publish { recordWorkerRefusal(outcome.error, app.rateLimitGate, app.uploadRetryGate) }
+                if (!retryWorker(outcome.error, 0) || app.schedulerUnavailable.value) {
+                    reportDrainError(owner, outcome.error)
+                } else {
+                    requestDrain(owner, wakeNow = false)
+                }
             }
         }
     }
@@ -842,7 +918,13 @@ class TransferManager internal constructor(
         val record = sources.resolve(job.id, job.nodeId) ?: return null
         val uri = Uri.parse(record.uri)
         val tree = record.tree?.let(Uri::parse)
-        if (job.id !in transientJobs && !hasReadGrant(tree ?: uri)) return null
+        val target = tree ?: uri
+        val readable = when {
+            isDirectFileUri(target) -> hasDirectStoragePermission(app)
+            isMediaStoreUri(target) -> hasReadGrant(target) || hasMediaReadPermission(app)
+            else -> hasReadGrant(target)
+        }
+        if (job.id !in transientJobs && !readable) return null
         val source = try {
             SafByteSource.open(app.contentResolver, uri, job.size) {
                 // Core calls len again after reading. Reject a changed snapshot before it can be published.
@@ -893,7 +975,7 @@ class TransferManager internal constructor(
         val jobId = durableId(id)
         if (jobId != null) {
             drainCancel?.set(true)
-            editQueue(owner) { app.transferVault.transferCancel(jobId) }
+            editQueue(owner, requireInit = false) { app.transferVault.transferCancel(jobId) }
         } else entries[id]?.let(::cancelEntry)
     }
 
@@ -912,7 +994,7 @@ class TransferManager internal constructor(
             if (file.size != job.size) throw SsyncError.InvalidArgument(SOURCE_CHANGED)
             val old = sources.resolve(job.id, job.nodeId)
             if (old?.lastModified != null && file.lastModified != old.lastModified) throw SsyncError.InvalidArgument(SOURCE_CHANGED)
-            val persisted = hasReadGrant(uri) || persistGrant(uri)
+            val persisted = if (isDirectFileUri(uri)) hasDirectStoragePermission(app) else (hasReadGrant(uri) || persistGrant(uri))
             try {
                 owner.publish {
                     sources.put(TransferSourceStore.Record(jobId, job.nodeId, uri.toString(), null, file.lastModified), persisted)
@@ -938,13 +1020,21 @@ class TransferManager internal constructor(
                     runCatching { releaseUnreferencedGrants() }
                 }
             }
-        } else editQueue(owner) { app.transferVault.transferRemove(jobId) }
+        } else editQueue(owner, requireInit = false) {
+            try {
+                app.transferVault.transferRemove(jobId)
+            } catch (_: SsyncError.NotFound) {
+                // Already removed from core SQLite; refresh UI below.
+            }
+            if (sources.unlocked) runCatching { sources.remove(jobId) }
+            transientJobs -= jobId
+        }
     }
 
     internal fun cancelAll(owner: Installation) {
         if (!owner.current) return
         drainCancel?.set(true)
-        editQueue(owner) {
+        editQueue(owner, requireInit = false) {
             for (job in queue.jobs()) if (job.state == TransferJobState.Queued || job.state == TransferJobState.Running) {
                 app.transferVault.transferCancel(job.id)
             }
@@ -964,14 +1054,16 @@ class TransferManager internal constructor(
         for (admission in admissions) admission.cancel()
         entries.values.filter { entry -> _items.value.any { it.id == entry.id && it.status == TransferStatus.Pending } }
             .forEach(::cancelEntry)
-        editQueue(owner) { cancelPendingJobs(app.transferVault, queue.jobs()) }
+        editQueue(owner, requireInit = false) { cancelPendingJobs(app.transferVault, queue.jobs()) }
     }
 
     internal fun clearFinished(owner: Installation) {
         if (!owner.current) return
-        editQueue(owner) {
+        editQueue(owner, requireInit = false) {
             for (job in queue.jobs()) if (job.state != TransferJobState.Queued && job.state != TransferJobState.Running) {
                 app.transferVault.transferRemove(job.id)
+                if (sources.unlocked) runCatching { sources.remove(job.id) }
+                transientJobs -= job.id
             }
         }
         val done = _items.value.filterNot { it.active }.map { it.id }.toSet()
@@ -986,18 +1078,20 @@ class TransferManager internal constructor(
         _items.update { list -> list.filterNot { it.id in done } }
     }
 
-    private fun editQueue(owner: Installation, change: () -> Unit) {
+    private fun editQueue(owner: Installation, requireInit: Boolean = true, change: () -> Unit) {
         scope.launch {
             try {
                 drainMutex.withLock {
                     owner.call {
-                        initialize(owner)
+                        if (requireInit) initialize(owner) else runCatching { initialize(owner) }
                         change()
-                        if (owner.current) reclaimOrphanGrants()
+                        owner.publish { _queueIssue.value = null }
+                        if (owner.current && sources.unlocked) runCatching { reclaimOrphanGrants() }
                     }
                 }
             } catch (e: Exception) { reportFailure(owner, e) }
             requestDrain(owner)
+            drainImmediateIfNeeded(owner)
         }
     }
 
@@ -1060,6 +1154,7 @@ class TransferManager internal constructor(
     /** Single-file export to an `ACTION_CREATE_DOCUMENT` result. */
     internal fun enqueueExportFile(node: Node, dest: Uri, owner: Installation = app.installation) {
         editQueue(owner) {
+            ensureExportStoreUnlocked(owner)
             val jobId = "exp-${java.util.UUID.randomUUID()}"
             val grantPersisted = persistExportGrant(dest)
             exportStore.put(
@@ -1080,6 +1175,7 @@ class TransferManager internal constructor(
     internal fun enqueueExportTree(nodes: List<Node>, tree: Uri, owner: Installation = app.installation) {
         if (nodes.isEmpty()) return
         editQueue(owner) {
+            ensureExportStoreUnlocked(owner)
             val jobId = "exp-${java.util.UUID.randomUUID()}"
             val grantPersisted = persistExportGrant(tree)
             exportStore.put(
@@ -1630,30 +1726,63 @@ class TransferManager internal constructor(
     }
 
     private fun describe(uri: Uri): UploadFile {
-        val name = queryName(uri) ?: throw SsyncError.Io(RELINK_REQUIRED)
+        if (isDirectFileUri(uri)) {
+            val file = localRegularFile(uri)
+            return describeLocalRegularFile(file, file.name)
+        }
+        val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val name = queryName(uri) ?: fallbackSharedName(uri, mime) ?: throw SsyncError.Io(RELINK_REQUIRED)
         val size = querySize(uri)
-        val mime = app.contentResolver.getType(uri) ?: "application/octet-stream"
         val mtime = queryModified(uri)
         return UploadFile(uri, name, size, mime, mtime)
     }
 
     private fun queryName(uri: Uri): String? = try {
         app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            if (c.moveToFirst() && !c.isNull(0)) {
+                c.getString(0)?.substringAfterLast('/')?.trim()?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+            } else null
         }
     } catch (_: Exception) {
         null
     }
 
+    private fun fallbackSharedName(uri: Uri, mime: String): String? {
+        val openable = runCatching {
+            app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true }
+                ?: app.contentResolver.openInputStream(uri)?.use { true }
+                ?: false
+        }.getOrDefault(false)
+        if (!openable) return null
+        val rawSegment = uri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')?.trim().orEmpty()
+        val ext = extensionForMime(mime)
+        if (rawSegment.isNotBlank() && !rawSegment.contains('/') && rawSegment != "." && rawSegment != "..") {
+            val numericOnly = rawSegment.all { it.isDigit() }
+            if (!numericOnly) {
+                return if (rawSegment.contains('.') || ext == null) rawSegment else "$rawSegment.$ext"
+            }
+            return if (ext != null) "shared-$rawSegment.$ext" else "shared-$rawSegment"
+        }
+        val stamp = System.currentTimeMillis()
+        return if (ext != null) "shared-$stamp.$ext" else "shared-$stamp"
+    }
+
     private fun queryModified(uri: Uri): Long? = try {
-        app.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it > 0 } else null
+        if (isDirectFileUri(uri)) {
+            localRegularFile(uri).lastModified().takeIf { it > 0 }
+        } else {
+            app.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it > 0 } else null
+            }
         }
     } catch (_: Exception) {
         null
     }
 
     private fun querySize(uri: Uri): ULong {
+        if (isDirectFileUri(uri)) {
+            return localRegularFile(uri).length().coerceAtLeast(0L).toULong()
+        }
         val fromQuery = try {
             app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
                 if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
@@ -1662,9 +1791,27 @@ class TransferManager internal constructor(
             null
         }
         if (fromQuery != null && fromQuery >= 0) return fromQuery.toULong()
-        return app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-            afd.length.takeIf { it >= 0 }?.toULong()
-        } ?: throw SsyncError.Io("Upload source does not report its size")
+        val fromDescriptor = runCatching {
+            app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length.takeIf { it >= 0 }
+                    ?: afd.parcelFileDescriptor.statSize.takeIf { it >= 0 }
+                    ?: runCatching { android.system.Os.fstat(afd.parcelFileDescriptor.fileDescriptor).st_size }.getOrNull()?.takeIf { it >= 0 }
+            }
+        }.getOrNull()
+        if (fromDescriptor != null) return fromDescriptor.toULong()
+        val counted = runCatching {
+            app.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    total += n
+                }
+                total
+            }
+        }.getOrNull()
+        return counted?.takeIf { it >= 0 }?.toULong() ?: throw SsyncError.Io("Upload source does not report its size")
     }
 
     /** Smoothed acknowledged-bytes rate of the running drain, published to [speedBps]. */

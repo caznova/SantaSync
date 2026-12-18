@@ -166,6 +166,8 @@ enum ProviderDiscovery {
 
 @MainActor @Observable final class ImportSession {
     private(set) var busy = false
+    private(set) var preparedCount = 0
+    private(set) var totalToPrepare = 0
     private(set) var specs: [ConflictMetadata] = []
     private(set) var folderConflict: UploadConflict?
     private(set) var folderChoice: ConflictPolicy = .skip
@@ -188,6 +190,7 @@ enum ProviderDiscovery {
     }
     func clear() {
         operation = UUID(); task?.cancel(); task = nil; busy = false
+        preparedCount = 0; totalToPrepare = 0
         decision?.resume(returning: .cancelAll); decision = nil
         specs = []; folderConflict = nil; leases = [:]; priorRows = []; exporting = false
     }
@@ -251,6 +254,60 @@ enum ProviderDiscovery {
                 }
                 try await enqueue(files, parent: parent, lease: lease, in: container)
                 for folder in folders { try await importFolder(folder, parent: parent, lease: lease, in: container) }
+                try Task.checkCancellation(); await container.browser.reload()
+            } catch let error where error is ProviderDiscovery.SelectionLimit || error is ImportDirectoryBudget.LimitExceeded {
+                if operation == id { container.vault.showError("import.splitSelection") }
+            } catch is CancellationError { } catch {
+                if operation == id, session.isValid {
+                    if error as? SsyncClientError == .readOnly { container.vault.markReadOnlySession() }
+                    container.vault.showError(VaultMessage.key(for: error))
+                }
+            }
+        }
+    }
+
+    func start(photoAssetIDs: [String], parent: String, in container: AppContainer) {
+        guard !photoAssetIDs.isEmpty, !busy, !container.vault.isReadOnlySession,
+              let session = container.vault.gate.lease else { return }
+        let id = UUID(); operation = id; priorRows = Set(container.transfers.items.map(\.id))
+        busy = true; preparedCount = 0; totalToPrepare = photoAssetIDs.count
+        task = Task {
+            defer {
+                if operation == id {
+                    busy = false; preparedCount = 0; totalToPrepare = 0
+                    specs = []; priorRows = []; task = nil
+                }
+            }
+            let lease = Lease(session)
+            do {
+                try session.check()
+                let plans = await Task.detached(priority: .userInitiated) {
+                    PhotoKitAssetStreamer.planAssets(identifiers: photoAssetIDs)
+                }.value
+                totalToPrepare = plans.count
+                guard !plans.isEmpty else { return }
+
+                let batchSize = 16
+                var cursor = 0
+                while cursor < plans.count {
+                    try Task.checkCancellation(); try session.check()
+                    let chunk = Array(plans[cursor..<min(cursor + batchSize, plans.count)])
+                    while PinnedUploadSource.activeDescriptorCount + chunk.count > 48 {
+                        try Task.checkCancellation(); try session.check()
+                        if !container.transfers.isProcessing { break }
+                        try await Task.sleep(for: .milliseconds(200))
+                    }
+                    var batchFiles: [SelectedFile] = []
+                    batchFiles.reserveCapacity(chunk.count)
+                    for plan in chunk {
+                        try Task.checkCancellation(); try session.check()
+                        let prepared = try await PhotoKitAssetStreamer.materialize(plan)
+                        batchFiles.append(SelectedFile(source: prepared.source, date: prepared.dateMs))
+                        preparedCount += 1
+                    }
+                    try await enqueue(batchFiles, parent: parent, lease: lease, in: container)
+                    cursor += chunk.count
+                }
                 try Task.checkCancellation(); await container.browser.reload()
             } catch let error where error is ProviderDiscovery.SelectionLimit || error is ImportDirectoryBudget.LimitExceeded {
                 if operation == id { container.vault.showError("import.splitSelection") }

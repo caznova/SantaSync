@@ -52,6 +52,7 @@ enum BrowserKeyMonitor {
             WindowActivationCoordinator.shared.isWindow(window, role: .browser),
             window.attachedSheet == nil, window.isKeyWindow,
             explorer.previewTarget == nil, explorer.renameTarget == nil, !explorer.moveSheetPresented,
+            explorer.versionHistoryTarget == nil,
             !isEditingText(in: window)
         else { return false }
 

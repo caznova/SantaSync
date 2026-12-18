@@ -1,7 +1,61 @@
 use std::io;
 
 pub const ROOT_ID: &str = "00000000000000000000000000000000";
+pub const DEFAULT_VERSION_HISTORY_LIMIT: u32 = 5;
+pub const MIN_VERSION_HISTORY_LIMIT: u32 = 1;
+pub const MAX_VERSION_HISTORY_LIMIT: u32 = 50;
 pub type Result<T> = std::result::Result<T, SsyncError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeLifecycle {
+    Live,
+    Trashed,
+    Purged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashItem {
+    pub node: Node,
+    pub original_parent_id: String,
+    pub original_parent_path: String,
+    pub trashed_seq: u64,
+    pub trashed_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeVersion {
+    pub node_id: String,
+    pub version_seq: u64,
+    pub source_seq: u64,
+    pub source_op: u32,
+    pub name: String,
+    pub parent_id: String,
+    pub parent_path: String,
+    pub kind: NodeKind,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub created_at_ms: i64,
+    pub device_name: String,
+    pub content_hash_hex: String,
+    pub has_thumb: bool,
+    pub is_current_head: bool,
+    pub lifecycle: NodeLifecycle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedNode {
+    pub id: String,
+    pub name: String,
+    pub kind: NodeKind,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub deleted_seq: u64,
+    pub deleted_at_ms: i64,
+    pub device_name: String,
+    pub original_parent_id: String,
+    pub original_parent_path: String,
+    pub version_count: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultState {

@@ -86,6 +86,15 @@ struct StoragePane: View {
             }
 
             Section {
+                VersionHistoryLimitControl(compact: true)
+            } header: {
+                Text("Version History & Trash")
+            } footer: {
+                Text("Caps how many past versions are shown when viewing Version History or Deleted History (including items emptied from Trash). Default is 5.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
                 SpaceReservePicker()
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {

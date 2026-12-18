@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
@@ -84,6 +85,7 @@ fun ViewerScreen(app: VaultApp, nav: NavHostController, id: String, sort: SortKe
     val vm = vm(key = "viewer-$id") { ViewerViewModel(vault, id, sort, desc, viewable = { it.isViewable() }) }
     val admitted = LocalWindow.current.readers.owner
     var details by remember { mutableStateOf<Node?>(null) }
+    var versionSubject by remember { mutableStateOf<VersionSubject?>(null) }
     var exporting by remember { mutableStateOf<Node?>(null) }
     var pinOverride by remember { mutableStateOf<Map<String, PinState>>(emptyMap()) }
     var showChrome by remember { mutableStateOf(true) }
@@ -243,6 +245,16 @@ fun ViewerScreen(app: VaultApp, nav: NavHostController, id: String, sort: SortKe
                                             details = current
                                         },
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.version_history)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            versionSubject = VersionSubject.fromNode(current)
+                                        },
+                                    )
                                     HorizontalDivider()
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.share)) },
@@ -381,7 +393,25 @@ fun ViewerScreen(app: VaultApp, nav: NavHostController, id: String, sort: SortKe
         } else if (!ui.loaded && ui.error == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
-        details?.let { n -> DetailsSheet(vault, n) { details = null } }
+        details?.let { n ->
+            DetailsSheet(
+                vault,
+                n,
+                onDismiss = { details = null },
+                onVersions = {
+                    details = null
+                    versionSubject = VersionSubject.fromNode(n)
+                },
+            )
+        }
+        versionSubject?.let { subject ->
+            VersionHistorySheet(
+                app = app,
+                vault = vault,
+                subject = subject,
+                onDismiss = { versionSubject = null },
+            )
+        }
         ui.error?.let { error ->
             Box(Modifier.align(Alignment.Center).padding(16.dp)) {
                 ErrorLine(error, onRetry = { vm.launch { vm.load(index, selected) } })

@@ -80,8 +80,14 @@ object Jobs {
                 needsReconcile(states) -> ExistingWorkPolicy.APPEND_OR_REPLACE
                 else -> return@schedule null
             }
+            val delay = maxOf(app.uploadRetryGate.remainingMillis(), app.rateLimitGate.remainingMillis())
             val work = OneTimeWorkRequestBuilder<TransferWorker>()
-                .setInitialDelay(maxOf(app.uploadRetryGate.remainingMillis(), app.rateLimitGate.remainingMillis()), TimeUnit.MILLISECONDS)
+                .apply {
+                    if (delay > 0L) setInitialDelay(delay, TimeUnit.MILLISECONDS)
+                    else if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    }
+                }
                 .setConstraints(constraints(allowMobile = true))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
             wm.enqueueUniqueWork(UPLOADS, policy, work)

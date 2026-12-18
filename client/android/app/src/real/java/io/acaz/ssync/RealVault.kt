@@ -1,5 +1,6 @@
 package io.acaz.ssync
 
+import uniffi.ssync_ffi.DeletedNode as NativeDeletedNode
 import uniffi.ssync_ffi.FolderStats as NativeFolderStats
 import uniffi.ssync_ffi.GcMode as NativeGcMode
 import uniffi.ssync_ffi.GcInspection as NativeGcInspection
@@ -13,10 +14,13 @@ import uniffi.ssync_ffi.InternalException
 import uniffi.ssync_ffi.LocalState as NativeLocal
 import uniffi.ssync_ffi.Node as NativeNode
 import uniffi.ssync_ffi.NodeKind as NativeKind
+import uniffi.ssync_ffi.NodeLifecycle as NativeLifecycle
+import uniffi.ssync_ffi.NodeVersion as NativeNodeVersion
 import uniffi.ssync_ffi.PinInfo as NativePinInfo
 import uniffi.ssync_ffi.PinState as NativePin
 import uniffi.ssync_ffi.SortKey as NativeSort
 import uniffi.ssync_ffi.SsyncException
+import uniffi.ssync_ffi.TrashItem as NativeTrashItem
 import uniffi.ssync_ffi.Vault
 import uniffi.ssync_ffi.VaultState as NativeState
 
@@ -523,6 +527,49 @@ internal class RealVault(private val dataDir: String, cacheDir: String) : SsyncV
             withCancellationProbe(cancel, it::cancel) { exportRunQueue(max_jobs, listener, it) }
         }
     }
+
+    // -- Trash & Version History --
+    override fun versionHistoryLimit(): UInt = call { versionHistoryLimit() }
+    override fun setVersionHistoryLimit(limit: UInt) = call { setVersionHistoryLimit(limit) }
+    override fun trashNodes(ids: List<String>): ULong = call { trashNodes(ids) }
+    override fun trashCount(): ULong = call { trashCount() }
+    override fun listTrash(offset: UInt, limit: UInt): List<TrashItem> = call {
+        listTrash(offset, limit).map(NativeTrashItem::app)
+    }
+    override fun restoreTrashNodes(ids: List<String>): List<Node> = call {
+        restoreTrashNodes(ids).map(NativeNode::app)
+    }
+    override fun purgeTrashNodes(ids: List<String>): ULong = call { purgeTrashNodes(ids) }
+    override fun emptyTrash(): ULong = call { emptyTrash() }
+    override fun listNodeVersions(id: String): List<NodeVersion> = call {
+        listNodeVersions(id).map(NativeNodeVersion::app)
+    }
+    override fun deletedNodeCount(parent_id: String?): ULong = call { deletedNodeCount(parent_id) }
+    override fun listDeletedNodes(parent_id: String?, query: String?, offset: UInt, limit: UInt): List<DeletedNode> = call {
+        listDeletedNodes(parent_id, query, offset, limit).map(NativeDeletedNode::app)
+    }
+    override fun restoreNodeVersion(id: String, version_seq: ULong): Node = call {
+        restoreNodeVersion(id, version_seq).app()
+    }
+    override fun openNodeVersion(id: String, version_seq: ULong): FileReader {
+        val reader = call { openNodeVersion(id, version_seq) }
+        return object : FileReader {
+            override val version = FileVersion(id, version_seq)
+            override fun size() = call { reader.size() }
+            override fun read(offset: ULong, len: UInt) = call { reader.read(offset, len) }
+            override fun read_next(len: UInt) = call { reader.readNext(len) }
+            override fun close() = reader.close()
+        }
+    }
+    override fun readNodeVersionRange(id: String, version_seq: ULong, offset: ULong, len: UInt): ByteArray = call {
+        readNodeVersionRange(id, version_seq, offset, len)
+    }
+    override fun nodeVersionThumbnail(id: String, version_seq: ULong): ByteArray? = call {
+        nodeVersionThumbnail(id, version_seq)
+    }
+    override fun exportNodeVersion(id: String, version_seq: ULong, dest_path: String) = call {
+        exportNodeVersion(id, version_seq, dest_path)
+    }
 }
 
 internal class ManagedSession<H : AutoCloseable>(private val open: () -> H, private val revoke: (H) -> Unit) {
@@ -697,12 +744,56 @@ private fun NativeSweepReceipt.receipt() = ManagedSweepReceipt(
 
 private fun NativeFolderStats.app() = FolderStats(fileCount, dirCount, totalBytes, localBytes)
 private fun NativePinInfo.app() = PinInfo(node.app(), fileCount, totalBytes, localFileCount, localBytes)
+private fun NativeKind.app() = when (this) {
+    NativeKind.DIR -> NodeKind.Dir
+    NativeKind.FILE -> NodeKind.File
+}
+private fun NativeLifecycle.app() = when (this) {
+    NativeLifecycle.LIVE -> NodeLifecycle.Live
+    NativeLifecycle.TRASHED -> NodeLifecycle.Trashed
+    NativeLifecycle.PURGED -> NodeLifecycle.Purged
+}
+private fun NativeTrashItem.app() = TrashItem(
+    node = node.app(),
+    originalParentId = originalParentId,
+    originalParentPath = originalParentPath,
+    trashedSeq = trashedSeq,
+    trashedAtMs = trashedAtMs,
+)
+private fun NativeNodeVersion.app() = NodeVersion(
+    nodeId = nodeId,
+    versionSeq = versionSeq,
+    sourceSeq = sourceSeq,
+    sourceOp = sourceOp,
+    name = name,
+    parentId = parentId,
+    parentPath = parentPath,
+    kind = kind.app(),
+    size = size,
+    mtimeMs = mtimeMs,
+    createdAtMs = createdAtMs,
+    deviceName = deviceName,
+    contentHashHex = contentHashHex,
+    hasThumb = hasThumb,
+    isCurrentHead = isCurrentHead,
+    lifecycle = lifecycle.app(),
+)
+private fun NativeDeletedNode.app() = DeletedNode(
+    id = id,
+    name = name,
+    kind = kind.app(),
+    size = size,
+    mtimeMs = mtimeMs,
+    deletedSeq = deletedSeq,
+    deletedAtMs = deletedAtMs,
+    deviceName = deviceName,
+    originalParentId = originalParentId,
+    originalParentPath = originalParentPath,
+    versionCount = versionCount,
+)
 private fun NativeNode.app() = Node(
     id, parentId, name, displayName,
-    when (kind) {
-        NativeKind.DIR -> NodeKind.Dir
-        NativeKind.FILE -> NodeKind.File
-    },
+    kind.app(),
     size, mtimeMs, mime, width, height, durationMs, takenAtMs, hasThumb,
     when (pin) {
         NativePin.NONE -> PinState.None

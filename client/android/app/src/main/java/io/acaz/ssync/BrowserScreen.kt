@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -116,6 +119,7 @@ private sealed class BrowserDialog {
     data class Delete(val nodes: List<Node>) : BrowserDialog()
     data class Move(val nodes: List<Node>) : BrowserDialog()
     data class Details(val node: Node) : BrowserDialog()
+    data class Versions(val subject: VersionSubject) : BrowserDialog()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -181,6 +185,11 @@ internal fun BrowserScreen(
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { upload.tree(folderId, it) }
     }
+    val pickDeviceStorage = rememberDeviceStoragePicker(
+        app = app,
+        onPickedFiles = { paths -> upload.localPaths(folderId, paths) },
+        onPickedUris = { uris -> upload.files(folderId, uris) },
+    )
     val createDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val n = exportOne; exportOne = null
         if (uri != null && n != null) app.transferManager.enqueueExportFile(n, uri, admitted)
@@ -218,34 +227,40 @@ internal fun BrowserScreen(
         topBar = {
             if (selecting) {
                 val chosen = selection.values.toList()
+                val totalSelectedBytes = chosen.filter { it.kind == NodeKind.File }.sumOf { it.size.toLong() }
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
                     title = {
-                        Column {
-                            Text(stringResource(R.string.selected_count, chosen.size), style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                formatBytes(chosen.filter { it.kind == NodeKind.File }.sumOf { it.size.toLong() }),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                stringResource(R.string.selected_count, chosen.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            if (chosen.isNotEmpty()) {
+                                Text(
+                                    "· ${formatBytes(totalSelectedBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     },
-                    navigationIcon = { TextButton(onClick = { endSelection() }) { Text(stringResource(R.string.clear)) } },
-                    actions = {
-                        val enabled = chosen.isNotEmpty()
-                        TextButton(onClick = { dialog = BrowserDialog.Move(chosen) }, enabled = enabled) { Text(stringResource(R.string.move)) }
-                        val allPinned = enabled && chosen.all { it.pin != PinState.None }
-                        TextButton(onClick = {
-                            val pin = !allPinned
-                            mutate { chosen.filter { it.pin != PinState.Inherited }.forEach { set_pinned(it.id, pin) } }
-                            if (pin) admitted.publish { Jobs.enqueuePins(app, app.settings) }
-                            endSelection()
-                        }, enabled = enabled) { Text(stringResource(if (allPinned) R.string.unpin_short else R.string.pin_short)) }
-                        TextButton(onClick = { export(chosen); endSelection() }, enabled = enabled) { Text(stringResource(R.string.export)) }
-                        TextButton(onClick = { dialog = BrowserDialog.Delete(chosen) }, enabled = enabled) {
-                            Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                    navigationIcon = {
+                        TextButton(
+                            onClick = { endSelection() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(stringResource(R.string.clear), maxLines = 1, softWrap = false)
                         }
                     },
                 )
@@ -311,11 +326,13 @@ internal fun BrowserScreen(
                                 onClick = { menu = false; vm.toggleGrid() },
                             )
                             DropdownMenuItem(text = { Text(stringResource(R.string.new_folder)) }, onClick = { menu = false; dialog = BrowserDialog.NewFolder })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.upload_device_storage)) }, onClick = { menu = false; pickDeviceStorage() })
                             DropdownMenuItem(text = { Text(stringResource(R.string.upload_files)) }, onClick = { menu = false; app.autoLock.allowExternalActivity(); pickFiles.launch(arrayOf("*/*")) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.upload_folder)) }, onClick = { menu = false; app.autoLock.allowExternalActivity(); pickFolder.launch(null) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.sync_now)) }, onClick = { menu = false; readers.refresh(vm) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.select_multiple)) }, onClick = { menu = false; selecting = true })
                             HorizontalDivider()
+                            DropdownMenuItem(text = { Text(stringResource(R.string.menu_trash)) }, onClick = { menu = false; nav.navigate(Routes.TRASH) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.transfers_title)) }, onClick = { menu = false; nav.navigate(Routes.TRANSFERS) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.menu_offline)) }, onClick = { menu = false; nav.navigate(Routes.OFFLINE) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.menu_storage)) }, onClick = { menu = false; nav.navigate(Routes.STORAGE) })
@@ -326,6 +343,68 @@ internal fun BrowserScreen(
                         }
                     },
                 )
+            }
+        },
+        bottomBar = {
+            if (selecting) {
+                val chosen = selection.values.toList()
+                val enabled = chosen.isNotEmpty()
+                val allPinned = enabled && chosen.all { it.pin != PinState.None }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    tonalElevation = 3.dp,
+                ) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                        HorizontalDivider()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { dialog = BrowserDialog.Move(chosen) },
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(stringResource(R.string.move), maxLines = 1, softWrap = false)
+                            }
+                            TextButton(
+                                onClick = {
+                                    val pin = !allPinned
+                                    mutate { chosen.filter { it.pin != PinState.Inherited }.forEach { set_pinned(it.id, pin) } }
+                                    if (pin) admitted.publish { Jobs.enqueuePins(app, app.settings) }
+                                    endSelection()
+                                },
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(stringResource(if (allPinned) R.string.unpin_short else R.string.pin_short), maxLines = 1, softWrap = false)
+                            }
+                            TextButton(
+                                onClick = { export(chosen); endSelection() },
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(stringResource(R.string.export), maxLines = 1, softWrap = false)
+                            }
+                            TextButton(
+                                onClick = { dialog = BrowserDialog.Delete(chosen) },
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.delete),
+                                    color = if (enabled) MaterialTheme.colorScheme.error else Color.Unspecified,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         floatingActionButton = {
@@ -339,6 +418,11 @@ internal fun BrowserScreen(
                         Icon(Icons.Rounded.Add, contentDescription = null)
                     }
                     DropdownMenu(fabMenu, { fabMenu = false }) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+                            text = { Text(stringResource(R.string.upload_device_storage)) },
+                            onClick = { fabMenu = false; pickDeviceStorage() },
+                        )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
                             text = { Text(stringResource(R.string.upload_files)) },
@@ -457,6 +541,7 @@ internal fun BrowserScreen(
             onSelect = { actionFor = null; selecting = true; selection = mapOf(n.id to n) },
             onPreview = { actionFor = null; open(nav, n, ui) },
             onDetails = { actionFor = null; dialog = BrowserDialog.Details(n) },
+            onVersions = { actionFor = null; dialog = BrowserDialog.Versions(VersionSubject.fromNode(n)) },
             onRename = { actionFor = null; dialog = BrowserDialog.Rename(n) },
             onMove = { actionFor = null; dialog = BrowserDialog.Move(listOf(n)) },
             onExport = { actionFor = null; export(listOf(n)) },
@@ -494,7 +579,7 @@ internal fun BrowserScreen(
             confirmButton = {
                 TextButton(onClick = {
                     dialog = null; endSelection()
-                    mutate { deleteNodes(d.nodes.map { it.id }) }
+                    mutate { trashNodes(d.nodes.map { it.id }) }
                 }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } },
@@ -503,7 +588,18 @@ internal fun BrowserScreen(
             dialog = null; endSelection()
             mutate { moveNodes(d.nodes.map { it.id }, dest) }
         }
-        is BrowserDialog.Details -> DetailsSheet(readers.index, d.node) { dialog = null }
+        is BrowserDialog.Details -> DetailsSheet(
+            readers.index,
+            d.node,
+            onDismiss = { dialog = null },
+            onVersions = { dialog = BrowserDialog.Versions(VersionSubject.fromNode(d.node)) },
+        )
+        is BrowserDialog.Versions -> VersionHistorySheet(
+            app = app,
+            vault = readers.index,
+            subject = d.subject,
+            onDismiss = { dialog = null },
+        )
     }
 }
 
@@ -574,7 +670,7 @@ internal fun NameDialog(
 /** Details inspector for a file or folder. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailsSheet(vault: SsyncVault, n: Node, onDismiss: () -> Unit) {
+fun DetailsSheet(vault: SsyncVault, n: Node, onDismiss: () -> Unit, onVersions: (() -> Unit)? = null) {
     var stats by remember(n.id) { mutableStateOf<FolderStats?>(null) }
     var path by remember(n.id) { mutableStateOf("") }
     LaunchedEffect(n.id) {
@@ -612,6 +708,12 @@ fun DetailsSheet(vault: SsyncVault, n: Node, onDismiss: () -> Unit) {
             }
             line(R.string.details_modified, formatDate(n.mtime_ms))
             pinLabel(n)?.let { line(R.string.details_pin, it) }
+            if (onVersions != null) {
+                HorizontalDivider()
+                TextButton(onClick = onVersions) {
+                    Text(stringResource(R.string.version_history))
+                }
+            }
         }
     }
 }
@@ -729,7 +831,7 @@ private fun Breadcrumb(crumbs: List<Node>, folder: Node?, nav: NavHostController
 @Composable
 private fun NodeActions(
     n: Node, unavailable: Boolean, share: (Node, Boolean) -> Unit, onDismiss: () -> Unit, onTogglePin: () -> Unit,
-    onSelect: () -> Unit, onPreview: () -> Unit, onDetails: () -> Unit, onRename: () -> Unit,
+    onSelect: () -> Unit, onPreview: () -> Unit, onDetails: () -> Unit, onVersions: () -> Unit, onRename: () -> Unit,
     onMove: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit,
 ) {
     DropdownMenu(true, onDismiss) {
@@ -757,6 +859,7 @@ private fun NodeActions(
         DropdownMenuItem(text = { Text(stringResource(R.string.select_multiple)) }, onClick = onSelect)
         if (n.kind == NodeKind.Dir || n.isViewable()) DropdownMenuItem(text = { Text(stringResource(R.string.preview)) }, onClick = onPreview)
         DropdownMenuItem(text = { Text(stringResource(R.string.details)) }, onClick = onDetails)
+        DropdownMenuItem(text = { Text(stringResource(R.string.version_history)) }, onClick = onVersions)
         DropdownMenuItem(text = { Text(stringResource(R.string.rename)) }, onClick = onRename)
         DropdownMenuItem(text = { Text(stringResource(R.string.move_to)) }, onClick = onMove)
         DropdownMenuItem(text = { Text(stringResource(R.string.export)) }, onClick = onExport)

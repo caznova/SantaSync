@@ -150,6 +150,21 @@ final class MockTransport: DaemonTransport, @unchecked Sendable {
         case .serverStats:
             #"{"protocol":1,"server_version":"0.9.1","vault_initialized":true,"blob_count":12,"blob_bytes":4096,"log_head":30,"log_bytes":2048,"disk_free_bytes":750,"disk_total_bytes":1000,"disk_warning":false,"last_scrub_ms":1700000000000,"scrub_corrupt_count":0}"#
         case .setTransferLimits(let up, let down): #"{"max_upload_bps":\#(up),"max_download_bps":\#(down)}"#
+        case .versionHistoryLimit: #"{"max_versions":5}"#
+        case .setVersionHistoryLimit(let max): #"{"max_versions":\#(max)}"#
+        case .trashNodes(let ids): #"{"trashed_count":\#(ids.count),"head_seq":32}"#
+        case .listTrash: #"{"items":[],"total":0}"#
+        case .restoreTrashNodes(let ids):
+            #"{"items":[\#(ids.map { node($0) }.joined(separator: ","))],"head_seq":33}"#
+        case .purgeTrashNodes(let ids): #"{"purged_count":\#(ids.count),"head_seq":34}"#
+        case .emptyTrash: #"{"emptied_count":0,"head_seq":35}"#
+        case .listNodeVersions(let id):
+            #"{"items":[{"node_id":"\#(id)","version_seq":10,"source_seq":10,"source_op":0,"name":"\#(id).txt","parent_id":"\#(VaultNode.rootID)","parent_path":"/","kind":"file","size":10,"mtime_ms":1700000000000,"created_at_ms":1700000000000,"device_name":"Mac","content_hash_hex":"abcd1234abcd1234","has_thumb":false,"is_current_head":true,"lifecycle":"live"}],"max_versions":5}"#
+        case .listDeletedNodes: #"{"items":[],"total":0}"#
+        case .restoreNodeVersion(let id, _): node(id)
+        case .readNodeVersionPreview:
+            #"{"data_b64":"\#(Data("v1".utf8).base64EncodedString())","size":2,"mime":"text/plain","truncated":false}"#
+        case .exportNodeVersion: #"{"ok":true}"#
         }
     }
 

@@ -553,6 +553,10 @@ data class StorageUi(
     val managedSweeping: Boolean = false,
     /** The vault's persisted writer controls; null until read from the unlocked core. */
     val writer: WriterSettings? = null,
+    /** The vault's persisted max version history limit (1..50, default 5); null until read from the unlocked core. */
+    val versionHistoryLimit: UInt? = null,
+    /** Current number of items inside Trash; null until read from the unlocked core. */
+    val trashCount: ULong? = null,
 )
 
 class StorageViewModel(
@@ -575,8 +579,15 @@ class StorageViewModel(
             // Reading the journal costs nothing and seals nothing: only an explicit seal looks.
             val pending = vaultCall { vault.listSweepPending() }
             val writer = vaultCall { vault.writerOptions() }
+            val versionLimit = vaultCall { vault.versionHistoryLimit() }
+            val trashCount = vaultCall { vault.trashCount() }
             _ui.update {
-                it.copy(stats = s, freeBytes = free, minFreeBytes = settings.minFreeBytes, paused = settings.pausedForSpace, error = null, features = features, checkpointTrusted = trusted, sweepPending = pending, writer = writer)
+                it.copy(
+                    stats = s, freeBytes = free, minFreeBytes = settings.minFreeBytes,
+                    paused = settings.pausedForSpace, error = null, features = features,
+                    checkpointTrusted = trusted, sweepPending = pending, writer = writer,
+                    versionHistoryLimit = versionLimit, trashCount = trashCount,
+                )
             }
         } catch (e: SsyncError) {
             val error = e.forPage()
@@ -614,6 +625,20 @@ class StorageViewModel(
         try {
             val saved = vaultCall { vault.setWriterOptions(options); vault.writerOptions() }
             _ui.update { it.copy(writer = saved) }
+        } catch (e: SsyncError) {
+            val error = e.forPage()
+            _ui.update { it.copy(error = error) }
+        }
+    }
+
+    /**
+     * Persist the vault's max version history display limit (1..50, default 5) inside SQLCipher
+     * `store.db` (never in Android SharedPreferences).
+     */
+    suspend fun setVersionHistoryLimit(limit: UInt) {
+        try {
+            val saved = vaultCall { vault.setVersionHistoryLimit(limit); vault.versionHistoryLimit() }
+            _ui.update { it.copy(versionHistoryLimit = saved) }
         } catch (e: SsyncError) {
             val error = e.forPage()
             _ui.update { it.copy(error = error) }

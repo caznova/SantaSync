@@ -127,6 +127,7 @@ struct NodeActions: View {
         if !node.isDirectory {
             Button("Quick Preview") { explorer.preview(node) }
         }
+        Button("Version History…") { explorer.versionHistoryTarget = .live(node) }
         if showInFolder {
             Button("Show in Folder") { Task { await browser.openContainingFolder(node) } }
         }
@@ -160,7 +161,7 @@ struct NodeActions: View {
             Button("Reveal in Mounted Folder") { Task { await browser.revealInMount(node) } }
         }
         Divider()
-        Button("Delete “\(node.displayName)”…", role: .destructive) { explorer.deleteTargets = [node] }
+        Button("Move “\(node.displayName)” to Trash…", role: .destructive) { explorer.deleteTargets = [node] }
             .disabled(vm.isReadOnly)
     }
 }
@@ -191,7 +192,7 @@ struct MultiNodeActions: View {
             Task { for n in nodes { await browser.setPinned(n, pinned: !allPinned) } }
         }
         Divider()
-        Button("Delete \(nodes.count) Items…", role: .destructive) { explorer.deleteTargets = nodes }
+        Button("Move \(nodes.count) Items to Trash…", role: .destructive) { explorer.deleteTargets = nodes }
             .disabled(vm.isReadOnly)
     }
 }
@@ -241,34 +242,38 @@ struct ExplorerDialogs: ViewModifier {
             .sheet(item: $explorer.previewTarget) { node in
                 MediaLightboxSheet(initial: node)
             }
+            .sheet(item: $explorer.versionHistoryTarget) { subject in
+                VersionHistorySheet(subject: subject)
+            }
             .confirmationDialog(
                 deleteTitle, isPresented: $explorer.deleteDialogPresented, titleVisibility: .visible
             ) {
                 let targets = explorer.deleteTargets
                 Button(deleteButton(targets), role: .destructive) {
-                    Task { await browser.deleteNodes(targets) }
+                    Task { await browser.trashNodes(targets) }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(deleteMessage)
             }
-            .dialogSeverity(.critical)
     }
 
     private var deleteTitle: String {
         let t = explorer.deleteTargets
-        return t.count == 1 ? "Delete “\(t[0].displayName)”?" : "Delete \(t.count.formatted()) items?"
+        return t.count == 1 ? "Move “\(t[0].displayName)” to Trash?" : "Move \(t.count.formatted()) items to Trash?"
     }
 
     private func deleteButton(_ t: [VaultNode]) -> String {
-        t.count == 1 ? "Delete “\(t[0].displayName)”" : "Delete \(t.count.formatted()) Items"
+        t.count == 1 ? "Move “\(t[0].displayName)” to Trash" : "Move \(t.count.formatted()) Items to Trash"
     }
 
     private var deleteMessage: String {
         let t = explorer.deleteTargets
         let folders = t.contains(where: \.isDirectory)
-        let what = folders ? (t.count == 1 ? "This folder and everything in it" : "These items, including folder contents,") : (t.count == 1 ? "This file" : "These files")
-        return "\(what) will be removed from the vault on all your devices. Encrypted data already on the server stays there; it can’t be opened without the vault keys."
+        let what = folders
+            ? (t.count == 1 ? "This folder and everything in it" : "These items, including folder contents,")
+            : (t.count == 1 ? "This file" : "These files")
+        return "\(what) will be moved to Trash across your devices. You can put them back from Trash, or inspect and restore past versions even after Empty Trash."
     }
 }
 
@@ -292,6 +297,26 @@ enum ExportPanel {
         WindowActivationCoordinator.shared.activateApp()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await browser.exportFile(node, to: url) }
+    }
+
+    static func runVersion(_ version: VaultNodeVersion, browser: VaultBrowserViewModel) {
+        let panel = NSSavePanel()
+        let ext = (version.name as NSString).pathExtension
+        let stem = (version.name as NSString).deletingPathExtension
+        panel.nameFieldStringValue =
+            ext.isEmpty ? "\(version.name)-v\(version.versionSeq)" : "\(stem)-v\(version.versionSeq).\(ext)"
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = "Export Version #\(version.versionSeq)"
+        panel.prompt = "Export"
+        panel.message = "A decrypted copy of “\(version.name)” (version #\(version.versionSeq)) is written here."
+        panel.allowsOtherFileTypes = true
+        WindowActivationCoordinator.shared.activateApp()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            await browser.exportNodeVersion(
+                id: version.nodeID, versionSeq: version.versionSeq, destPath: url.path, displayName: version.name)
+        }
     }
 }
 

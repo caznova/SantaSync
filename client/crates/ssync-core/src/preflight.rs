@@ -56,17 +56,21 @@ pub(super) fn exact_children(
     name: &str,
     limit: i64,
 ) -> Result<Vec<Node>> {
+    let trash = crate::history::trash_root_id();
     let sql = format!(
-        "SELECT {} FROM nodes n WHERE removed=0 AND visible=1 AND parent=? AND name=? ORDER BY created DESC, id DESC LIMIT ?",
+        "SELECT {} FROM nodes n WHERE removed=0 AND visible=1 AND parent=?1 AND name=?2 AND n.id!=?4 ORDER BY created DESC, id DESC LIMIT ?3",
         browse::FIELDS
     );
     Ok(db
         .prepare_cached(&sql)?
-        .query_map(params![parent, name, limit], browse::decode_node)?
+        .query_map(params![parent, name, limit, trash], browse::decode_node)?
         .collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn base(db: &Connection, id: Id) -> Result<(NodeSource, Option<u64>, Option<usize>)> {
+    if crate::history::is_in_trash_tree(db, &id)? {
+        return Err(SsyncError::NotFound);
+    }
     db.prepare_cached(
         "SELECT parent, name, kind, mtime, seq, src, op FROM nodes WHERE id=? AND visible=1",
     )?

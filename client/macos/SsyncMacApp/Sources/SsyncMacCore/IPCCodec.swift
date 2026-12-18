@@ -91,6 +91,19 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
     case setTransferPolicy(paused: Bool, wifiLanOnly: Bool, windows: [TransferWindow])
     case setNetworkClass(NetworkClass)
     case transferPolicyBlock
+    // Trash & Version History (soft-delete, version history cap, and purged node recovery).
+    case versionHistoryLimit
+    case setVersionHistoryLimit(maxVersions: UInt32)
+    case trashNodes(ids: [String])
+    case listTrash(offset: UInt32, limit: UInt32)
+    case restoreTrashNodes(ids: [String])
+    case purgeTrashNodes(ids: [String])
+    case emptyTrash
+    case listNodeVersions(id: String)
+    case listDeletedNodes(parentID: String?, query: String?, offset: UInt32, limit: UInt32)
+    case restoreNodeVersion(id: String, versionSeq: UInt64)
+    case readNodeVersionPreview(id: String, versionSeq: UInt64, maxBytes: UInt32)
+    case exportNodeVersion(id: String, versionSeq: UInt64, destPath: String)
     // Core's scoped GC pending snapshot (docs/GC_PENDING_SNAPSHOT.md): display, exact retry, local forget.
     case gcDeclarePending
     case gcDeclareRetry(GcPendingSnapshot)
@@ -116,6 +129,9 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
         "transfer_enqueue", "transfer_list", "transfer_run_queue", "transfer_cancel", "transfer_resume",
         "transfer_remove", "set_active_folder", "active_folder", "set_transfer_policy", "set_network_class",
         "transfer_policy_block",
+        "version_history_limit", "set_version_history_limit", "trash_nodes", "list_trash", "restore_trash_nodes",
+        "purge_trash_nodes", "empty_trash", "list_node_versions", "list_deleted_nodes", "restore_node_version",
+        "read_node_version_preview", "export_node_version",
         "gc_declare_pending", "gc_declare_retry", "gc_declare_forget",
         "gc_capabilities", "gc_declare_inspect_mismatch_v1", "gc_declare_recover_mismatch_v1",
     ]
@@ -189,6 +205,18 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
         case .setTransferPolicy: "set_transfer_policy"
         case .setNetworkClass: "set_network_class"
         case .transferPolicyBlock: "transfer_policy_block"
+        case .versionHistoryLimit: "version_history_limit"
+        case .setVersionHistoryLimit: "set_version_history_limit"
+        case .trashNodes: "trash_nodes"
+        case .listTrash: "list_trash"
+        case .restoreTrashNodes: "restore_trash_nodes"
+        case .purgeTrashNodes: "purge_trash_nodes"
+        case .emptyTrash: "empty_trash"
+        case .listNodeVersions: "list_node_versions"
+        case .listDeletedNodes: "list_deleted_nodes"
+        case .restoreNodeVersion: "restore_node_version"
+        case .readNodeVersionPreview: "read_node_version_preview"
+        case .exportNodeVersion: "export_node_version"
         case .gcDeclarePending: "gc_declare_pending"
         case .gcDeclareRetry: "gc_declare_retry"
         case .gcDeclareForget: "gc_declare_forget"
@@ -207,7 +235,8 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
         case .status, .exportSessionKey, .unmount, .syncNow, .flushUploads, .storageStats, .clearCache, .lock,
             .reset, .shutdown, .serverStats, .storageFeatures, .checkpointTrust, .publishCheckpoint,
             .gcLivePreview, .gcDeclare, .managedSweepPending, .managedSweepPreview,
-            .activeFolder, .transferPolicyBlock, .gcDeclarePending, .gcCapabilities, .gcInspectMismatch:
+            .activeFolder, .transferPolicyBlock, .versionHistoryLimit, .emptyTrash,
+            .gcDeclarePending, .gcCapabilities, .gcInspectMismatch:
             return [:]
         case .gcRecoverMismatch(let r):
             return [
@@ -326,8 +355,25 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
             return ["parent_id": .string(parentID), "name": .string(name)]
         case .renameNode(let id, let newName):
             return ["id": .string(id), "new_name": .string(newName)]
-        case .deleteNodes(let ids):
+        case .deleteNodes(let ids), .trashNodes(let ids), .restoreTrashNodes(let ids), .purgeTrashNodes(let ids):
             return ["ids": .array(ids.map(JSONValue.string))]
+        case .setVersionHistoryLimit(let maxVersions):
+            return ["max_versions": .uint(UInt64(maxVersions))]
+        case .listTrash(let offset, let limit):
+            return ["offset": .uint(UInt64(offset)), "limit": .uint(UInt64(limit))]
+        case .listNodeVersions(let id):
+            return ["id": .string(id)]
+        case .listDeletedNodes(let parentID, let query, let offset, let limit):
+            var p: [String: JSONValue] = ["offset": .uint(UInt64(offset)), "limit": .uint(UInt64(limit))]
+            if let parentID, !parentID.isEmpty { p["parent_id"] = .string(parentID) }
+            if let query, !query.isEmpty { p["query"] = .string(query) }
+            return p
+        case .restoreNodeVersion(let id, let versionSeq):
+            return ["id": .string(id), "version_seq": .uint(versionSeq)]
+        case .readNodeVersionPreview(let id, let versionSeq, let maxBytes):
+            return ["id": .string(id), "version_seq": .uint(versionSeq), "max_bytes": .uint(UInt64(maxBytes))]
+        case .exportNodeVersion(let id, let versionSeq, let destPath):
+            return ["id": .string(id), "version_seq": .uint(versionSeq), "dest_path": .string(destPath)]
         case .moveNodes(let ids, let target):
             return ["ids": .array(ids.map(JSONValue.string)), "target_parent_id": .string(target)]
         case .readFileRange(let id, let offset, let length):

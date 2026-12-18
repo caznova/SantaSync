@@ -4,12 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ExplorerAction {
-    case show, preview, details, rename, move, pin, share, export, delete
+    case show, preview, details, versions, rename, move, pin, share, export, delete
 
     var requiresWriteAccess: Bool {
         switch self {
         case .rename, .move, .delete: true
-        case .show, .preview, .details, .pin, .share, .export: false
+        case .show, .preview, .details, .versions, .pin, .share, .export: false
         }
     }
 }
@@ -32,7 +32,8 @@ struct MainTabView: View {
                         Label("Files", systemImage: "folder").tag(0).accessibilityIdentifier("tab.files")
                         Label("Search", systemImage: "magnifyingglass").tag(1).accessibilityIdentifier("tab.search")
                         Label("Pins", systemImage: "pin").tag(2).accessibilityIdentifier("tab.pins")
-                        Label("Settings", systemImage: "gearshape").tag(3).accessibilityIdentifier("tab.settings")
+                        Label("Trash", systemImage: "trash").tag(3).accessibilityIdentifier("tab.trash")
+                        Label("Settings", systemImage: "gearshape").tag(4).accessibilityIdentifier("tab.settings")
                     }.navigationTitle("sSync")
                 } detail: { pane(tab) }
             } else {
@@ -40,7 +41,8 @@ struct MainTabView: View {
                     pane(0).tabItem { Label("Files", systemImage: "folder") }.tag(0).accessibilityIdentifier("tab.files")
                     pane(1).tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(1).accessibilityIdentifier("tab.search")
                     pane(2).tabItem { Label("Pins", systemImage: "pin") }.tag(2).accessibilityIdentifier("tab.pins")
-                    pane(3).tabItem { Label("Settings", systemImage: "gearshape") }.tag(3).accessibilityIdentifier("tab.settings")
+                    pane(3).tabItem { Label("Trash", systemImage: "trash") }.tag(3).accessibilityIdentifier("tab.trash")
+                    pane(4).tabItem { Label("Settings", systemImage: "gearshape") }.tag(4).accessibilityIdentifier("tab.settings")
                 }
             }
         }
@@ -50,7 +52,11 @@ struct MainTabView: View {
             if container.imports.busy {
                 Color.black.opacity(0.2).ignoresSafeArea()
                 VStack(spacing: 16) {
-                    ProgressView("Preparing upload…")
+                    if container.imports.totalToPrepare > 0 {
+                        ProgressView("Preparing upload (\(container.imports.preparedCount)/\(container.imports.totalToPrepare))…")
+                    } else {
+                        ProgressView("Preparing upload…")
+                    }
                     Button("Cancel All", role: .destructive) { container.imports.cancel(container) }
                 }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
@@ -87,6 +93,7 @@ struct MainTabView: View {
             }
         }
         case 2: PinsView(container: container)
+        case 3: TrashView(container: container)
         default: StorageSettingsView(container: container)
         }
     }
@@ -138,6 +145,7 @@ struct FilesView: View {
     @State private var moving: [VaultNode] = []
     @State private var deleting: [VaultNode] = []
     @State private var details: VaultNode?
+    @State private var versionSubject: VersionHistorySubject?
     @State private var lightbox: VaultNode?
     @State private var share: VaultNode?
     @State private var editMode: EditMode = .inactive
@@ -147,6 +155,7 @@ struct FilesView: View {
     @State private var loading = false
     @State private var picker = false
     @State private var photoPicker = false
+    @State private var photoDayPicker = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var pickerKind = PickerKind.files
     @State private var pickerGeneration: UInt64 = 0
@@ -199,6 +208,7 @@ struct FilesView: View {
                 case .show: break // Handled inside the ScrollViewReader.
                 case .preview: lightbox = node
                 case .details: details = node
+                case .versions: versionSubject = .live(node)
                 case .rename: rename = node
                 case .move: moving = [node]
                 case .pin: await container.togglePin(node)
@@ -212,7 +222,7 @@ struct FilesView: View {
                 guard value else { return }
                 newFolder = false; rename = nil; moving = []; deleting = []
                 if pickerKind != .export { picker = false }
-                photoPicker = false; photos = []
+                photoPicker = false; photoDayPicker = false; photos = []
             }
             .sheet(isPresented: $newFolder) {
                 InputSheet(title: "New Folder", label: "Folder name", initial: "", identifier: "sheet.newFolder", submitLabel: "Create") { name in
@@ -228,17 +238,22 @@ struct FilesView: View {
             }
             .sheet(isPresented: Binding(get: { !moving.isEmpty }, set: { if !$0 { moving = [] } })) { MovePickerSheet(container: container, nodes: moving) }
             .sheet(item: $details) { NodeDetailsSheet(container: container, node: $0) }
+            .sheet(item: $versionSubject) { VersionHistorySheet(container: container, subject: $0) }
             .sheet(item: $share) { ShareCopySheet(container: container, node: $0) }
             .sheet(isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } })) {
                 VStack(spacing: 16) {
-                    Text("Delete selected items?").font(.headline)
+                    Text("Move selected items to Trash?").font(.headline)
                     Text(deleting.map(\.displayName).joined(separator: ", ")).lineLimit(2)
-                    Button("Delete", role: .destructive) {
+                    Text("You can restore items from the Trash tab, or recover past versions even after Empty Trash.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Move to Trash", role: .destructive) {
                         let ids = deleting.map(\.id); deleting = []
-                        Task { if !readOnly { _ = await browser.deleteNodes(ids) } }
+                        Task { if !readOnly { _ = await browser.trashNodes(ids) } }
                     }.disabled(readOnly).accessibilityIdentifier("dialog.delete.confirm")
                     Button("Cancel", role: .cancel) { deleting = [] }.accessibilityIdentifier("dialog.delete.cancel")
-                }.padding().presentationDetents([.height(240)])
+                }.padding().presentationDetents([.height(270)])
             }
             .fullScreenCover(item: $lightbox) { node in MediaLightboxView(container: container, node: node) { lightbox = nil } }
             .fileImporter(isPresented: $picker, allowedContentTypes: pickerKind == .files ? [.item] : [.folder], allowsMultipleSelection: pickerKind == .files) { result in
@@ -253,6 +268,13 @@ struct FilesView: View {
                 } catch { if (error as NSError).code != NSUserCancelledError { container.vault.showError(VaultMessage.key(for: error)) } }
             }
             .photosPicker(isPresented: $photoPicker, selection: $photos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+            .sheet(isPresented: $photoDayPicker) {
+                PhotoDayPickerSheet { selectedAssetIDs in
+                    if !readOnly, pickerGeneration == container.vault.lockGeneration {
+                        container.imports.start(photoAssetIDs: selectedAssetIDs, parent: pickerParent, in: container)
+                    }
+                }
+            }
             .onChange(of: photos) { _, chosen in
                 guard !chosen.isEmpty else { return }; photos = []
                 if !readOnly, pickerGeneration == container.vault.lockGeneration {
@@ -272,8 +294,10 @@ struct FilesView: View {
                 .accessibilityIdentifier("files.viewToggle")
             Menu {
                 Button("New Folder") { newFolder = true }
-                Button("Upload Files") { pick(.files) }
+                Button("Select Photos & Videos by Day") { preparePicker(); photoDayPicker = true }
+                    .accessibilityIdentifier("files.uploadPhotosByDay")
                 Button("Upload Photos & Videos") { preparePicker(); photoPicker = true }
+                Button("Upload Files") { pick(.files) }
                 Button("Upload Folder") { pick(.folder) }
             } label: { Label("Add", systemImage: "plus") }
             .accessibilityIdentifier("files.add").disabled(container.imports.busy || readOnly)
@@ -399,7 +423,7 @@ struct FilesView: View {
                         // SHOULD-4: swipe actions on file rows (Delete with confirmation, Pin/Unpin).
                         .swipeActions(edge: .trailing) {
                             if !readOnly {
-                                Button("Delete", role: .destructive) { deleting = [node] }
+                                Button("Move to Trash", role: .destructive) { deleting = [node] }
                                     .accessibilityIdentifier("files.swipe.delete.\(node.displayName)")
                             }
                         }
@@ -427,12 +451,13 @@ struct FilesView: View {
     @ViewBuilder private func actions(_ node: VaultNode) -> some View {
         if node.isViewable { Button("Preview") { lightbox = node }.accessibilityIdentifier("files.action.open") }
         Button("Details") { details = node }
+        Button("Version History") { versionSubject = .live(node) }.accessibilityIdentifier("files.action.versions")
         Button("Rename") { if !readOnly { rename = node } }.disabled(readOnly).accessibilityIdentifier("files.action.rename")
         Button("Move") { if !readOnly { moving = [node] } }.disabled(readOnly).accessibilityIdentifier("files.action.move")
         Button(node.pin == .pinned ? "Unpin" : "Pin") { Task { await container.togglePin(node) } }.accessibilityIdentifier("files.action.pin")
         if !node.isDirectory { Button("Share") { share = node } }
         Button("Export") { pick(.export, nodes: [node]) }.disabled(container.imports.exporting)
-        Button("Delete", role: .destructive) { if !readOnly { deleting = [node] } }.disabled(readOnly).accessibilityIdentifier("files.action.delete")
+        Button("Move to Trash", role: .destructive) { if !readOnly { deleting = [node] } }.disabled(readOnly).accessibilityIdentifier("files.action.delete")
     }
     private var selectionBar: some View {
         let nodes = browser.selectedNodes, pinned = !nodes.isEmpty && nodes.allSatisfy { $0.pin == .pinned }
@@ -445,7 +470,7 @@ struct FilesView: View {
                     Task { for node in nodes where gen == container.vault.lockGeneration { await browser.setPinned(node, pinned: !pinned) }; if gen == container.vault.lockGeneration { await browser.reload() } }
                 }; Spacer()
                 Button("Export") { pick(.export, nodes: nodes) }.disabled(container.imports.exporting); Spacer()
-                Button("Delete", role: .destructive) { deleting = nodes }.disabled(readOnly)
+                Button("Move to Trash", role: .destructive) { deleting = nodes }.disabled(readOnly)
             }.disabled(nodes.isEmpty)
         }.padding().background(.bar)
     }

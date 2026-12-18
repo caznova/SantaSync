@@ -221,10 +221,11 @@ impl Vault {
         };
         cascade(&tx, &id, visible, covered)?;
         if pinned {
+            let trash = crate::history::trash_root_id();
             // A nested explicit pin can leave `covered` unchanged. Populate its
             // own logical totals, including files covered before this call.
-            tx.execute("WITH RECURSIVE tree(id) AS (VALUES(?1) UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id WHERE n.visible=1)
-                INSERT INTO pin_member SELECT n.id,?1,n.size,n.local_bytes FROM tree t JOIN nodes n ON n.id=t.id WHERE n.kind=2 AND n.visible=1 ON CONFLICT(file,pin) DO NOTHING",[id])?;
+            tx.execute("WITH RECURSIVE tree(id) AS (VALUES(?1) UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id WHERE n.visible=1 AND n.id!=?2)
+                INSERT INTO pin_member SELECT n.id,?1,n.size,n.local_bytes FROM tree t JOIN nodes n ON n.id=t.id WHERE n.kind=2 AND n.visible=1 AND n.covered=1 ON CONFLICT(file,pin) DO NOTHING",params![id, trash])?;
         }
         crate::rank::flush(&tx,stop)?;
             tx.commit()?;

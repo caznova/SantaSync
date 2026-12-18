@@ -93,7 +93,7 @@ Every line in either direction is one UTF-8 JSON object followed by `\n`.
   `{"id": <u64>, "ok": false, "error": {"code": "<code>", "message": "<text>"}}`
 - Event (no `id`): `{"event": "<name>", "data": {...}}`
 
-Methods (55):
+Methods (67):
 
 - Vault lifecycle (18): `status`, `probe_server`, `init_vault`, `configure_and_join`, `unlock_password`,
   `unlock_recovery_key`, `unlock_session_key`, `export_session_key`, `mount`, `unmount`, `sync_now`,
@@ -127,6 +127,23 @@ Methods (55):
 | `rename_node` | `id`, `new_name` | `VaultNode` |
 | `delete_nodes` | `ids: [String]` | `{deleted_count, head_seq}` |
 | `move_nodes` | `ids: [String]`, `target_parent_id` | `{moved_count, head_seq}` |
+
+- Trash & Version History (12):
+
+| Method | Params | Result |
+|--------|--------|--------|
+| `version_history_limit` | — | `{max_versions}` (1..=50, default 5) |
+| `set_version_history_limit` | `max_versions` | `{max_versions}` |
+| `trash_nodes` | `ids: [String]` | `{trashed_count, head_seq}` |
+| `list_trash` | `offset`, `limit` | `{items: [TrashItem], total}` |
+| `restore_trash_nodes` | `ids: [String]` | `{restored_count, head_seq, restored_nodes: [VaultNode]}` |
+| `purge_trash_nodes` | `ids: [String]` | `{deleted_count, head_seq}` |
+| `empty_trash` | — | `{deleted_count, head_seq}` |
+| `list_node_versions` | `id`, `limit`? | `{items: [NodeVersionInfo]}` |
+| `list_deleted_nodes` | `parent_id`?, `query`?, `offset`, `limit` | `{items: [DeletedNodeSummary], total}` |
+| `restore_node_version` | `id`, `version_seq` | `{node: VaultNode, head_seq}` |
+| `read_node_version_preview` | `id`, `version_seq`, `max_bytes` | `{data_b64, size, mime, truncated}` |
+| `export_node_version` | `id`, `version_seq`, `dest_path` | `{ok}` |
 
 - Security (2):
 

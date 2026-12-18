@@ -489,9 +489,13 @@ internal class DurableExportStore(
         if (temporary.exists()) throw IOException("Uncommitted export receipt")
         FileOutputStream(temporary).use { out ->
             out.write(bytes)
-            out.fd.sync()
+            try { out.fd.sync() } catch (_: java.io.SyncFailedException) { /* virtual/SDP fs */ }
         }
-        Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        try {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
         runCatching {
             FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
         }

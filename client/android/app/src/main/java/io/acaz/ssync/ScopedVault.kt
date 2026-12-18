@@ -126,4 +126,32 @@ internal class ScopedVault(load: Lazy<SsyncVault>, private val owner: Installati
     override fun exportRemove(job_id: ULong) = call { exportRemove(job_id) }
     override fun exportRunQueue(max_jobs: UInt, progress: TransferListener?, cancel: UploadCancel?): UInt =
         call { exportRunQueue(max_jobs, progress, cancel) }
+
+    override fun versionHistoryLimit(): UInt = call { versionHistoryLimit() }
+    override fun setVersionHistoryLimit(limit: UInt) = call { setVersionHistoryLimit(limit) }
+    override fun trashNodes(ids: List<String>): ULong = call { trashNodes(ids) }
+    override fun trashCount(): ULong = call { trashCount() }
+    override fun listTrash(offset: UInt, limit: UInt): List<TrashItem> = call { listTrash(offset, limit) }
+    override fun restoreTrashNodes(ids: List<String>): List<Node> = call { restoreTrashNodes(ids) }
+    override fun purgeTrashNodes(ids: List<String>): ULong = call { purgeTrashNodes(ids) }
+    override fun emptyTrash(): ULong = call { emptyTrash() }
+    override fun listNodeVersions(id: String): List<NodeVersion> = call { listNodeVersions(id) }
+    override fun deletedNodeCount(parent_id: String?): ULong = call { deletedNodeCount(parent_id) }
+    override fun listDeletedNodes(parent_id: String?, query: String?, offset: UInt, limit: UInt): List<DeletedNode> =
+        call { listDeletedNodes(parent_id, query, offset, limit) }
+    override fun restoreNodeVersion(id: String, version_seq: ULong): Node = call { restoreNodeVersion(id, version_seq) }
+    override fun openNodeVersion(id: String, version_seq: ULong): FileReader {
+        val reader = call { openNodeVersion(id, version_seq) }
+        return object : FileReader by reader {
+            override fun size() = owner.call { reader.size() }
+            override fun read(offset: ULong, len: UInt) = owner.call { reader.read(offset, len) }
+            override fun read_next(len: UInt) = owner.call { reader.read_next(len) }
+        }
+    }
+    override fun readNodeVersionRange(id: String, version_seq: ULong, offset: ULong, len: UInt): ByteArray =
+        call { readNodeVersionRange(id, version_seq, offset, len) }
+    override fun nodeVersionThumbnail(id: String, version_seq: ULong): ByteArray? =
+        call { nodeVersionThumbnail(id, version_seq) }
+    override fun exportNodeVersion(id: String, version_seq: ULong, dest_path: String) =
+        call { exportNodeVersion(id, version_seq, dest_path) }
 }

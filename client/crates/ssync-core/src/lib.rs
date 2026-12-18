@@ -38,6 +38,8 @@ pub use ssync_net::{
     ManagedReceiptEntry, ManagedSweepEntry, ManagedSweepManifest, ManagedSweepReceipt,
 };
 pub mod focus;
+pub mod history;
+pub use history::{TRASH_DIR_NAME, trash_bucket_id, trash_root_id};
 mod pins;
 pub mod policy;
 pub use policy::{NetworkClass, PolicyBlock, TimeWindow, TransferPolicy};
@@ -628,6 +630,7 @@ impl Shell {
             })?;
         header.verify_with_master_key(&key, header.vault_id())?;
         db.execute_batch(upload::writer::SCHEMA)?;
+        db.execute_batch(history::SCHEMA)?;
         let ro = open_store(&path, &local, OpenFlags::SQLITE_OPEN_READ_ONLY, from_wrap)?;
         let cache_fd = self.cache_fd()?;
         let (uses, staged) = uses::Journal::open(&path, local)?;

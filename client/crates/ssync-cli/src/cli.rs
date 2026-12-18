@@ -132,6 +132,16 @@ pub enum Command {
     Passwd,
     /// Generate a new recovery key and invalidate the previous one.
     RotateRecoveryKey,
+    /// Manage the shared vault Trash (soft-delete, restore, purge, empty).
+    Trash {
+        #[command(subcommand)]
+        action: Option<TrashAction>,
+    },
+    /// Inspect file version history (including Empty-Trashed nodes) and restore to Head.
+    Versions {
+        #[command(subcommand)]
+        action: VersionsAction,
+    },
 }
 
 #[derive(Args)]
@@ -157,6 +167,57 @@ pub enum GcAction {
     Pending,
     /// Retry exactly the identified frozen declaration.
     Retry { manifest: String, request: String },
+}
+
+#[derive(Subcommand)]
+pub enum TrashAction {
+    /// List items currently in Trash.
+    Ls,
+    /// Move live files or folders into Trash.
+    Put {
+        #[arg(required = true)]
+        remote_paths: Vec<String>,
+    },
+    /// Restore trashed items back to their original folder (by 32-hex node ID or display name).
+    Restore {
+        #[arg(required = true)]
+        targets: Vec<String>,
+    },
+    /// Permanently delete selected items from Trash (by 32-hex node ID or display name).
+    Rm {
+        #[arg(required = true)]
+        targets: Vec<String>,
+    },
+    /// Permanently delete all items currently in Trash.
+    Empty,
+}
+
+#[derive(Subcommand)]
+pub enum VersionsAction {
+    /// List up to max-versions revisions of a file/folder (by remote path or 32-hex node ID).
+    Ls { target: String },
+    /// List permanently deleted / Empty-Trashed nodes that can be restored from version history.
+    Deleted {
+        /// Optional original parent directory path (e.g. /Docs).
+        #[arg(long)]
+        parent: Option<String>,
+        /// Optional case-insensitive name filter.
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Restore a version (version_seq) to become the new live Head.
+    Restore { target: String, version_seq: u64 },
+    /// Export a verified copy of a specific version without changing Head.
+    Get {
+        target: String,
+        version_seq: u64,
+        local_path: PathBuf,
+    },
+    /// Show or update the maximum number of versions displayed per node (1-50, default 5).
+    Limit {
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=50))]
+        max_versions: Option<u32>,
+    },
 }
 
 #[cfg(test)]

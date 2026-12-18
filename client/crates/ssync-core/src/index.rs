@@ -64,18 +64,23 @@ pub(super) fn flags(db: &Connection, id: &Id) -> Result<(bool, bool)> {
     if *id == ROOT_ID {
         return Ok((true, explicit(db, id)?));
     }
-    Ok(db
+    let (visible, covered): (bool, bool) = db
         .prepare_cached("SELECT visible,covered FROM nodes WHERE id=?")?
-        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?)
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if *id == crate::history::trash_root_id() {
+        return Ok((visible, false));
+    }
+    Ok((visible, covered))
 }
 /// Only moves, remove/restore and pin changes on existing folders can affect descendants.
 /// The normal append path computes flags just for the new node. Keep protection even when a
 /// removed ancestor hides a pinned file (removing/restoring metadata must not evict its bytes).
 pub(super) fn cascade(db: &Connection, parent: &Id, visible: bool, covered: bool) -> Result<()> {
+    let trash = crate::history::trash_root_id();
     db.prepare_cached("WITH RECURSIVE tree(id,v,p) AS MATERIALIZED (
-        SELECT id, ?2 AND NOT removed, ?3 OR id IN (SELECT id FROM pins) FROM nodes WHERE parent=?1
-        UNION ALL SELECT n.id,t.v AND NOT n.removed,t.p OR n.id IN (SELECT id FROM pins) FROM tree t JOIN nodes n ON n.parent=t.id
-    ) UPDATE nodes AS n SET visible=t.v,covered=t.p FROM tree t WHERE n.id=t.id AND (n.visible!=t.v OR n.covered!=t.p)")?.execute(params![parent,visible,covered])?;
+        SELECT id, ?2 AND NOT removed, CASE WHEN id=?4 THEN 0 ELSE ?3 OR id IN (SELECT id FROM pins) END FROM nodes WHERE parent=?1
+        UNION ALL SELECT n.id,t.v AND NOT n.removed,CASE WHEN n.id=?4 OR t.id=?4 THEN 0 ELSE t.p OR n.id IN (SELECT id FROM pins) END FROM tree t JOIN nodes n ON n.parent=t.id
+    ) UPDATE nodes AS n SET visible=t.v,covered=t.p FROM tree t WHERE n.id=t.id AND (n.visible!=t.v OR n.covered!=t.p)")?.execute(params![parent,visible,covered,trash])?;
     Ok(())
 }
 struct Store<'a> {
@@ -148,9 +153,18 @@ impl NodeStore for Store<'_> {
                 ))
             })
             .optional()?;
+        let in_trash = n.id == crate::history::trash_root_id()
+            || crate::history::is_in_trash_tree(db, &n.parent_id)?;
+        if in_trash {
+            db.execute(
+                "WITH RECURSIVE tree(id) AS (VALUES(?1) UNION ALL SELECT c.id FROM nodes c JOIN tree t ON c.parent=t.id)
+                 DELETE FROM pins WHERE id IN (SELECT id FROM tree)",
+                [n.id],
+            )?;
+        }
         let (parent_live, parent_pin) = flags(db, &n.parent_id)?;
         let visible = parent_live && !n.removed;
-        let covered = parent_pin || explicit(db, &n.id)?;
+        let covered = !in_trash && (parent_pin || explicit(db, &n.id)?);
         let mut display = &n.name;
         if let Some((parent, name, _, _, removed, old_display)) = &old {
             if !removed && (n.removed || name != &n.name || *parent != n.parent_id) {
@@ -648,6 +662,7 @@ fn flush_run(
     } else {
         false
     };
+    let track_history = crate::history::has_history_tables(store.db)?;
     for (entry, record) in records {
         if !fast {
             let mut per_record = Store {
@@ -668,6 +683,9 @@ fn flush_run(
         {
             store.db.prepare_cached("UPDATE seen SET payload=?1 WHERE seq=?2 AND EXISTS(SELECT 1 FROM nodes WHERE src=?2)")?
                 .execute(params![entry.payload, entry.seq])?;
+        }
+        if track_history {
+            crate::history::observe_record(store.db, entry, record)?;
         }
     }
     Ok(changed)

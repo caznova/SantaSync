@@ -1,11 +1,57 @@
 package io.acaz.ssync
 
 const val ROOT_ID = "00000000000000000000000000000000"
+const val DEFAULT_VERSION_HISTORY_LIMIT = 5u
+const val MIN_VERSION_HISTORY_LIMIT = 1u
+const val MAX_VERSION_HISTORY_LIMIT = 50u
+
 enum class VaultState { NotConfigured, Locked, Unlocked }
 enum class NodeKind { Dir, File }
+enum class NodeLifecycle { Live, Trashed, Purged }
 enum class SortKey { Name, Mtime, Size, TakenAt }
 enum class PinState { None, Pinned, Inherited }
 enum class LocalState { None, Partial, Full }
+
+data class TrashItem(
+    val node: Node,
+    val originalParentId: String,
+    val originalParentPath: String,
+    val trashedSeq: ULong,
+    val trashedAtMs: Long,
+)
+
+data class NodeVersion(
+    val nodeId: String,
+    val versionSeq: ULong,
+    val sourceSeq: ULong,
+    val sourceOp: UInt,
+    val name: String,
+    val parentId: String,
+    val parentPath: String,
+    val kind: NodeKind,
+    val size: ULong,
+    val mtimeMs: Long,
+    val createdAtMs: Long,
+    val deviceName: String,
+    val contentHashHex: String,
+    val hasThumb: Boolean,
+    val isCurrentHead: Boolean,
+    val lifecycle: NodeLifecycle,
+)
+
+data class DeletedNode(
+    val id: String,
+    val name: String,
+    val kind: NodeKind,
+    val size: ULong,
+    val mtimeMs: Long,
+    val deletedSeq: ULong,
+    val deletedAtMs: Long,
+    val deviceName: String,
+    val originalParentId: String,
+    val originalParentPath: String,
+    val versionCount: UInt,
+)
 
 data class Node(
     val id: String, val parent_id: String, val name: String, val display_name: String,
@@ -281,6 +327,24 @@ interface SsyncVault {
     fun exportResume(job_id: ULong)
     fun exportRemove(job_id: ULong)
     fun exportRunQueue(max_jobs: UInt, progress: TransferListener? = null, cancel: UploadCancel? = null): UInt
+
+    // -- Trash & Version History (persisted inside SQLCipher store.db, never in SharedPreferences) --
+    fun versionHistoryLimit(): UInt
+    fun setVersionHistoryLimit(limit: UInt)
+    fun trashNodes(ids: List<String>): ULong
+    fun trashCount(): ULong
+    fun listTrash(offset: UInt = 0u, limit: UInt = 200u): List<TrashItem>
+    fun restoreTrashNodes(ids: List<String>): List<Node>
+    fun purgeTrashNodes(ids: List<String>): ULong
+    fun emptyTrash(): ULong
+    fun listNodeVersions(id: String): List<NodeVersion>
+    fun deletedNodeCount(parent_id: String? = null): ULong
+    fun listDeletedNodes(parent_id: String? = null, query: String? = null, offset: UInt = 0u, limit: UInt = 200u): List<DeletedNode>
+    fun restoreNodeVersion(id: String, version_seq: ULong): Node
+    fun openNodeVersion(id: String, version_seq: ULong): FileReader
+    fun readNodeVersionRange(id: String, version_seq: ULong, offset: ULong, len: UInt): ByteArray
+    fun nodeVersionThumbnail(id: String, version_seq: ULong): ByteArray?
+    fun exportNodeVersion(id: String, version_seq: ULong, dest_path: String)
 }
 
 /**

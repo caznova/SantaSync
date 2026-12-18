@@ -115,6 +115,8 @@ fun StorageScreen(app: VaultApp, nav: NavHostController) {
             ui.error?.let { ErrorLine(it) { vm.launch { vm.load() } } }
             if (ui.paused) Text(stringResource(R.string.storage_paused), color = MaterialTheme.colorScheme.error)
 
+            VersionHistorySettingsCard(app, readers, vm, ui, nav)
+
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(

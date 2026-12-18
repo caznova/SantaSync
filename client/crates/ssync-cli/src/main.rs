@@ -365,6 +365,8 @@ fn run(args: Cli, ui: &mut Ui) -> Result<()> {
             let (remote, stop) = cfg.remote()?;
             status_with_remote(&s, &db, &cfg, &remote, &stop, ui)
         }
+        Command::Trash { action } => browse::trash(v, action, ui),
+        Command::Versions { action } => browse::versions(v, action, ui),
         Command::Init(_)
         | Command::Join { .. }
         | Command::Import { .. }

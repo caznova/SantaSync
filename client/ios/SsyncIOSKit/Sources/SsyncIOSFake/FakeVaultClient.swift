@@ -63,6 +63,21 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
     private var versions: [String: UInt64] = [:]
     private var thumbs: [String: Data] = [:]
     private var pinned: Set<String> = []
+    private struct FakeVersionSnapshot {
+        var versionSeq: UInt64
+        var parentID: String
+        var name: String
+        var kind: NodeKind
+        var size: UInt64
+        var mtimeMs: Int64
+        var mime: String
+        var data: Data?
+        var thumb: Data?
+    }
+    private var versionLog: [String: [FakeVersionSnapshot]] = [:]
+    private var trashedNodes: [String: (item: VaultTrashItem, subtree: [String: VaultNode])] = [:]
+    private var purgedNodes: [String: VaultDeletedNode] = [:]
+    private var historyLimit: UInt32 = VersionHistoryLimits.defaultMaxVersions
     private var password: String?
     private var recoveryKey: String?
     private var sessionKey: Data?
@@ -210,7 +225,36 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
             contents["sample-budget"] = Data(repeating: 0xAB, count: 2048)
             contents["sample-photo1"] = Self.photo
             contents["sample-readme"] = Data("# sSync\n".utf8)
+            for node in nodes.values {
+                recordVersionLocked(node, seq: 1, data: contents[node.id], thumb: thumbs[node.id])
+            }
         }
+    }
+
+    private func recordVersionLocked(_ node: VaultNode, seq: UInt64, data: Data?, thumb: Data?) {
+        var list = versionLog[node.id] ?? []
+        if let last = list.last, node.kind == .file, let d1 = last.data, let d2 = data, d1 == d2 {
+            list[list.count - 1].versionSeq = seq
+            list[list.count - 1].mtimeMs = node.mtimeMs
+            versionLog[node.id] = list
+            return
+        }
+        list.append(
+            FakeVersionSnapshot(
+                versionSeq: seq, parentID: node.parentID, name: node.name, kind: node.kind,
+                size: node.size, mtimeMs: node.mtimeMs, mime: node.mime, data: data, thumb: thumb))
+        versionLog[node.id] = list
+    }
+
+    private func parentPathLocked(_ parentID: String) -> String {
+        guard parentID != VaultNode.rootID else { return "/" }
+        var segments: [String] = []
+        var cur = nodes[parentID]
+        while let n = cur, n.id != VaultNode.rootID {
+            segments.append(n.displayName)
+            cur = nodes[n.parentID]
+        }
+        return segments.isEmpty ? "/" : "/" + segments.reversed().joined(separator: "/")
     }
 
     // MARK: Helpers
@@ -256,6 +300,7 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
         nodes[id] = node
         if let data { contents[id] = data }
         sequence += 1; versions[id] = sequence
+        recordVersionLocked(node, seq: sequence, data: data, thumb: nil)
         return node
     }
 
@@ -414,6 +459,8 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
             nodes.removeAll()
             contents.removeAll()
             versions.removeAll(); thumbs.removeAll()
+            versionLog.removeAll(); trashedNodes.removeAll(); purgedNodes.removeAll()
+            historyLimit = VersionHistoryLimits.defaultMaxVersions
             pinned.removeAll()
             password = nil
             recoveryKey = nil
@@ -628,7 +675,14 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
                 }
             }
             for id in deleted {
-                nodes.removeValue(forKey: id)
+                if let victim = nodes.removeValue(forKey: id) {
+                    let count = UInt32(max(1, min(Int(historyLimit), versionLog[id]?.count ?? 1)))
+                    purgedNodes[id] = VaultDeletedNode(
+                        id: victim.id, name: victim.displayName, kind: victim.kind, size: victim.size,
+                        mtimeMs: victim.mtimeMs, deletedSeq: sequence + 1, deletedAtMs: Int64((sequence + 1) * 1000),
+                        deviceName: configured?.deviceName ?? "iOS", originalParentID: victim.parentID,
+                        originalParentPath: parentPathLocked(victim.parentID), versionCount: count)
+                }
                 contents.removeValue(forKey: id)
                 thumbs.removeValue(forKey: id)
                 versions.removeValue(forKey: id)
@@ -722,6 +776,7 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
                                  takenAtMs: request.takenAtMs, hasThumb: thumbnail != nil)
             sequence += 1; versions[id] = sequence
             contents[id] = bytes; nodes[id] = node; thumbs[id] = thumbnail
+            recordVersionLocked(node, seq: sequence, data: bytes, thumb: thumbnail)
             return UploadOutcome(status: status, node: node)
         }
     }
@@ -1218,6 +1273,258 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
             nodes[node.id] = node
             if let content { contents[node.id] = content }
             sequence += 1; versions[node.id] = sequence
+            recordVersionLocked(node, seq: sequence, data: content ?? contents[node.id], thumb: thumbs[node.id])
+        }
+    }
+
+    // MARK: Trash & Version History
+
+    public func versionHistoryLimit() async throws -> UInt32 {
+        try await withSession { historyLimit }
+    }
+
+    public func setVersionHistoryLimit(_ limit: UInt32) async throws {
+        guard (VersionHistoryLimits.minVersions...VersionHistoryLimits.maxVersions).contains(limit) else {
+            throw SsyncClientError.invalidArgument
+        }
+        try await withSession { historyLimit = limit }
+    }
+
+    public func trashNodes(ids: [String]) async throws -> UInt64 {
+        try requireWritable()
+        guard !ids.isEmpty else { throw SsyncClientError.invalidArgument }
+        return try await withSession {
+            var count: UInt64 = 0
+            for id in ids {
+                guard id != VaultNode.rootID, let node = nodes[id] else { throw SsyncClientError.notFound }
+                let origPath = parentPathLocked(node.parentID)
+                var subtree: [String: VaultNode] = [:]
+                for subID in subtreeIDs(id) {
+                    if let sub = nodes.removeValue(forKey: subID) {
+                        subtree[subID] = sub
+                    }
+                    pinned.remove(subID)
+                }
+                sequence += 1
+                let item = VaultTrashItem(
+                    node: node, originalParentID: node.parentID, originalParentPath: origPath,
+                    trashedSeq: sequence, trashedAtMs: Int64(sequence * 1000))
+                trashedNodes[id] = (item, subtree)
+                count += 1
+            }
+            return count
+        }
+    }
+
+    public func trashCount() async throws -> UInt64 {
+        try await withSession { UInt64(trashedNodes.count) }
+    }
+
+    public func listTrash(offset: UInt32, limit: UInt32) async throws -> [VaultTrashItem] {
+        try await withSession {
+            let sorted = trashedNodes.values.map(\.item).sorted {
+                if $0.trashedSeq != $1.trashedSeq { return $0.trashedSeq > $1.trashedSeq }
+                return $0.node.displayName < $1.node.displayName
+            }
+            let start = Int(offset)
+            guard start < sorted.count, limit > 0 else { return [] }
+            return Array(sorted[start..<min(sorted.count, start + Int(limit))])
+        }
+    }
+
+    public func restoreTrashNodes(ids: [String]) async throws -> [VaultNode] {
+        try requireWritable()
+        guard !ids.isEmpty else { throw SsyncClientError.invalidArgument }
+        return try await withSession {
+            var out: [VaultNode] = []
+            for id in ids {
+                guard let entry = trashedNodes.removeValue(forKey: id) else { throw SsyncClientError.notFound }
+                let targetParent = (entry.item.originalParentID == VaultNode.rootID || nodes[entry.item.originalParentID]?.kind == .dir)
+                    ? entry.item.originalParentID : VaultNode.rootID
+                let safeName = Self.uniqueName(entry.item.node.name, siblings: children(of: targetParent).map(\.name))
+                sequence += 1
+                for (subID, subNode) in entry.subtree where subID != id {
+                    nodes[subID] = subNode
+                }
+                let restored = VaultNode(
+                    id: entry.item.node.id, parentID: targetParent, name: safeName, displayName: safeName,
+                    kind: entry.item.node.kind, size: entry.item.node.size, mtimeMs: entry.item.node.mtimeMs,
+                    mime: entry.item.node.mime, width: entry.item.node.width, height: entry.item.node.height,
+                    durationMs: entry.item.node.durationMs, takenAtMs: entry.item.node.takenAtMs,
+                    hasThumb: entry.item.node.hasThumb)
+                nodes[id] = restored
+                versions[id] = sequence
+                out.append(restored)
+            }
+            return out
+        }
+    }
+
+    public func purgeTrashNodes(ids: [String]) async throws -> UInt64 {
+        try requireWritable()
+        guard !ids.isEmpty else { throw SsyncClientError.invalidArgument }
+        return try await withSession {
+            var count: UInt64 = 0
+            for id in ids {
+                guard let entry = trashedNodes.removeValue(forKey: id) else { throw SsyncClientError.notFound }
+                sequence += 1
+                for (_, subNode) in entry.subtree {
+                    let verCount = UInt32(max(1, min(Int(historyLimit), versionLog[subNode.id]?.count ?? 1)))
+                    purgedNodes[subNode.id] = VaultDeletedNode(
+                        id: subNode.id, name: subNode.displayName, kind: subNode.kind, size: subNode.size,
+                        mtimeMs: subNode.mtimeMs, deletedSeq: sequence, deletedAtMs: Int64(sequence * 1000),
+                        deviceName: configured?.deviceName ?? "iOS",
+                        originalParentID: subNode.id == id ? entry.item.originalParentID : subNode.parentID,
+                        originalParentPath: subNode.id == id ? entry.item.originalParentPath : parentPathLocked(subNode.parentID),
+                        versionCount: verCount)
+                    contents.removeValue(forKey: subNode.id)
+                    thumbs.removeValue(forKey: subNode.id)
+                }
+                count += 1
+            }
+            return count
+        }
+    }
+
+    public func emptyTrash() async throws -> UInt64 {
+        try requireWritable()
+        let ids = lock.withLock { Array(trashedNodes.keys) }
+        if ids.isEmpty { return try await withSession { 0 } }
+        return try await purgeTrashNodes(ids: ids)
+    }
+
+    public func listNodeVersions(id: String) async throws -> [VaultNodeVersion] {
+        try await withSession {
+            let lifecycle: VaultNodeLifecycle
+            if nodes[id] != nil {
+                lifecycle = .live
+            } else if trashedNodes[id] != nil || trashedNodes.values.contains(where: { $0.subtree[id] != nil }) {
+                lifecycle = .trashed
+            } else if purgedNodes[id] != nil {
+                lifecycle = .purged
+            } else {
+                throw SsyncClientError.notFound
+            }
+            let raw = (versionLog[id] ?? []).sorted { $0.versionSeq > $1.versionSeq }
+            let capped = Array(raw.prefix(Int(historyLimit)))
+            if capped.isEmpty, let node = nodes[id] ?? trashedNodes[id]?.item.node {
+                return [
+                    VaultNodeVersion(
+                        nodeID: id, versionSeq: versions[id] ?? 1, name: node.displayName,
+                        parentID: node.parentID, parentPath: parentPathLocked(node.parentID),
+                        kind: node.kind, size: node.size, mtimeMs: node.mtimeMs, createdAtMs: node.mtimeMs,
+                        deviceName: configured?.deviceName ?? "iOS", hasThumb: node.hasThumb,
+                        isCurrentHead: lifecycle == .live, lifecycle: lifecycle)
+                ]
+            }
+            return capped.enumerated().map { idx, snap in
+                let hashHex = snap.data.map { ssyncBlake3Digest($0).map { String(format: "%02x", $0) }.joined() } ?? ""
+                return VaultNodeVersion(
+                    nodeID: id, versionSeq: snap.versionSeq, sourceSeq: snap.versionSeq, sourceOp: 0,
+                    name: snap.name, parentID: snap.parentID, parentPath: parentPathLocked(snap.parentID),
+                    kind: snap.kind, size: snap.size, mtimeMs: snap.mtimeMs, createdAtMs: snap.mtimeMs,
+                    deviceName: configured?.deviceName ?? "iOS", contentHashHex: hashHex,
+                    hasThumb: snap.thumb != nil, isCurrentHead: lifecycle == .live && idx == 0,
+                    lifecycle: lifecycle)
+            }
+        }
+    }
+
+    public func deletedNodeCount(parentId: String?) async throws -> UInt64 {
+        try await withSession {
+            if let parentId {
+                return UInt64(purgedNodes.values.filter { $0.originalParentID == parentId }.count)
+            }
+            return UInt64(purgedNodes.count)
+        }
+    }
+
+    public func listDeletedNodes(
+        parentId: String?, query: String?, offset: UInt32, limit: UInt32
+    ) async throws -> [VaultDeletedNode] {
+        try await withSession {
+            let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var matches = Array(purgedNodes.values)
+            if let parentId {
+                matches = matches.filter { $0.originalParentID == parentId }
+            }
+            if !needle.isEmpty {
+                matches = matches.filter { $0.name.localizedCaseInsensitiveContains(needle) }
+            }
+            matches.sort {
+                if $0.deletedSeq != $1.deletedSeq { return $0.deletedSeq > $1.deletedSeq }
+                return $0.name < $1.name
+            }
+            let start = Int(offset)
+            guard start < matches.count, limit > 0 else { return [] }
+            return Array(matches[start..<min(matches.count, start + Int(limit))]).map { item in
+                var copy = item
+                copy.versionCount = min(copy.versionCount, historyLimit)
+                return copy
+            }
+        }
+    }
+
+    public func restoreNodeVersion(id: String, versionSeq: UInt64) async throws -> VaultNode {
+        try requireWritable()
+        return try await withSession {
+            let snaps = versionLog[id] ?? []
+            guard let snap = snaps.first(where: { $0.versionSeq == versionSeq }) ?? snaps.last else {
+                throw SsyncClientError.notFound
+            }
+            let wasLive = nodes[id] != nil
+            if let trashed = trashedNodes.removeValue(forKey: id) {
+                for (subID, subNode) in trashed.subtree where subID != id {
+                    nodes[subID] = subNode
+                }
+            }
+            let purged = purgedNodes.removeValue(forKey: id)
+            var destParent = wasLive ? (nodes[id]?.parentID ?? snap.parentID) : (purged?.originalParentID ?? snap.parentID)
+            if destParent != VaultNode.rootID && nodes[destParent] == nil {
+                if let purgedParent = purgedNodes.removeValue(forKey: destParent) {
+                    let parentParent = (purgedParent.originalParentID == VaultNode.rootID || nodes[purgedParent.originalParentID]?.kind == .dir)
+                        ? purgedParent.originalParentID : VaultNode.rootID
+                    let revivedDir = VaultNode(
+                        id: purgedParent.id, parentID: parentParent, name: purgedParent.name,
+                        displayName: purgedParent.name, kind: .dir, mtimeMs: purgedParent.mtimeMs)
+                    nodes[revivedDir.id] = revivedDir
+                } else {
+                    destParent = VaultNode.rootID
+                }
+            }
+            let desiredName = wasLive ? (nodes[id]?.name ?? snap.name) : snap.name
+            let siblings = children(of: destParent).filter { $0.id != id }.map(\.name)
+            let safeName = Self.uniqueName(desiredName, siblings: siblings)
+            sequence += 1
+            let restored = VaultNode(
+                id: id, parentID: destParent, name: safeName, displayName: safeName, kind: snap.kind,
+                size: snap.size, mtimeMs: snap.mtimeMs, mime: snap.mime, hasThumb: snap.thumb != nil)
+            nodes[id] = restored
+            if let data = snap.data { contents[id] = data }
+            if let thumb = snap.thumb { thumbs[id] = thumb }
+            versions[id] = sequence
+            recordVersionLocked(restored, seq: sequence, data: snap.data, thumb: snap.thumb)
+            return restored
+        }
+    }
+
+    public func openNodeVersion(id: String, versionSeq: UInt64) async throws -> any VaultByteReader {
+        try await withSession {
+            guard let snap = (versionLog[id] ?? []).first(where: { $0.versionSeq == versionSeq }),
+                  snap.kind == .file, let data = snap.data else {
+                throw SsyncClientError.notFound
+            }
+            return FakeByteReader(bytes: data, sequence: snap.versionSeq, epoch: epoch)
+        }
+    }
+
+    public func readNodeVersionRange(id: String, versionSeq: UInt64, offset: UInt64, len: UInt32) async throws -> Data {
+        try await openNodeVersion(id: id, versionSeq: versionSeq).read(offset: offset, len: len)
+    }
+
+    public func nodeVersionThumbnail(id: String, versionSeq: UInt64) async throws -> Data? {
+        try await withSession {
+            (versionLog[id] ?? []).first(where: { $0.versionSeq == versionSeq })?.thumb
         }
     }
 }

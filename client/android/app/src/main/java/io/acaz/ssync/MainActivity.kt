@@ -63,10 +63,10 @@ class MainActivity : FragmentActivity() {
 
     /** Shared content URIs wait in RAM until an unlocked window picks a destination. Nothing is copied. */
     private fun acceptShare(intent: android.content.Intent?) {
-        val uris = sharedUris(intent ?: return)
+        val uris = sharedUris(intent ?: return, allowFileUris = hasDirectStoragePermission(this))
         if (uris.isEmpty()) return
         // Only this activity's grant lets the queue read them later; keep the grants with the activity.
-        (application as VaultApp).pendingShares.update { (it + uris).distinct() }
+        (application as VaultApp).enqueueSharedUris(uris)
     }
 
     // A saved activity hierarchy (including Compose text-field state) can outlive the process.
@@ -87,7 +87,14 @@ class MainActivity : FragmentActivity() {
         }
         val app = application as VaultApp
         app.autoLock.start() // idempotent; worker-only processes never arm the watchdog
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        val incomingShare = intent?.action == android.content.Intent.ACTION_SEND ||
+            intent?.action == android.content.Intent.ACTION_SEND_MULTIPLE
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !incomingShare &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
             app.autoLock.allowExternalActivity()
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -136,6 +143,7 @@ object Routes {
     const val SEARCH = "search"
     const val OFFLINE = "offline"
     const val STORAGE = "storage"
+    const val TRASH = "trash"
     const val VIEWER = "viewer/{id}/{sort}/{desc}/{index}"
     const val TRANSFERS = "transfers"
     const val CHANGE_PASSWORD = "change_password"
@@ -237,6 +245,7 @@ fun MainNav(app: VaultApp, appVm: AppViewModel) {
         }
         composable(Routes.SEARCH) { SearchScreen(app, appVm, nav) }
         composable(Routes.OFFLINE) { OfflineScreen(app, nav) }
+        composable(Routes.TRASH) { TrashScreen(app, appVm, nav) }
         composable("connection") { entry -> SetupScreen(app, editing = true) {
             if (nav.currentBackStackEntry === entry) nav.popBackStack()
         } }
@@ -255,15 +264,41 @@ fun MainNav(app: VaultApp, appVm: AppViewModel) {
 }
 
 @Suppress("DEPRECATION")
-internal fun sharedUris(intent: android.content.Intent): List<android.net.Uri> = when (intent.action) {
-    android.content.Intent.ACTION_SEND -> listOfNotNull(
-        if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
-        else intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM))
-    android.content.Intent.ACTION_SEND_MULTIPLE -> (
-        if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
-        else intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM)).orEmpty()
-    else -> emptyList()
-}.filter { it.scheme == android.content.ContentResolver.SCHEME_CONTENT }
+internal fun sharedUris(
+    intent: android.content.Intent,
+    allowFileUris: Boolean = hasDirectStoragePermission(null),
+): List<android.net.Uri> {
+    if (intent.action != android.content.Intent.ACTION_SEND &&
+        intent.action != android.content.Intent.ACTION_SEND_MULTIPLE
+    ) {
+        return emptyList()
+    }
+    val fromExtras = when (intent.action) {
+        android.content.Intent.ACTION_SEND -> listOfNotNull(
+            if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+            else intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM),
+        )
+        android.content.Intent.ACTION_SEND_MULTIPLE -> (
+            if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+            else intent.getParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM)
+        ).orEmpty()
+        else -> emptyList()
+    }
+    val fromClip = buildList {
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let(::add)
+            }
+        }
+    }
+    return (fromExtras + fromClip)
+        .filter {
+            it.scheme == android.content.ContentResolver.SCHEME_CONTENT ||
+                (allowFileUris && it.scheme == android.content.ContentResolver.SCHEME_FILE)
+        }
+        .distinct()
+}
 
 /** Share destination: pick a vault folder, then the regular duplicate check + RAM queue. */
 @Composable
@@ -271,14 +306,15 @@ private fun ShareDestination(app: VaultApp) {
     val pending by app.pendingShares.collectAsState()
     val upload = rememberUploadFlow(app)
     if (pending.isEmpty()) return
+    LaunchedEffect(pending) { app.markPendingSharesSeenUnlocked() }
     FolderPickerSheet(
         LocalWindow.current.readers.index,
         title = androidx.compose.ui.res.stringResource(R.string.share_destination_title, pending.size),
         cta = androidx.compose.ui.res.stringResource(R.string.upload_here),
-        onDismiss = { app.pendingShares.value = emptyList() },
+        onDismiss = { app.clearPendingShares() },
     ) { folder ->
         val uris = pending
-        app.pendingShares.value = emptyList()
+        app.clearPendingShares()
         upload.files(folder, uris)
     }
 }

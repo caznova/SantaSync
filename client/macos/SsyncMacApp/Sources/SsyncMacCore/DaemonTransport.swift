@@ -278,4 +278,58 @@ extension DaemonTransport {
     public func setTransferLimits(maxUploadBps: UInt64, maxDownloadBps: UInt64) async throws -> TransferLimits {
         try await call(.setTransferLimits(maxUploadBps: maxUploadBps, maxDownloadBps: maxDownloadBps))
     }
+
+    // MARK: Trash & Version History
+
+    public func versionHistoryLimit() async throws -> VersionHistoryLimitResult {
+        try await call(.versionHistoryLimit)
+    }
+
+    public func setVersionHistoryLimit(_ maxVersions: UInt32) async throws -> VersionHistoryLimitResult {
+        try await call(.setVersionHistoryLimit(maxVersions: maxVersions))
+    }
+
+    public func trashNodes(ids: [String]) async throws -> TrashNodesResult {
+        try await call(.trashNodes(ids: ids))
+    }
+
+    public func listTrash(offset: UInt32, limit: UInt32) async throws -> TrashPage {
+        try await call(.listTrash(offset: offset, limit: limit))
+    }
+
+    public func restoreTrashNodes(ids: [String]) async throws -> RestoreTrashNodesResult {
+        try await call(.restoreTrashNodes(ids: ids))
+    }
+
+    public func purgeTrashNodes(ids: [String]) async throws -> PurgeTrashNodesResult {
+        try await call(.purgeTrashNodes(ids: ids))
+    }
+
+    public func emptyTrash() async throws -> EmptyTrashResult {
+        try await call(.emptyTrash)
+    }
+
+    public func listNodeVersions(id: String) async throws -> NodeVersionList {
+        try await call(.listNodeVersions(id: id))
+    }
+
+    public func listDeletedNodes(
+        parentID: String? = nil, query: String? = nil, offset: UInt32, limit: UInt32
+    ) async throws -> DeletedNodePage {
+        try await call(.listDeletedNodes(parentID: parentID, query: query, offset: offset, limit: limit))
+    }
+
+    public func restoreNodeVersion(id: String, versionSeq: UInt64) async throws -> VaultNode {
+        try await call(.restoreNodeVersion(id: id, versionSeq: versionSeq))
+    }
+
+    public func readNodeVersionPreview(
+        id: String, versionSeq: UInt64, maxBytes: UInt32
+    ) async throws -> FilePreviewResult {
+        try await call(.readNodeVersionPreview(id: id, versionSeq: versionSeq, maxBytes: maxBytes))
+    }
+
+    public func exportNodeVersion(id: String, versionSeq: UInt64, destPath: String) async throws -> OkResult {
+        try await call(.exportNodeVersion(id: id, versionSeq: versionSeq, destPath: destPath))
+    }
 }

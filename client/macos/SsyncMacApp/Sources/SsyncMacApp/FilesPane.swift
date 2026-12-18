@@ -148,12 +148,22 @@ private struct FilesToolbar: ToolbarContent {
             .help(vm.isReadOnly ? ReadOnlyCopy.help : "Move the selected items to another folder (⇧⌘M)")
 
             Button {
+                if let node = browser.selectedNode {
+                    explorer.versionHistoryTarget = .live(node)
+                }
+            } label: {
+                Label("Versions", systemImage: "clock.arrow.circlepath")
+            }
+            .disabled(browser.selectedNode == nil)
+            .help("Inspect Version History and restore past versions (⇧⌘H)")
+
+            Button {
                 explorer.deleteTargets = browser.selectedNodes
             } label: {
-                Label("Delete", systemImage: "trash")
+                Label("Move to Trash", systemImage: "trash")
             }
             .disabled(browser.selectedIDs.isEmpty || vm.isReadOnly)
-            .help(vm.isReadOnly ? ReadOnlyCopy.help : "Delete the selected items (⌘⌫)")
+            .help(vm.isReadOnly ? ReadOnlyCopy.help : "Move the selected items to Trash (⌘⌫)")
 
             TransfersToolbarButton()
 
@@ -426,7 +436,7 @@ private struct SelectionActionBar: View {
             Button(role: .destructive) {
                 explorer.deleteTargets = nodes
             } label: {
-                Label("Delete…", systemImage: "trash")
+                Label("Move to Trash…", systemImage: "trash")
             }
             .disabled(vm.isReadOnly)
             Button("Deselect") { browser.clearSelection() }

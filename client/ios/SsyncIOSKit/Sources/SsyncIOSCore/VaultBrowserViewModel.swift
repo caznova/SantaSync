@@ -194,6 +194,19 @@ public final class VaultBrowserViewModel {
     public private(set) var sortDescending = false
     public var viewModeIsGrid = false
 
+    // MARK: Trash & Version History
+
+    public private(set) var trashItems: [VaultTrashItem] = []
+    public private(set) var trashTotal: UInt64 = 0
+    public private(set) var isLoadingTrash = false
+    public private(set) var deletedItems: [VaultDeletedNode] = []
+    public private(set) var deletedTotal: UInt64 = 0
+    public private(set) var deletedQuery = ""
+    public private(set) var isLoadingDeleted = false
+    public private(set) var versionHistoryLimit: UInt32 = VersionHistoryLimits.defaultMaxVersions
+    private var trashRevision: UInt64 = 0
+    private var deletedRevision: UInt64 = 0
+
     /// Bumped by `wipe()`; stale async replies are dropped when it changes.
     public private(set) var lockGeneration: UInt64 = 0
 
@@ -280,6 +293,9 @@ public final class VaultBrowserViewModel {
         currentFolderID = VaultNode.rootID; requestedID = currentFolderID; focusID = nil; pendingFocusTask?.cancel(); pendingFocusTask = nil; pendingFocusToken = nil
         navigationRevision += 1; listedRevision = nil
         totalChildren = 0; nextPageOffset = 0
+        trashItems = []; trashTotal = 0; isLoadingTrash = false; trashRevision += 1
+        deletedItems = []; deletedTotal = 0; deletedQuery = ""; isLoadingDeleted = false; deletedRevision += 1
+        versionHistoryLimit = VersionHistoryLimits.defaultMaxVersions
         pinPermit?.stop(); pinPermit = nil
     }
 
@@ -935,4 +951,232 @@ public final class VaultBrowserViewModel {
         catch { fail(error, lease) }
     }
     public func containsItem(_ id: String) -> Bool { items.contains { $0.id == id } }
+
+    // MARK: Trash & Version History
+
+    public var hasMoreTrash: Bool { UInt64(trashItems.count) < trashTotal }
+    public var hasMoreDeleted: Bool { UInt64(deletedItems.count) < deletedTotal }
+
+    public func refreshTrash() async {
+        guard let lease = vault.gate.lease else { return }
+        trashRevision += 1
+        let rev = trashRevision
+        isLoadingTrash = true
+        defer { if rev == trashRevision { isLoadingTrash = false } }
+        do {
+            let count = try await lease.call { try await client.trashCount() }
+            let rows = try await lease.call { try await client.listTrash(offset: 0, limit: pageSize) }
+            guard lease.isValid, rev == trashRevision else { return }
+            trashItems = rows
+            trashTotal = count
+        } catch {
+            if rev == trashRevision { fail(error, lease) }
+        }
+    }
+
+    public func loadMoreTrash() async {
+        guard let lease = vault.gate.lease, hasMoreTrash, !isLoadingTrash else { return }
+        let rev = trashRevision
+        let offset = UInt32(clamping: trashItems.count)
+        isLoadingTrash = true
+        defer { if rev == trashRevision { isLoadingTrash = false } }
+        do {
+            let count = try await lease.call { try await client.trashCount() }
+            let rows = try await lease.call { try await client.listTrash(offset: offset, limit: pageSize) }
+            guard lease.isValid, rev == trashRevision else { return }
+            var seen = Set(trashItems.map(\.id))
+            trashItems.append(contentsOf: rows.filter { seen.insert($0.id).inserted })
+            trashTotal = count
+        } catch {
+            if rev == trashRevision { fail(error, lease) }
+        }
+    }
+
+    public func setDeletedQuery(_ query: String) {
+        deletedQuery = query
+    }
+
+    public func refreshDeletedNodes(parentID: String? = nil) async {
+        guard let lease = vault.gate.lease else { return }
+        deletedRevision += 1
+        let rev = deletedRevision
+        let trimmed = deletedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        isLoadingDeleted = true
+        defer { if rev == deletedRevision { isLoadingDeleted = false } }
+        do {
+            if trimmed.isEmpty {
+                let count = try await lease.call { try await client.deletedNodeCount(parentId: parentID) }
+                let rows = try await lease.call {
+                    try await client.listDeletedNodes(parentId: parentID, query: nil, offset: 0, limit: pageSize)
+                }
+                guard lease.isValid, rev == deletedRevision else { return }
+                deletedItems = rows
+                deletedTotal = count
+            } else {
+                let rows = try await lease.call {
+                    try await client.listDeletedNodes(parentId: parentID, query: trimmed, offset: 0, limit: pageSize + 1)
+                }
+                guard lease.isValid, rev == deletedRevision else { return }
+                let clipped = Array(rows.prefix(Int(pageSize)))
+                deletedItems = clipped
+                deletedTotal = UInt64(clipped.count) + (rows.count > Int(pageSize) ? 1 : 0)
+            }
+        } catch {
+            if rev == deletedRevision { fail(error, lease) }
+        }
+    }
+
+    public func loadMoreDeletedNodes(parentID: String? = nil) async {
+        guard let lease = vault.gate.lease, hasMoreDeleted, !isLoadingDeleted else { return }
+        let rev = deletedRevision
+        let trimmed = deletedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offset = UInt32(clamping: deletedItems.count)
+        isLoadingDeleted = true
+        defer { if rev == deletedRevision { isLoadingDeleted = false } }
+        do {
+            let rows = try await lease.call {
+                try await client.listDeletedNodes(
+                    parentId: parentID, query: trimmed.isEmpty ? nil : trimmed, offset: offset, limit: pageSize + 1)
+            }
+            guard lease.isValid, rev == deletedRevision else { return }
+            let clipped = Array(rows.prefix(Int(pageSize)))
+            var seen = Set(deletedItems.map(\.id))
+            deletedItems.append(contentsOf: clipped.filter { seen.insert($0.id).inserted })
+            if trimmed.isEmpty {
+                deletedTotal = try await lease.call { try await client.deletedNodeCount(parentId: parentID) }
+            } else {
+                deletedTotal = UInt64(deletedItems.count) + (rows.count > Int(pageSize) ? 1 : 0)
+            }
+        } catch {
+            if rev == deletedRevision { fail(error, lease) }
+        }
+    }
+
+    public func trashNodes(_ ids: [String]) async -> Bool {
+        guard let lease = vault.gate.lease, !ids.isEmpty else { return false }
+        do {
+            _ = try await mutateIndex(lease) { try await client.trashNodes(ids: ids) }
+            try lease.check()
+            selectedIDs.subtract(ids)
+            let gone = Set(ids)
+            if let cutIdx = ancestors.firstIndex(where: { gone.contains($0.id) }) {
+                let fallback = cutIdx == 0 ? VaultNode.rootID : ancestors[cutIdx - 1].id
+                _ = await listFolder(fallback, revision: request(fallback), lease: lease)
+                await refreshInventory(lease)
+            } else {
+                await refreshAfterMutation(lease)
+            }
+            await refreshTrash()
+            return lease.isValid
+        } catch {
+            fail(error, lease)
+            return false
+        }
+    }
+
+    public func restoreTrashNodes(_ ids: [String]) async -> Bool {
+        guard let lease = vault.gate.lease, !ids.isEmpty else { return false }
+        do {
+            _ = try await mutateIndex(lease) { try await client.restoreTrashNodes(ids: ids) }
+            try lease.check()
+            await refreshTrash()
+            await refreshAfterMutation(lease)
+            return lease.isValid
+        } catch {
+            fail(error, lease)
+            return false
+        }
+    }
+
+    public func purgeTrashNodes(_ ids: [String]) async -> Bool {
+        guard let lease = vault.gate.lease, !ids.isEmpty else { return false }
+        do {
+            _ = try await mutateIndex(lease) { try await client.purgeTrashNodes(ids: ids) }
+            try lease.check()
+            await refreshTrash()
+            await refreshDeletedNodes()
+            await refreshStorageStats(lease)
+            return lease.isValid
+        } catch {
+            fail(error, lease)
+            return false
+        }
+    }
+
+    public func emptyTrash() async -> Bool {
+        guard let lease = vault.gate.lease else { return false }
+        do {
+            _ = try await mutateIndex(lease) { try await client.emptyTrash() }
+            try lease.check()
+            await refreshTrash()
+            await refreshDeletedNodes()
+            await refreshStorageStats(lease)
+            return lease.isValid
+        } catch {
+            fail(error, lease)
+            return false
+        }
+    }
+
+    public func refreshVersionHistoryLimit() async {
+        guard let lease = vault.gate.lease else { return }
+        if let limit = try? await lease.call({ try await client.versionHistoryLimit() }), lease.isValid {
+            versionHistoryLimit = limit
+        }
+    }
+
+    @discardableResult
+    public func setVersionHistoryLimit(_ limit: UInt32) async -> Bool {
+        guard let lease = vault.gate.lease else { return false }
+        let clamped = min(max(limit, VersionHistoryLimits.minVersions), VersionHistoryLimits.maxVersions)
+        do {
+            try await lease.call { try await client.setVersionHistoryLimit(clamped) }
+            guard lease.isValid else { return false }
+            versionHistoryLimit = clamped
+            return true
+        } catch {
+            fail(error, lease)
+            return false
+        }
+    }
+
+    public func listNodeVersions(id: String) async throws -> [VaultNodeVersion] {
+        guard let lease = vault.gate.lease else { throw SsyncClientError.locked }
+        async let limitTask = lease.call { try await client.versionHistoryLimit() }
+        let list = try await lease.call { try await client.listNodeVersions(id: id) }
+        if let limit = try? await limitTask, lease.isValid {
+            versionHistoryLimit = limit
+        }
+        return list
+    }
+
+    public func restoreNodeVersion(id: String, versionSeq: UInt64) async -> VaultNode? {
+        guard let lease = vault.gate.lease else { return nil }
+        do {
+            let node = try await mutateIndex(lease) {
+                try await client.restoreNodeVersion(id: id, versionSeq: versionSeq)
+            }
+            try lease.check()
+            await refreshTrash()
+            await refreshDeletedNodes()
+            await refreshAfterMutation(lease)
+            return lease.isValid ? node : nil
+        } catch {
+            fail(error, lease)
+            return nil
+        }
+    }
+
+    public func readVersionTextPreview(id: String, versionSeq: UInt64, maxBytes: UInt32 = 256 * 1024) async -> String? {
+        guard let lease = vault.gate.lease else { return nil }
+        do {
+            let data = try await DownloadGuard.run(vault: vault, lease: lease) {
+                try await client.readNodeVersionRange(id: id, versionSeq: versionSeq, offset: 0, len: maxBytes)
+            }
+            guard lease.isValid, !data.contains(0) else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
 }

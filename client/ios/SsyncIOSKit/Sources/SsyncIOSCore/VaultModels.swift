@@ -1073,3 +1073,223 @@ extension ConflictPolicy {
         }
     }
 }
+
+// MARK: - Trash & Version History
+
+public enum VersionHistoryLimits {
+    public static let defaultMaxVersions: UInt32 = 5
+    public static let minVersions: UInt32 = 1
+    public static let maxVersions: UInt32 = 50
+}
+
+public enum VaultNodeLifecycle: String, Sendable, Hashable, CaseIterable {
+    case live
+    case trashed
+    case purged
+
+    public init(_ lifecycle: SsyncBindings.NodeLifecycle) {
+        switch lifecycle {
+        case .live: self = .live
+        case .trashed: self = .trashed
+        case .purged: self = .purged
+        }
+    }
+}
+
+/// One top-level item currently in Trash. Held in memory only.
+public struct VaultTrashItem: Identifiable, Sendable, Hashable {
+    public var node: VaultNode
+    public var originalParentID: String
+    public var originalParentPath: String
+    public var trashedSeq: UInt64
+    public var trashedAtMs: Int64
+
+    public var id: String { node.id }
+
+    public init(
+        node: VaultNode, originalParentID: String = VaultNode.rootID, originalParentPath: String = "/",
+        trashedSeq: UInt64 = 0, trashedAtMs: Int64 = 0
+    ) {
+        self.node = node
+        self.originalParentID = originalParentID
+        self.originalParentPath = originalParentPath
+        self.trashedSeq = trashedSeq
+        self.trashedAtMs = trashedAtMs
+    }
+
+    public init(_ item: SsyncBindings.TrashItem) {
+        self.init(
+            node: VaultNode(item.node),
+            originalParentID: item.originalParentId,
+            originalParentPath: item.originalParentPath,
+            trashedSeq: item.trashedSeq,
+            trashedAtMs: item.trashedAtMs
+        )
+    }
+}
+
+/// One historical revision of a live, trashed, or permanently deleted node. Held in memory only.
+public struct VaultNodeVersion: Identifiable, Sendable, Hashable {
+    public var nodeID: String
+    public var versionSeq: UInt64
+    public var sourceSeq: UInt64
+    public var sourceOp: UInt32
+    public var name: String
+    public var parentID: String
+    public var parentPath: String
+    public var kind: NodeKind
+    public var size: UInt64
+    public var mtimeMs: Int64
+    public var createdAtMs: Int64
+    public var deviceName: String
+    public var contentHashHex: String
+    public var hasThumb: Bool
+    public var isCurrentHead: Bool
+    public var lifecycle: VaultNodeLifecycle
+
+    public var id: String { "\(nodeID)#\(versionSeq)" }
+    public var isDirectory: Bool { kind == .dir }
+    public var shortHash: String {
+        contentHashHex.count >= 12 ? String(contentHashHex.prefix(12)) : contentHashHex
+    }
+    public var fileExtension: String {
+        kind == .file ? (name as NSString).pathExtension.lowercased() : ""
+    }
+    public var isTextPreviewable: Bool {
+        kind == .file && ["txt", "md", "markdown", "json", "csv", "log", "swift", "rs", "kt", "py", "sh", "xml",
+            "yaml", "yml", "toml", "ini", "html", "css", "js", "ts", "c", "h", "sql"].contains(fileExtension)
+    }
+
+    public init(
+        nodeID: String, versionSeq: UInt64, sourceSeq: UInt64? = nil, sourceOp: UInt32 = 0, name: String,
+        parentID: String = VaultNode.rootID, parentPath: String = "/", kind: NodeKind = .file, size: UInt64 = 0,
+        mtimeMs: Int64 = 0, createdAtMs: Int64 = 0, deviceName: String = "", contentHashHex: String = "",
+        hasThumb: Bool = false, isCurrentHead: Bool = false, lifecycle: VaultNodeLifecycle = .live
+    ) {
+        self.nodeID = nodeID
+        self.versionSeq = versionSeq
+        self.sourceSeq = sourceSeq ?? versionSeq
+        self.sourceOp = sourceOp
+        self.name = name
+        self.parentID = parentID
+        self.parentPath = parentPath
+        self.kind = kind
+        self.size = size
+        self.mtimeMs = mtimeMs
+        self.createdAtMs = createdAtMs
+        self.deviceName = deviceName
+        self.contentHashHex = contentHashHex
+        self.hasThumb = hasThumb
+        self.isCurrentHead = isCurrentHead
+        self.lifecycle = lifecycle
+    }
+
+    public init(_ v: SsyncBindings.NodeVersion) {
+        self.init(
+            nodeID: v.nodeId,
+            versionSeq: v.versionSeq,
+            sourceSeq: v.sourceSeq,
+            sourceOp: v.sourceOp,
+            name: v.name,
+            parentID: v.parentId,
+            parentPath: v.parentPath,
+            kind: NodeKind(v.kind),
+            size: v.size,
+            mtimeMs: v.mtimeMs,
+            createdAtMs: v.createdAtMs,
+            deviceName: v.deviceName,
+            contentHashHex: v.contentHashHex,
+            hasThumb: v.hasThumb,
+            isCurrentHead: v.isCurrentHead,
+            lifecycle: VaultNodeLifecycle(v.lifecycle)
+        )
+    }
+}
+
+/// A node removed via Empty Trash or permanent deletion (`removed = 1`) whose versions can still be restored.
+public struct VaultDeletedNode: Identifiable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var kind: NodeKind
+    public var size: UInt64
+    public var mtimeMs: Int64
+    public var deletedSeq: UInt64
+    public var deletedAtMs: Int64
+    public var deviceName: String
+    public var originalParentID: String
+    public var originalParentPath: String
+    public var versionCount: UInt32
+
+    public var isDirectory: Bool { kind == .dir }
+
+    public init(
+        id: String, name: String, kind: NodeKind = .file, size: UInt64 = 0, mtimeMs: Int64 = 0,
+        deletedSeq: UInt64 = 0, deletedAtMs: Int64 = 0, deviceName: String = "",
+        originalParentID: String = VaultNode.rootID, originalParentPath: String = "/", versionCount: UInt32 = 1
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.size = size
+        self.mtimeMs = mtimeMs
+        self.deletedSeq = deletedSeq
+        self.deletedAtMs = deletedAtMs
+        self.deviceName = deviceName
+        self.originalParentID = originalParentID
+        self.originalParentPath = originalParentPath
+        self.versionCount = versionCount
+    }
+
+    public init(_ d: SsyncBindings.DeletedNode) {
+        self.init(
+            id: d.id,
+            name: d.name,
+            kind: NodeKind(d.kind),
+            size: d.size,
+            mtimeMs: d.mtimeMs,
+            deletedSeq: d.deletedSeq,
+            deletedAtMs: d.deletedAtMs,
+            deviceName: d.deviceName,
+            originalParentID: d.originalParentId,
+            originalParentPath: d.originalParentPath,
+            versionCount: d.versionCount
+        )
+    }
+}
+
+/// Target presented in the Version History sheet (live, trashed, or emptied/deleted node).
+public struct VersionHistorySubject: Identifiable, Sendable, Hashable {
+    public var id: String
+    public var displayName: String
+    public var kind: NodeKind
+    public var lifecycle: VaultNodeLifecycle
+    public var originPath: String?
+
+    public var isDirectory: Bool { kind == .dir }
+
+    public init(
+        id: String, displayName: String, kind: NodeKind, lifecycle: VaultNodeLifecycle, originPath: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.kind = kind
+        self.lifecycle = lifecycle
+        self.originPath = originPath
+    }
+
+    public static func live(_ node: VaultNode) -> Self {
+        Self(id: node.id, displayName: node.displayName, kind: node.kind, lifecycle: .live)
+    }
+
+    public static func trashed(_ item: VaultTrashItem) -> Self {
+        Self(
+            id: item.node.id, displayName: item.node.displayName, kind: item.node.kind, lifecycle: .trashed,
+            originPath: item.originalParentPath)
+    }
+
+    public static func purged(_ item: VaultDeletedNode) -> Self {
+        Self(
+            id: item.id, displayName: item.name, kind: item.kind, lifecycle: .purged,
+            originPath: item.originalParentPath)
+    }
+}

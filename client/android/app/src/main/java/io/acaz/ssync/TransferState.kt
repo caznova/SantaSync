@@ -25,7 +25,11 @@ internal fun SsyncError.messageId() = when (this) {
     is SsyncError.Corrupt -> R.string.err_corrupt
     is SsyncError.NoSpace -> R.string.err_no_space
     is SsyncError.SessionEraseFailed -> R.string.erase_failed
-    is SsyncError.Io -> if (isUnresolvedExport()) R.string.err_forget_unresolved else R.string.err_io
+    is SsyncError.Io -> when {
+        isUnresolvedExport() -> R.string.err_forget_unresolved
+        message == RELINK_REQUIRED -> R.string.err_source_unreadable
+        else -> R.string.err_io
+    }
     is SsyncError.Cancelled -> R.string.err_cancelled
     is SsyncError.PolicyBlocked -> R.string.err_cancelled
     is SsyncError.UploadBusy -> R.string.err_network

@@ -32,13 +32,58 @@ internal class FakeVault(
 
     private class F(
         val id: String, var parent: String, var name: String, var display: String, val dir: Boolean,
-        val base: ByteArray = ByteArray(0), val pad: Int = 0, val mime: String = "", val mtime: Long = 0,
-        val width: Int = 0, val height: Int = 0, val duration: Long = 0, val taken: Long = 0,
-        val thumb: ByteArray? = null,
+        var base: ByteArray = ByteArray(0), var pad: Int = 0, var mime: String = "", var mtime: Long = 0,
+        var width: Int = 0, var height: Int = 0, var duration: Long = 0, var taken: Long = 0,
+        var thumb: ByteArray? = null,
     ) {
         val size: Long get() = base.size.toLong() + pad
         val children = ArrayList<F>()
     }
+
+    private class FakeVersionEntry(
+        val nodeId: String,
+        val versionSeq: ULong,
+        val sourceSeq: ULong,
+        val sourceOp: UInt,
+        val name: String,
+        val parentId: String,
+        val parentPath: String,
+        val dir: Boolean,
+        val base: ByteArray,
+        val pad: Int,
+        val mime: String,
+        val mtimeMs: Long,
+        val createdAtMs: Long,
+        val deviceName: String,
+        val width: Int,
+        val height: Int,
+        val duration: Long,
+        val taken: Long,
+        val thumb: ByteArray?,
+    ) {
+        val size: Long get() = base.size.toLong() + pad
+    }
+
+    private class FakeTrashRecord(
+        val f: F,
+        val originalParentId: String,
+        val originalParentPath: String,
+        val trashedSeq: ULong,
+        val trashedAtMs: Long,
+    )
+
+    private class FakeDeletedRecord(
+        val id: String,
+        val name: String,
+        val dir: Boolean,
+        val size: ULong,
+        val mtimeMs: Long,
+        val deletedSeq: ULong,
+        val deletedAtMs: Long,
+        val deviceName: String,
+        val originalParentId: String,
+        val originalParentPath: String,
+    )
 
     private val lock = Any()
     private val nodes = HashMap<String, F>()
@@ -220,6 +265,10 @@ internal class FakeVault(
         state = VaultState.NotConfigured
         pinned.clear(); chunks.clear(); thumbsFetched.clear()
         fakeWriterOptions = WriterSettings()
+        fakeVersionHistoryLimit = DEFAULT_VERSION_HISTORY_LIMIT
+        fakeTrash.clear()
+        fakeDeleted.clear()
+        fakeVersionHistory.clear()
         activeRecoveryKey = RECOVERY_KEY
         rotatedRecoveryCount = 0
     }
@@ -663,7 +712,10 @@ internal class FakeVault(
         val parent = node(parent_id)
         if (!parent.dir) throw SsyncError.InvalidArgument("not a folder")
         if (parent.children.any { nfc(it.name) == nfc(name) }) throw SsyncError.Conflict("already exists")
-        toNode(add(parent, name, true))
+        val created = add(parent, name, true)
+        fakeDeleted.remove(created.id)
+        recordFakeVersion(created, op = 1u)
+        toNode(created)
     }
 
     override fun renameNode(id: String, new_name: String): Node = synchronized(lock) {
@@ -673,18 +725,23 @@ internal class FakeVault(
         if (f.name == new_name) return@synchronized toNode(f)
         val parent = node(f.parent)
         if (parent.children.any { it.id != f.id && nfc(it.name) == nfc(new_name) }) throw SsyncError.Conflict("already exists")
+        ensureFakeBaseline(f)
         f.name = new_name
         f.display = new_name
+        recordFakeVersion(f, op = 2u)
         toNode(f)
     }
 
-    private fun removeRecursive(f: F): Long {
+    private fun removeRecursive(f: F, parentPath: String = folderPathOf(f.parent)): Long {
+        ensureFakeBaseline(f, parentPath)
+        val childPath = if (parentPath == "/") "/${f.display}" else "$parentPath/${f.display}"
         var n = 0L
-        for (c in ArrayList(f.children)) n += removeRecursive(c)
+        for (c in ArrayList(f.children)) n += removeRecursive(c, childPath)
         f.children.clear()
         nodes.remove(f.id)
         chunks.remove(f.id)
         pinned.remove(f.id)
+        recordDeletedSnapshot(f, f.parent, parentPath)
         return n + 1
     }
 
@@ -694,8 +751,9 @@ internal class FakeVault(
         for (id in ids) {
             val f = node(id)
             if (f.id == ROOT_ID) throw SsyncError.InvalidArgument("cannot delete root")
+            val parentPath = folderPathOf(f.parent)
             node(f.parent).children.remove(f)
-            deleted += removeRecursive(f)
+            deleted += removeRecursive(f, parentPath)
         }
         generation++
         deleted.toULong()
@@ -711,9 +769,11 @@ internal class FakeVault(
             if (f.id == ROOT_ID) throw SsyncError.InvalidArgument("cannot move root")
             if (f.id == dest.id || isDescendant(f.id, dest.id)) throw SsyncError.InvalidArgument("cannot move a folder into its own descendant")
             if (dest.children.any { it.id != f.id && nfc(it.name) == nfc(f.name) }) throw SsyncError.Conflict("already exists")
+            ensureFakeBaseline(f)
             node(f.parent).children.remove(f)
             dest.children += f
             f.parent = dest.id
+            recordFakeVersion(f, op = 2u)
             moved += f
         }
         generation++
@@ -800,8 +860,21 @@ internal class FakeVault(
             when (policy) {
                 ConflictPolicy.Skip -> return@synchronized UploadOutcome("skipped", toNode(existing))
                 ConflictPolicy.Overwrite -> {
-                    parent.children.remove(existing)
-                    removeRecursive(existing)
+                    ensureFakeBaseline(existing)
+                    existing.base = buf.copyOf(done)
+                    existing.pad = 0
+                    existing.mime = mime.ifEmpty { existing.mime.ifEmpty { "application/octet-stream" } }
+                    existing.mtime = mtime_ms
+                    existing.width = width.toInt()
+                    existing.height = height.toInt()
+                    existing.duration = duration_ms.toLong()
+                    existing.taken = taken_at_ms
+                    existing.thumb = thumb_jpeg
+                    chunks[existing.id] = HashMap()
+                    for (i in 0 until chunkCount(existing)) chunks.getValue(existing.id)[i] = ++tick
+                    recordFakeVersion(existing, op = 1u)
+                    generation++
+                    return@synchronized UploadOutcome("overwritten", toNode(existing))
                 }
                 ConflictPolicy.KeepBoth -> {}
             }
@@ -817,6 +890,8 @@ internal class FakeVault(
         )
         chunks[f.id] = HashMap()
         for (i in 0 until chunkCount(f)) chunks.getValue(f.id)[i] = ++tick
+        fakeDeleted.remove(f.id)
+        recordFakeVersion(f, op = 1u)
         generation++
         val status = when {
             existing == null -> "uploaded"
@@ -1197,5 +1272,573 @@ internal class FakeVault(
             if (error == null) done++
         }
         return done
+    }
+
+    // ---- Trash & Version History (persisted per vault like SQLCipher store.db) ----
+    private var fakeVersionHistoryLimit: UInt = DEFAULT_VERSION_HISTORY_LIMIT
+    private var fakeHistorySeq: ULong = 100uL
+    private val fakeVersionHistory = HashMap<String, ArrayList<FakeVersionEntry>>()
+    private val fakeTrash = LinkedHashMap<String, FakeTrashRecord>()
+    private val fakeDeleted = LinkedHashMap<String, FakeDeletedRecord>()
+
+    private fun folderPathOf(folderId: String): String {
+        if (folderId == ROOT_ID) return "/"
+        val names = ArrayList<String>()
+        var cur = folderId
+        var guard = 0
+        while (cur != ROOT_ID && guard++ < 64) {
+            val f = nodes[cur] ?: break
+            names += f.display
+            cur = f.parent
+        }
+        return if (names.isEmpty()) "/" else "/" + names.asReversed().joinToString("/")
+    }
+
+    private fun contentHashHexOf(f: F): String {
+        if (f.dir) return ""
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(f.base)
+        digest.update(f.pad.toString().toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun ensureFakeBaseline(f: F, parentPathOverride: String? = null) {
+        if (f.id == ROOT_ID) return
+        val list = fakeVersionHistory.getOrPut(f.id) { ArrayList() }
+        if (list.isEmpty()) {
+            val seq = ++fakeHistorySeq
+            val pPath = parentPathOverride ?: folderPathOf(f.parent)
+            list += FakeVersionEntry(
+                nodeId = f.id,
+                versionSeq = seq,
+                sourceSeq = seq,
+                sourceOp = 1u,
+                name = f.display,
+                parentId = f.parent,
+                parentPath = pPath,
+                dir = f.dir,
+                base = f.base.copyOf(),
+                pad = f.pad,
+                mime = f.mime,
+                mtimeMs = if (f.mtime > 0L) f.mtime else BASE_TIME,
+                createdAtMs = if (f.mtime > 0L) f.mtime else BASE_TIME,
+                deviceName = "demo-device",
+                width = f.width,
+                height = f.height,
+                duration = f.duration,
+                taken = f.taken,
+                thumb = f.thumb?.copyOf(),
+            )
+        }
+    }
+
+    private fun ensureSubtreeBaselines(f: F, parentPath: String) {
+        ensureFakeBaseline(f, parentPath)
+        val childPath = if (parentPath == "/") "/${f.display}" else "$parentPath/${f.display}"
+        for (c in f.children) ensureSubtreeBaselines(c, childPath)
+    }
+
+    private fun recordFakeVersion(f: F, op: UInt, parentIdOverride: String = f.parent, parentPathOverride: String? = null): ULong {
+        val seq = ++fakeHistorySeq
+        val now = BASE_TIME + seq.toLong() * 1000L
+        val pPath = parentPathOverride ?: folderPathOf(parentIdOverride)
+        val list = fakeVersionHistory.getOrPut(f.id) { ArrayList() }
+        list += FakeVersionEntry(
+            nodeId = f.id,
+            versionSeq = seq,
+            sourceSeq = seq,
+            sourceOp = op,
+            name = f.display,
+            parentId = parentIdOverride,
+            parentPath = pPath,
+            dir = f.dir,
+            base = f.base.copyOf(),
+            pad = f.pad,
+            mime = f.mime,
+            mtimeMs = if (f.mtime > 0L) f.mtime else now,
+            createdAtMs = now,
+            deviceName = "demo-device",
+            width = f.width,
+            height = f.height,
+            duration = f.duration,
+            taken = f.taken,
+            thumb = f.thumb?.copyOf(),
+        )
+        return seq
+    }
+
+    private fun recordDeletedSnapshot(f: F, originalParentId: String, originalParentPath: String) {
+        val seq = ++fakeHistorySeq
+        val now = BASE_TIME + seq.toLong() * 1000L
+        fakeDeleted.remove(f.id)
+        fakeDeleted[f.id] = FakeDeletedRecord(
+            id = f.id,
+            name = f.display,
+            dir = f.dir,
+            size = if (f.dir) 0uL else f.size.toULong(),
+            mtimeMs = if (f.mtime > 0L) f.mtime else now,
+            deletedSeq = seq,
+            deletedAtMs = now,
+            deviceName = "demo-device",
+            originalParentId = originalParentId,
+            originalParentPath = originalParentPath,
+        )
+    }
+
+    private fun detachFromLiveIndex(f: F) {
+        for (c in f.children) detachFromLiveIndex(c)
+        nodes.remove(f.id)
+        chunks.remove(f.id)
+        pinned.remove(f.id)
+    }
+
+    private fun reattachToLiveIndex(f: F) {
+        nodes[f.id] = f
+        fakeDeleted.remove(f.id)
+        for (c in f.children) {
+            c.parent = f.id
+            reattachToLiveIndex(c)
+        }
+    }
+
+    private fun purgeDetachedSubtree(f: F, parentId: String, parentPath: String): Long {
+        ensureFakeBaseline(f, parentPath)
+        val childPath = if (parentPath == "/") "/${f.display}" else "$parentPath/${f.display}"
+        var count = 1L
+        for (c in ArrayList(f.children)) {
+            count += purgeDetachedSubtree(c, f.id, childPath)
+        }
+        f.children.clear()
+        recordDeletedSnapshot(f, parentId, parentPath)
+        return count
+    }
+
+    private fun findInDetachedSubtree(rootF: F, targetId: String): F? {
+        if (rootF.id == targetId) return rootF
+        for (c in rootF.children) {
+            findInDetachedSubtree(c, targetId)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findTrashedNode(id: String): F? {
+        fakeTrash[id]?.let { return it.f }
+        for (rec in fakeTrash.values) {
+            findInDetachedSubtree(rec.f, id)?.let { return it }
+        }
+        return null
+    }
+
+    private fun disambiguateSiblingName(parent: F, desiredName: String, tag: String, excludeId: String? = null): String {
+        val clean = desiredName.trim().ifEmpty { "restored" }
+        if (parent.children.none { it.id != excludeId && nfc(it.name) == nfc(clean) }) return clean
+        val dot = clean.lastIndexOf('.')
+        val stem = if (dot > 0) clean.substring(0, dot) else clean
+        val ext = if (dot > 0) clean.substring(dot) else ""
+        var attempt = 1
+        while (true) {
+            val suffix = if (attempt == 1) " ($tag)" else " ($tag $attempt)"
+            val candidate = "$stem$suffix$ext"
+            if (parent.children.none { it.id != excludeId && nfc(it.name) == nfc(candidate) }) return candidate
+            attempt++
+        }
+    }
+
+    override fun versionHistoryLimit(): UInt = synchronized(lock) {
+        enter("version_history_limit")
+        fakeVersionHistoryLimit
+    }
+
+    override fun setVersionHistoryLimit(limit: UInt) = synchronized(lock) {
+        enter("set_version_history_limit")
+        if (limit < MIN_VERSION_HISTORY_LIMIT || limit > MAX_VERSION_HISTORY_LIMIT) {
+            throw SsyncError.InvalidArgument("version history limit must be $MIN_VERSION_HISTORY_LIMIT..=$MAX_VERSION_HISTORY_LIMIT")
+        }
+        fakeVersionHistoryLimit = limit
+    }
+
+    override fun trashNodes(ids: List<String>): ULong = synchronized(lock) {
+        enter("trash_nodes")
+        if (ids.isEmpty()) return@synchronized 0uL
+        val unique = ids.distinct()
+        unique.forEach { id ->
+            if (id == ROOT_ID) throw SsyncError.InvalidArgument("cannot trash root")
+            node(id)
+        }
+        val topIds = unique.filter { candidate ->
+            unique.none { other -> other != candidate && isDescendant(other, candidate) }
+        }
+        var moved = 0uL
+        for (id in topIds) {
+            val f = node(id)
+            val origParent = f.parent
+            val origPath = folderPathOf(origParent)
+            ensureSubtreeBaselines(f, origPath)
+            node(origParent).children.remove(f)
+            detachFromLiveIndex(f)
+            val seq = ++fakeHistorySeq
+            val now = BASE_TIME + seq.toLong() * 1000L
+            fakeTrash.remove(f.id)
+            fakeTrash[f.id] = FakeTrashRecord(f, origParent, origPath, seq, now)
+            moved++
+        }
+        generation++
+        moved
+    }
+
+    override fun trashCount(): ULong = synchronized(lock) {
+        enter("trash_count")
+        fakeTrash.size.toULong()
+    }
+
+    override fun listTrash(offset: UInt, limit: UInt): List<TrashItem> = synchronized(lock) {
+        enter("list_trash")
+        fakeTrash.values
+            .sortedByDescending { it.trashedSeq }
+            .drop(offset.toInt())
+            .take(limit.toInt())
+            .map { rec ->
+                val n = Node(
+                    id = rec.f.id,
+                    parent_id = rec.originalParentId,
+                    name = rec.f.name,
+                    display_name = rec.f.display,
+                    kind = if (rec.f.dir) NodeKind.Dir else NodeKind.File,
+                    size = if (rec.f.dir) 0uL else rec.f.size.toULong(),
+                    mtime_ms = rec.f.mtime,
+                    mime = rec.f.mime,
+                    width = rec.f.width.toUInt(),
+                    height = rec.f.height.toUInt(),
+                    duration_ms = rec.f.duration.toULong(),
+                    taken_at_ms = rec.f.taken,
+                    has_thumb = rec.f.thumb != null,
+                    pin = PinState.None,
+                    local = LocalState.None,
+                )
+                TrashItem(
+                    node = n,
+                    originalParentId = rec.originalParentId,
+                    originalParentPath = rec.originalParentPath,
+                    trashedSeq = rec.trashedSeq,
+                    trashedAtMs = rec.trashedAtMs,
+                )
+            }
+    }
+
+    override fun restoreTrashNodes(ids: List<String>): List<Node> = synchronized(lock) {
+        enter("restore_trash_nodes")
+        val restored = ArrayList<Node>()
+        for (id in ids.distinct()) {
+            val rec = fakeTrash.remove(id) ?: throw SsyncError.NotFound()
+            val dest = nodes[rec.originalParentId]?.takeIf { it.dir } ?: root
+            val finalName = disambiguateSiblingName(dest, rec.f.display, "restored", excludeId = rec.f.id)
+            rec.f.parent = dest.id
+            rec.f.name = finalName
+            rec.f.display = finalName
+            dest.children += rec.f
+            reattachToLiveIndex(rec.f)
+            recordFakeVersion(rec.f, op = 2u)
+            restored += toNode(rec.f)
+        }
+        generation++
+        restored
+    }
+
+    override fun purgeTrashNodes(ids: List<String>): ULong = synchronized(lock) {
+        enter("purge_trash_nodes")
+        var purged = 0L
+        for (id in ids.distinct()) {
+            val rec = fakeTrash.remove(id) ?: throw SsyncError.NotFound()
+            purged += purgeDetachedSubtree(rec.f, rec.originalParentId, rec.originalParentPath)
+        }
+        generation++
+        purged.toULong()
+    }
+
+    override fun emptyTrash(): ULong = synchronized(lock) {
+        enter("empty_trash")
+        var purged = 0L
+        for (rec in fakeTrash.values.toList()) {
+            fakeTrash.remove(rec.f.id)
+            purged += purgeDetachedSubtree(rec.f, rec.originalParentId, rec.originalParentPath)
+        }
+        generation++
+        purged.toULong()
+    }
+
+    private fun lifecycleOf(id: String): NodeLifecycle? = when {
+        id != ROOT_ID && id in nodes -> NodeLifecycle.Live
+        findTrashedNode(id) != null -> NodeLifecycle.Trashed
+        id in fakeDeleted -> NodeLifecycle.Purged
+        else -> null
+    }
+
+    override fun listNodeVersions(id: String): List<NodeVersion> = synchronized(lock) {
+        enter("list_node_versions")
+        if (id == ROOT_ID) throw SsyncError.InvalidArgument("root has no versions")
+        val lifecycle = lifecycleOf(id) ?: throw SsyncError.NotFound()
+        nodes[id]?.let { ensureFakeBaseline(it) }
+        findTrashedNode(id)?.let { ensureFakeBaseline(it) }
+        val list = fakeVersionHistory[id].orEmpty()
+        if (list.isEmpty()) throw SsyncError.NotFound()
+        list.asReversed()
+            .take(fakeVersionHistoryLimit.toInt())
+            .mapIndexed { idx, v ->
+                val hash = if (v.dir) "" else {
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    digest.update(v.base)
+                    digest.update(v.pad.toString().toByteArray(Charsets.UTF_8))
+                    digest.digest().joinToString("") { "%02x".format(it) }
+                }
+                NodeVersion(
+                    nodeId = v.nodeId,
+                    versionSeq = v.versionSeq,
+                    sourceSeq = v.sourceSeq,
+                    sourceOp = v.sourceOp,
+                    name = v.name,
+                    parentId = v.parentId,
+                    parentPath = v.parentPath,
+                    kind = if (v.dir) NodeKind.Dir else NodeKind.File,
+                    size = if (v.dir) 0uL else v.size.toULong(),
+                    mtimeMs = v.mtimeMs,
+                    createdAtMs = v.createdAtMs,
+                    deviceName = v.deviceName,
+                    contentHashHex = hash,
+                    hasThumb = v.thumb != null,
+                    isCurrentHead = lifecycle == NodeLifecycle.Live && idx == 0,
+                    lifecycle = lifecycle,
+                )
+            }
+    }
+
+    override fun deletedNodeCount(parent_id: String?): ULong = synchronized(lock) {
+        enter("deleted_node_count")
+        fakeDeleted.values.count { parent_id == null || it.originalParentId == parent_id }.toULong()
+    }
+
+    override fun listDeletedNodes(parent_id: String?, query: String?, offset: UInt, limit: UInt): List<DeletedNode> = synchronized(lock) {
+        enter("list_deleted_nodes")
+        val terms = query?.let { nfc(it).lowercase().split(Regex("\\s+")).filter { t -> t.isNotEmpty() } }.orEmpty()
+        fakeDeleted.values
+            .asSequence()
+            .filter { parent_id == null || it.originalParentId == parent_id }
+            .filter { rec ->
+                terms.isEmpty() || terms.all { term ->
+                    nfc(rec.name).lowercase().contains(term) || nfc(rec.originalParentPath).lowercase().contains(term)
+                }
+            }
+            .sortedByDescending { it.deletedSeq }
+            .drop(offset.toInt())
+            .take(limit.toInt())
+            .map { rec ->
+                val verCount = (fakeVersionHistory[rec.id]?.size ?: 1).coerceAtMost(fakeVersionHistoryLimit.toInt()).toUInt()
+                DeletedNode(
+                    id = rec.id,
+                    name = rec.name,
+                    kind = if (rec.dir) NodeKind.Dir else NodeKind.File,
+                    size = rec.size,
+                    mtimeMs = rec.mtimeMs,
+                    deletedSeq = rec.deletedSeq,
+                    deletedAtMs = rec.deletedAtMs,
+                    deviceName = rec.deviceName,
+                    originalParentId = rec.originalParentId,
+                    originalParentPath = rec.originalParentPath,
+                    versionCount = verCount,
+                )
+            }
+            .toList()
+    }
+
+    private fun ensureAncestorDirLive(folderId: String, depth: Int = 0): F {
+        if (folderId == ROOT_ID || depth > 16) return root
+        nodes[folderId]?.takeIf { it.dir }?.let { return it }
+        fakeTrash.remove(folderId)?.let { rec ->
+            if (rec.f.dir) {
+                val parent = ensureAncestorDirLive(rec.originalParentId, depth + 1)
+                val finalName = disambiguateSiblingName(parent, rec.f.display, "restored", excludeId = rec.f.id)
+                rec.f.parent = parent.id
+                rec.f.name = finalName
+                rec.f.display = finalName
+                parent.children += rec.f
+                reattachToLiveIndex(rec.f)
+                recordFakeVersion(rec.f, op = 2u)
+                return rec.f
+            }
+        }
+        fakeDeleted.remove(folderId)?.let { del ->
+            if (del.dir) {
+                val parent = ensureAncestorDirLive(del.originalParentId, depth + 1)
+                val finalName = disambiguateSiblingName(parent, del.name, "restored", excludeId = del.id)
+                val revived = F(del.id, parent.id, finalName, finalName, true, mtime = del.mtimeMs)
+                parent.children += revived
+                nodes[revived.id] = revived
+                recordFakeVersion(revived, op = 1u)
+                return revived
+            }
+        }
+        return root
+    }
+
+    private fun revivePurgedChildrenOf(folder: F, depth: Int = 0) {
+        if (depth > 16) return
+        val childRecords = fakeDeleted.values.filter { it.originalParentId == folder.id }.toList()
+        for (child in childRecords) {
+            val latest = fakeVersionHistory[child.id]?.lastOrNull() ?: continue
+            fakeDeleted.remove(child.id)
+            val finalName = disambiguateSiblingName(folder, latest.name, "restored", excludeId = child.id)
+            val revived = F(
+                id = child.id,
+                parent = folder.id,
+                name = finalName,
+                display = finalName,
+                dir = latest.dir,
+                base = latest.base.copyOf(),
+                pad = latest.pad,
+                mime = latest.mime,
+                mtime = latest.mtimeMs,
+                width = latest.width,
+                height = latest.height,
+                duration = latest.duration,
+                taken = latest.taken,
+                thumb = latest.thumb?.copyOf(),
+            )
+            folder.children += revived
+            nodes[revived.id] = revived
+            recordFakeVersion(revived, op = 1u)
+            if (revived.dir) revivePurgedChildrenOf(revived, depth + 1)
+        }
+    }
+
+    override fun restoreNodeVersion(id: String, version_seq: ULong): Node = synchronized(lock) {
+        enter("restore_node_version")
+        if (id == ROOT_ID) throw SsyncError.InvalidArgument("cannot restore root")
+        nodes[id]?.let { ensureFakeBaseline(it) }
+        findTrashedNode(id)?.let { ensureFakeBaseline(it) }
+        val ver = fakeVersionHistory[id]?.find { it.versionSeq == version_seq } ?: throw SsyncError.NotFound()
+        val destParent = ensureAncestorDirLive(ver.parentId)
+
+        // Detach from Trash or Purged state if currently non-live.
+        fakeTrash.remove(id)?.let { rec -> detachFromLiveIndex(rec.f) }
+        for (rec in fakeTrash.values) {
+            fun removeChild(parent: F): Boolean {
+                val idx = parent.children.indexOfFirst { it.id == id }
+                if (idx >= 0) { parent.children.removeAt(idx); return true }
+                return parent.children.any { removeChild(it) }
+            }
+            removeChild(rec.f)
+        }
+        fakeDeleted.remove(id)
+
+        val existingLive = nodes[id]
+        val finalName = disambiguateSiblingName(destParent, ver.name, "restored #$version_seq", excludeId = id)
+        val restoredF = if (existingLive != null) {
+            if (existingLive.parent != destParent.id) {
+                nodes[existingLive.parent]?.children?.remove(existingLive)
+                destParent.children += existingLive
+                existingLive.parent = destParent.id
+            }
+            existingLive.name = finalName
+            existingLive.display = finalName
+            if (!existingLive.dir) {
+                existingLive.base = ver.base.copyOf()
+                existingLive.pad = ver.pad
+                existingLive.mime = ver.mime
+                existingLive.width = ver.width
+                existingLive.height = ver.height
+                existingLive.duration = ver.duration
+                existingLive.taken = ver.taken
+                existingLive.thumb = ver.thumb?.copyOf()
+            }
+            existingLive.mtime = BASE_TIME + (++fakeHistorySeq).toLong() * 1000L
+            existingLive
+        } else {
+            val created = F(
+                id = id,
+                parent = destParent.id,
+                name = finalName,
+                display = finalName,
+                dir = ver.dir,
+                base = ver.base.copyOf(),
+                pad = ver.pad,
+                mime = ver.mime,
+                mtime = BASE_TIME + (++fakeHistorySeq).toLong() * 1000L,
+                width = ver.width,
+                height = ver.height,
+                duration = ver.duration,
+                taken = ver.taken,
+                thumb = ver.thumb?.copyOf(),
+            )
+            destParent.children += created
+            nodes[created.id] = created
+            if (created.dir) revivePurgedChildrenOf(created)
+            created
+        }
+        if (!restoredF.dir) {
+            chunks[restoredF.id] = HashMap()
+            for (i in 0 until chunkCount(restoredF)) chunks.getValue(restoredF.id)[i] = ++tick
+        }
+        recordFakeVersion(restoredF, op = 1u)
+        generation++
+        toNode(restoredF)
+    }
+
+    private fun findFakeVersion(id: String, version_seq: ULong): FakeVersionEntry {
+        nodes[id]?.let { ensureFakeBaseline(it) }
+        findTrashedNode(id)?.let { ensureFakeBaseline(it) }
+        return fakeVersionHistory[id]?.find { it.versionSeq == version_seq } ?: throw SsyncError.NotFound()
+    }
+
+    private fun bytesOfVersion(v: FakeVersionEntry, offset: Long, len: Int): ByteArray {
+        val end = minOf(v.size, offset + len)
+        if (offset >= end) return ByteArray(0)
+        val out = ByteArray((end - offset).toInt())
+        for (i in out.indices) {
+            val p = (offset + i).toInt()
+            out[i] = if (p < v.base.size) v.base[p] else 0
+        }
+        return out
+    }
+
+    override fun readNodeVersionRange(id: String, version_seq: ULong, offset: ULong, len: UInt): ByteArray = synchronized(lock) {
+        enter("read_node_version_range")
+        val v = findFakeVersion(id, version_seq)
+        if (v.dir) throw SsyncError.InvalidArgument("folder")
+        if (len > 16u * 1024u * 1024u) throw SsyncError.InvalidArgument("read exceeds 16 MiB")
+        val off = offset.coerceAtMost(v.size.toULong()).toLong()
+        bytesOfVersion(v, off, len.toInt())
+    }
+
+    override fun openNodeVersion(id: String, version_seq: ULong): FileReader = synchronized(lock) {
+        enter("open_node_version")
+        val v = findFakeVersion(id, version_seq)
+        if (v.dir) throw SsyncError.InvalidArgument("folder")
+        val opened = generation
+        object : FileReader {
+            override val version = FileVersion(id, version_seq)
+            private var offset = 0uL
+            private var closed = false
+            private fun check() { if (closed || generation != opened) throw SsyncError.Locked() }
+            override fun size() = synchronized(lock) { check(); v.size.toULong() }
+            override fun read(offset: ULong, len: UInt) = synchronized(lock) {
+                check()
+                val off = offset.coerceAtMost(v.size.toULong()).toLong()
+                bytesOfVersion(v, off, len.toInt())
+            }
+            override fun read_next(len: UInt) = synchronized(lock) {
+                read(offset, len).also { offset += it.size.toULong() }
+            }
+            override fun close() = synchronized(lock) { closed = true }
+        }
+    }
+
+    override fun nodeVersionThumbnail(id: String, version_seq: ULong): ByteArray? = synchronized(lock) {
+        enter("node_version_thumbnail")
+        findFakeVersion(id, version_seq).thumb?.copyOf()
+    }
+
+    override fun exportNodeVersion(id: String, version_seq: ULong, dest_path: String) {
+        val v = synchronized(lock) { enter("export_node_version"); findFakeVersion(id, version_seq) }
+        if (v.dir) throw SsyncError.InvalidArgument("folder")
+        File(dest_path).writeBytes(bytesOfVersion(v, 0, v.size.toInt()))
     }
 }

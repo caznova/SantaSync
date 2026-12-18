@@ -1,14 +1,14 @@
 //! Describe the core types directly; UniFFI implements conversion for this crate's tag only.
 //! Use binding-specific records only for ABI widths, key redaction and safe display.
 pub use ssync_core::{
-    CheckpointPublishError, ConflictKind, ConflictPolicy, FolderStats, GcCandidate, GcInspection,
-    GcLivePreview, GcMismatchedRecord, GcMode, GcPendingSnapshot, GcReport, GcStatus, LocalState,
-    ManagedConfirm, ManagedPending, ManagedPreview, ManagedReceiptEntry, ManagedReconciled,
-    ManagedReconciliation, ManagedStageOutcome, ManagedSweepEntry, ManagedSweepManifest,
-    ManagedSweepOutcome, ManagedSweepPending, ManagedSweepReceipt, ManagedValue, Node, NodeKind,
-    PinInfo, PinProgress, PinState, PublishOutcome, ServerInfo, SortKey, SsyncError,
-    StorageFeatures, StorageStats, SyncResult, UploadRequest, UploadResult, UploadStatus,
-    VaultState,
+    CheckpointPublishError, ConflictKind, ConflictPolicy, DeletedNode, FolderStats, GcCandidate,
+    GcInspection, GcLivePreview, GcMismatchedRecord, GcMode, GcPendingSnapshot, GcReport, GcStatus,
+    LocalState, ManagedConfirm, ManagedPending, ManagedPreview, ManagedReceiptEntry,
+    ManagedReconciled, ManagedReconciliation, ManagedStageOutcome, ManagedSweepEntry,
+    ManagedSweepManifest, ManagedSweepOutcome, ManagedSweepPending, ManagedSweepReceipt,
+    ManagedValue, Node, NodeKind, NodeLifecycle, NodeVersion, PinInfo, PinProgress, PinState,
+    PublishOutcome, ServerInfo, SortKey, SsyncError, StorageFeatures, StorageStats, SyncResult,
+    TrashItem, UploadRequest, UploadResult, UploadStatus, VaultState,
 };
 
 #[uniffi::remote(Enum)]
@@ -447,4 +447,55 @@ pub struct NodeSource {
     pub mtime_ms: i64,
     pub seq: u64,
     pub file: Option<FileSource>,
+}
+
+#[uniffi::remote(Enum)]
+enum NodeLifecycle {
+    Live,
+    Trashed,
+    Purged,
+}
+
+#[uniffi::remote(Record)]
+struct TrashItem {
+    node: Node,
+    original_parent_id: String,
+    original_parent_path: String,
+    trashed_seq: u64,
+    trashed_at_ms: i64,
+}
+
+#[uniffi::remote(Record)]
+struct NodeVersion {
+    node_id: String,
+    version_seq: u64,
+    source_seq: u64,
+    source_op: u32,
+    name: String,
+    parent_id: String,
+    parent_path: String,
+    kind: NodeKind,
+    size: u64,
+    mtime_ms: i64,
+    created_at_ms: i64,
+    device_name: String,
+    content_hash_hex: String,
+    has_thumb: bool,
+    is_current_head: bool,
+    lifecycle: NodeLifecycle,
+}
+
+#[uniffi::remote(Record)]
+struct DeletedNode {
+    id: String,
+    name: String,
+    kind: NodeKind,
+    size: u64,
+    mtime_ms: i64,
+    deleted_seq: u64,
+    deleted_at_ms: i64,
+    device_name: String,
+    original_parent_id: String,
+    original_parent_path: String,
+    version_count: u32,
 }

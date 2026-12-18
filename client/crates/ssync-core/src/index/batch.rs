@@ -123,10 +123,11 @@ pub(super) fn create(
         .prepare_cached("INSERT INTO incoming VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     let mut chunks = db.prepare_cached("INSERT INTO incoming_chunks VALUES(?,?,?,?)")?;
     let mut dirs = HashMap::new();
+    let trash = crate::history::trash_root_id();
     for (n, seq, op) in rows {
         // Only existing nodes or the root can be explicitly pinned. For a new node flags are
         // exactly the parent's flags. A newly created parent must have appeared earlier.
-        let (visible, covered) = match dirs.get(&n.parent_id) {
+        let (visible, mut covered) = match dirs.get(&n.parent_id) {
             Some(&f) => f,
             None => {
                 let f = flags(db, &n.parent_id)?;
@@ -134,6 +135,9 @@ pub(super) fn create(
                 f
             }
         };
+        if n.id == trash || n.parent_id == trash {
+            covered = false;
+        }
         if n.kind == NodeKind::Dir {
             dirs.insert(n.id, (visible, covered));
         }

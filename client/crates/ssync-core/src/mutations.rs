@@ -8,14 +8,14 @@ use std::{cell::Cell, collections::HashSet, sync::atomic::AtomicBool, time::Syst
 const ATTEMPTS: usize = 4;
 
 pub(super) struct Plan<'a> {
-    db: &'a Connection,
-    keys: &'a (fmt::LogKey, Id),
-    frames: index::Sources,
+    pub(super) db: &'a Connection,
+    pub(super) keys: &'a (fmt::LogKey, Id),
+    pub(super) frames: index::Sources,
     op_budget: usize,
     op_budget_v2: usize,
-    framed: Option<bool>,
-    needs_capability: Cell<bool>,
-    stop: &'a AtomicBool,
+    pub(super) framed: Option<bool>,
+    pub(super) needs_capability: Cell<bool>,
+    pub(super) stop: &'a AtomicBool,
 }
 impl Plan<'_> {
     /// Plaintext bytes still available to ops in this frame under the v1 writer limits.
@@ -232,7 +232,7 @@ fn seal(
     };
     sealed.map_err(writer_error)
 }
-fn writer_error(e: fmt::Error) -> SsyncError {
+pub(super) fn writer_error(e: fmt::Error) -> SsyncError {
     match e {
         fmt::Error::Invalid(_) | fmt::Error::FileTooLarge => {
             SsyncError::InvalidArgument(e.to_string())
@@ -647,7 +647,7 @@ impl Vault {
 fn collision() -> SsyncError {
     SsyncError::Conflict("sibling name already exists".into())
 }
-fn selection(ids: Vec<String>) -> Result<Vec<Id>> {
+pub(super) fn selection(ids: Vec<String>) -> Result<Vec<Id>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for s in ids {

@@ -2,6 +2,7 @@ mod browse;
 pub(crate) mod durable;
 mod explorer;
 mod export;
+mod history;
 mod jobs;
 mod managed;
 mod media;
@@ -558,7 +559,7 @@ impl Daemon {
         Ok(())
     }
     fn locked_status(&self) {
-        self.events.reset(json!({"vault_state":if self.state.vault.state()==VaultState::NotConfigured{"not_configured"}else{"locked"},"server_url":null,"device_name":null,"head_seq":0,"pending_uploads":0,"syncing":false,"pin_count":null,"storage":null}), false);
+        self.events.reset(json!({"vault_state":if self.state.vault.state()==VaultState::NotConfigured{"not_configured"}else{"locked"},"server_url":null,"device_name":null,"head_seq":0,"pending_uploads":0,"syncing":false,"pin_count":null,"trash_count":null,"storage":null}), false);
     }
     pub fn register_transfer(&self, p: &Value, export: bool) -> Result<TransferJob> {
         if !p.is_object() {
@@ -849,6 +850,37 @@ impl Daemon {
             "rename_node" => self.rename_node(p),
             "delete_nodes" => self.delete_nodes(p),
             "move_nodes" => self.move_nodes(p),
+            "version_history_limit" => self.version_history_limit(),
+            "set_version_history_limit" => self.set_version_history_limit(p),
+            "trash_nodes" => self.trash_nodes(p),
+            "list_trash" => {
+                self.unlocked()?;
+                history::list_trash(v, p)
+            }
+            "restore_trash_nodes" => self.restore_trash_nodes(p),
+            "purge_trash_nodes" => self.purge_trash_nodes(p),
+            "empty_trash" => self.empty_trash(),
+            "list_node_versions" => {
+                self.unlocked()?;
+                history::list_node_versions(v, p)
+            }
+            "list_deleted_nodes" => {
+                self.unlocked()?;
+                history::list_deleted_nodes(v, p)
+            }
+            "restore_node_version" => self.restore_node_version(p),
+            "read_node_version_preview" => {
+                self.unlocked()?;
+                history::read_node_version_preview(v, p)
+            }
+            "export_node_version" => {
+                self.unlocked()?;
+                let id = take(p, "id")?;
+                let version_seq = browse::number(p, "version_seq", None)?;
+                let dest_path = take(p, "dest_path")?;
+                v.export_node_version(id, version_seq, dest_path)?;
+                Ok(json!({"ok":true}))
+            }
             "list_children" => browse::children(v, p),
             "get_node" => Ok(browse::node(v.get_node(take(p, "id")?)?)),
             "ancestors" => browse::ancestors(v, p),
@@ -943,6 +975,7 @@ impl Daemon {
                     None => Value::Null,
                 };
                 s["pin_count"] = json!(if unlocked { v.pin_count().ok() } else { None });
+                s["trash_count"] = json!(if unlocked { v.trash_count().ok() } else { None });
                 s["storage"] = if unlocked {
                     storage(&self.state)?
                 } else {

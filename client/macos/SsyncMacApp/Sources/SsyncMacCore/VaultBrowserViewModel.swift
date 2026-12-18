@@ -5,6 +5,7 @@ public enum BrowserSection: String, Sendable, Hashable, CaseIterable, Identifiab
     case files
     case search
     case pins
+    case trash
     case storage
 
     public var id: String { rawValue }
@@ -14,6 +15,7 @@ public enum BrowserSection: String, Sendable, Hashable, CaseIterable, Identifiab
         case .files: "Files"
         case .search: "Search"
         case .pins: "Offline Pins"
+        case .trash: "Trash"
         case .storage: "Storage & Server"
         }
     }
@@ -23,6 +25,7 @@ public enum BrowserSection: String, Sendable, Hashable, CaseIterable, Identifiab
         case .files: "folder"
         case .search: "magnifyingglass"
         case .pins: "pin"
+        case .trash: "trash"
         case .storage: "internaldrive"
         }
     }
@@ -154,6 +157,20 @@ public final class VaultBrowserViewModel: ObservableObject {
     @Published public private(set) var pausedForSpace = false
     @Published public private(set) var isApplyingReserve = false
 
+    // MARK: Trash & Version History
+
+    public static let trashPageSize: UInt32 = 200
+    public static let deletedPageSize: UInt32 = 100
+    @Published public private(set) var trashItems: [TrashItem] = []
+    @Published public private(set) var trashTotal: UInt64 = 0
+    @Published public private(set) var isLoadingTrash = false
+    @Published public private(set) var deletedItems: [DeletedVaultNode] = []
+    @Published public private(set) var deletedTotal: UInt64 = 0
+    @Published public var deletedSearchQuery = ""
+    @Published public private(set) var isLoadingDeleted = false
+    @Published public private(set) var versionHistoryLimit: UInt32 = VersionHistoryLimits.defaultMaxVersions
+    @Published public private(set) var isApplyingVersionLimit = false
+
     /// Continue pin downloads after a pin is added and after a sync that changed something.
     public var autoDownloadPins = true
 
@@ -166,6 +183,8 @@ public final class VaultBrowserViewModel: ObservableObject {
     private var generation: UInt64 = 0
     private var folderGeneration: UInt64 = 0
     private var searchGeneration: UInt64 = 0
+    private var trashGeneration: UInt64 = 0
+    private var deletedGeneration: UInt64 = 0
     private var thumbnailOrder: [String] = []
     private var thumbnailsInFlight: Set<String> = []
     private var stopRequested = false
@@ -192,6 +211,9 @@ public final class VaultBrowserViewModel: ObservableObject {
     public var currentFolderName: String { currentFolder?.displayName ?? "Vault" }
     public var hasMore: Bool { UInt64(items.count) < total }
     public var pinCount: UInt64 { max(pinTotal, vault.status?.pinCount ?? 0) }
+    public var trashCount: UInt64 { max(trashTotal, vault.status?.trashCount ?? 0) }
+    public var hasMoreTrash: Bool { UInt64(trashItems.count) < trashTotal }
+    public var hasMoreDeleted: Bool { UInt64(deletedItems.count) < deletedTotal }
     /// Vault path of the current folder, `/` at the root (used as the upload target).
     public var currentRemotePath: String { "/" + breadcrumbs.map(\.displayName).joined(separator: "/") }
     public var freeBytes: UInt64? { vault.status?.freeBytes ?? localFreeBytes() }
@@ -240,6 +262,8 @@ public final class VaultBrowserViewModel: ObservableObject {
         generation &+= 1
         folderGeneration &+= 1
         searchGeneration &+= 1
+        trashGeneration &+= 1
+        deletedGeneration &+= 1
         stopRequested = true
         unlockTask?.cancel()
         unlockTask = nil
@@ -256,6 +280,15 @@ public final class VaultBrowserViewModel: ObservableObject {
         pinTotal = 0
         pinDownload = nil
         isDownloadingPins = false
+        trashItems = []
+        trashTotal = 0
+        isLoadingTrash = false
+        deletedItems = []
+        deletedTotal = 0
+        deletedSearchQuery = ""
+        isLoadingDeleted = false
+        versionHistoryLimit = VersionHistoryLimits.defaultMaxVersions
+        isApplyingVersionLimit = false
         thumbnailCache = [:]
         thumbnailOrder = []
         thumbnailsInFlight = []
@@ -293,6 +326,10 @@ public final class VaultBrowserViewModel: ObservableObject {
         guard isUnlocked else { return }
         await reloadCurrentFolder()
         if !searchedQuery.isEmpty { await runSearch() }
+        if section == .trash {
+            await refreshTrash()
+            await refreshDeletedNodes()
+        }
         await refreshPins()
         if autoDownloadPins && pinCount > 0 && !isDownloadingPins && !pausedForSpace {
             await downloadPinsNow()
@@ -1043,6 +1080,282 @@ public final class VaultBrowserViewModel: ObservableObject {
         thumbnailCache = [:]
         thumbnailOrder = []
         pausedForSpace = false
+    }
+
+    // MARK: Trash & Version History
+
+    public func refreshTrash() async {
+        guard isUnlocked else { return }
+        trashGeneration &+= 1
+        let tg = trashGeneration
+        let g = generation
+        isLoadingTrash = true
+        defer { if tg == trashGeneration { isLoadingTrash = false } }
+        do {
+            let page = try await transport.listTrash(offset: 0, limit: Self.trashPageSize)
+            guard g == generation, tg == trashGeneration else { return }
+            trashItems = page.items
+            trashTotal = page.total
+        } catch {
+            guard g == generation, tg == trashGeneration else { return }
+            if let e = error as? DaemonError, e.code == .locked { vault.report(e) }
+        }
+    }
+
+    public func loadMoreTrash() async {
+        guard isUnlocked, hasMoreTrash, !isLoadingTrash else { return }
+        let tg = trashGeneration
+        let g = generation
+        isLoadingTrash = true
+        defer { if tg == trashGeneration { isLoadingTrash = false } }
+        guard let page = try? await transport.listTrash(
+            offset: UInt32(clamping: trashItems.count), limit: Self.trashPageSize),
+            g == generation, tg == trashGeneration
+        else { return }
+        let known = Set(trashItems.map(\.id))
+        trashItems.append(contentsOf: page.items.filter { !known.contains($0.id) })
+        trashTotal = page.total
+    }
+
+    public func refreshDeletedNodes(parentID: String? = nil) async {
+        guard isUnlocked else { return }
+        deletedGeneration &+= 1
+        let dg = deletedGeneration
+        let g = generation
+        let query = deletedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        isLoadingDeleted = true
+        defer { if dg == deletedGeneration { isLoadingDeleted = false } }
+        do {
+            let page = try await transport.listDeletedNodes(
+                parentID: parentID, query: query.isEmpty ? nil : query, offset: 0, limit: Self.deletedPageSize)
+            guard g == generation, dg == deletedGeneration else { return }
+            deletedItems = page.items
+            deletedTotal = page.total
+        } catch {
+            guard g == generation, dg == deletedGeneration else { return }
+            if let e = error as? DaemonError, e.code == .locked { vault.report(e) }
+        }
+    }
+
+    public func loadMoreDeletedNodes(parentID: String? = nil) async {
+        guard isUnlocked, hasMoreDeleted, !isLoadingDeleted else { return }
+        let dg = deletedGeneration
+        let g = generation
+        let query = deletedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        isLoadingDeleted = true
+        defer { if dg == deletedGeneration { isLoadingDeleted = false } }
+        guard let page = try? await transport.listDeletedNodes(
+            parentID: parentID, query: query.isEmpty ? nil : query, offset: UInt32(clamping: deletedItems.count),
+            limit: Self.deletedPageSize),
+            g == generation, dg == deletedGeneration
+        else { return }
+        let known = Set(deletedItems.map(\.id))
+        deletedItems.append(contentsOf: page.items.filter { !known.contains($0.id) })
+        deletedTotal = page.total
+    }
+
+    /// Moves `nodes` into Trash instead of permanently deleting them. Returns true on success.
+    @discardableResult
+    public func trashNodes(_ nodes: [VaultNode]) async -> Bool {
+        guard isUnlocked, !nodes.isEmpty, !vault.refuseIfReadOnly("move items to Trash") else { return false }
+        let ids = nodes.map(\.id)
+        let g = generation
+        do {
+            let r = try await transport.trashNodes(ids: ids)
+            guard g == generation else { return false }
+            let gone = Set(ids)
+            items.removeAll { gone.contains($0.id) }
+            searchResults.removeAll { gone.contains($0.id) }
+            setSelection(selectedIDs.subtracting(gone))
+            if let s = selectedNode, gone.contains(s.id) { setPrimary(nil) }
+            if !cutNodeIDs.isDisjoint(with: gone) {
+                cutNodeIDs.subtract(gone)
+                cutNodes.removeAll { gone.contains($0.id) }
+            }
+            if let i = breadcrumbs.firstIndex(where: { gone.contains($0.id) }) {
+                let target = i == 0 ? VaultNode.rootID : breadcrumbs[i - 1].id
+                await openFolder(target, recordHistory: false)
+            } else {
+                await reloadCurrentFolder()
+            }
+            backStack.removeAll { gone.contains($0) }
+            forwardStack.removeAll { gone.contains($0) }
+            if !searchedQuery.isEmpty { await runSearch() }
+            await refreshPins()
+            await refreshTrash()
+            await vault.refreshStorage()
+            let count = max(r.trashedCount, UInt64(nodes.count))
+            vault.showInfo(
+                nodes.count == 1
+                    ? "Moved “\(nodes[0].displayName)” to Trash."
+                    : "Moved \(UserMessages.count(count, "item")) to Trash.")
+            return true
+        } catch {
+            guard g == generation else { return false }
+            vault.report(error)
+            return false
+        }
+    }
+
+    /// Restores selected Trash items back to their original folder (or Vault root if gone).
+    @discardableResult
+    public func restoreTrashNodes(_ targets: [TrashItem]) async -> Bool {
+        guard isUnlocked, !targets.isEmpty, !vault.refuseIfReadOnly("restore items from Trash") else { return false }
+        let ids = targets.map(\.id)
+        let g = generation
+        do {
+            let r = try await transport.restoreTrashNodes(ids: ids)
+            guard g == generation else { return false }
+            await refreshTrash()
+            await reloadCurrentFolder()
+            if !searchedQuery.isEmpty { await runSearch() }
+            await vault.refreshStorage()
+            let count = max(UInt64(r.items.count), UInt64(targets.count))
+            vault.showInfo(
+                targets.count == 1
+                    ? "Restored “\(r.items.first?.displayName ?? targets[0].node.displayName)”."
+                    : "Restored \(UserMessages.count(count, "item")).")
+            return true
+        } catch {
+            guard g == generation else { return false }
+            vault.report(error)
+            return false
+        }
+    }
+
+    /// Permanently removes selected items from Trash (`RemoveNode`). Their version history remains recoverable.
+    @discardableResult
+    public func purgeTrashNodes(_ targets: [TrashItem]) async -> Bool {
+        guard isUnlocked, !targets.isEmpty, !vault.refuseIfReadOnly("permanently delete items") else { return false }
+        let ids = targets.map(\.id)
+        let g = generation
+        do {
+            let r = try await transport.purgeTrashNodes(ids: ids)
+            guard g == generation else { return false }
+            await refreshTrash()
+            await refreshDeletedNodes()
+            await vault.refreshStorage()
+            let count = max(r.purgedCount, UInt64(targets.count))
+            vault.showInfo(
+                targets.count == 1
+                    ? "Permanently deleted “\(targets[0].node.displayName)”."
+                    : "Permanently deleted \(UserMessages.count(count, "item")).")
+            return true
+        } catch {
+            guard g == generation else { return false }
+            vault.report(error)
+            return false
+        }
+    }
+
+    /// Empties the entire Trash. Emptied items remain visible in Deleted History for version restore.
+    @discardableResult
+    public func emptyTrash() async -> Bool {
+        guard isUnlocked, !vault.refuseIfReadOnly("empty Trash") else { return false }
+        let g = generation
+        do {
+            let r = try await transport.emptyTrash()
+            guard g == generation else { return false }
+            await refreshTrash()
+            await refreshDeletedNodes()
+            await vault.refreshStorage()
+            vault.showInfo(
+                r.emptiedCount == 0
+                    ? "Trash is already empty."
+                    : "Emptied Trash (\(UserMessages.count(r.emptiedCount, "item"))).")
+            return true
+        } catch {
+            guard g == generation else { return false }
+            vault.report(error)
+            return false
+        }
+    }
+
+    public func refreshVersionHistoryLimit() async {
+        guard isUnlocked else { return }
+        let g = generation
+        if let r = try? await transport.versionHistoryLimit(), g == generation {
+            versionHistoryLimit = r.maxVersions
+        }
+    }
+
+    @discardableResult
+    public func setVersionHistoryLimit(_ limit: UInt32) async -> Bool {
+        guard isUnlocked else { return false }
+        let clamped = min(max(limit, VersionHistoryLimits.minVersions), VersionHistoryLimits.maxVersions)
+        let g = generation
+        isApplyingVersionLimit = true
+        defer { if g == generation { isApplyingVersionLimit = false } }
+        do {
+            let r = try await transport.setVersionHistoryLimit(clamped)
+            guard g == generation else { return false }
+            versionHistoryLimit = r.maxVersions
+            return true
+        } catch {
+            guard g == generation else { return false }
+            vault.report(error)
+            return false
+        }
+    }
+
+    public func listNodeVersions(id: String) async throws -> NodeVersionList {
+        guard isUnlocked else { throw DaemonError(code: .locked, message: "") }
+        let list = try await transport.listNodeVersions(id: id)
+        versionHistoryLimit = list.maxVersions
+        return list
+    }
+
+    @discardableResult
+    public func restoreNodeVersion(id: String, versionSeq: UInt64, displayName: String? = nil) async -> VaultNode? {
+        guard isUnlocked, !vault.refuseIfReadOnly("restore version") else { return nil }
+        let g = generation
+        do {
+            let restored = try await transport.restoreNodeVersion(id: id, versionSeq: versionSeq)
+            guard g == generation else { return nil }
+            replace(restored)
+            await reloadCurrentFolder()
+            if !searchedQuery.isEmpty { await runSearch() }
+            await refreshTrash()
+            await refreshDeletedNodes()
+            await vault.refreshStorage()
+            vault.showInfo("Restored “\(displayName ?? restored.displayName)” (seq #\(versionSeq)) as current Head.")
+            return restored
+        } catch {
+            guard g == generation else { return nil }
+            vault.report(error)
+            return nil
+        }
+    }
+
+    public func readNodeVersionPreview(
+        id: String, versionSeq: UInt64, maxBytes: UInt32
+    ) async throws -> FilePreviewResult {
+        guard isUnlocked else { throw DaemonError(code: .locked, message: "") }
+        return try await guardedDownload {
+            try await self.transport.readNodeVersionPreview(id: id, versionSeq: versionSeq, maxBytes: maxBytes)
+        }
+    }
+
+    public func exportNodeVersion(
+        id: String, versionSeq: UInt64, destPath: String, displayName: String? = nil
+    ) async {
+        guard isUnlocked else { return }
+        if FileManager.default.fileExists(atPath: destPath) {
+            do { try FileManager.default.removeItem(atPath: destPath) } catch {
+                vault.showError("The existing file could not be replaced. Choose another name.")
+                return
+            }
+        }
+        do {
+            let r = try await guardedDownload {
+                try await self.transport.exportNodeVersion(id: id, versionSeq: versionSeq, destPath: destPath)
+            }
+            if r.ok {
+                vault.showInfo("Exported \(displayName ?? (destPath as NSString).lastPathComponent) (seq #\(versionSeq)).")
+            }
+        } catch {
+            vault.report(error)
+        }
     }
 
     // MARK: Helpers

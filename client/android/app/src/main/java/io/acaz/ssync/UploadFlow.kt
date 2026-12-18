@@ -21,10 +21,11 @@ import kotlin.coroutines.CoroutineContext
 
 /** Pre-upload duplicate check -> [UploadConflictDialog] -> durable upload queue. Never copies plaintext to disk. */
 class UploadFlow internal constructor(
-    private val start: (String, List<Uri>?, Uri?) -> Unit,
+    private val start: (String, List<Uri>?, Uri?, List<java.io.File>?) -> Unit,
 ) {
-    fun files(parentId: String, uris: List<Uri>) { if (uris.isNotEmpty()) start(parentId, uris, null) }
-    fun tree(parentId: String, tree: Uri) = start(parentId, null, tree)
+    fun files(parentId: String, uris: List<Uri>) { if (uris.isNotEmpty()) start(parentId, uris, null, null) }
+    fun tree(parentId: String, tree: Uri) = start(parentId, null, tree, null)
+    fun localPaths(parentId: String, paths: List<java.io.File>) { if (paths.isNotEmpty()) start(parentId, null, null, paths) }
 }
 
 /**
@@ -75,14 +76,18 @@ fun rememberUploadFlow(app: VaultApp, onQueued: () -> Unit = {}): UploadFlow {
             confirmButton = { TextButton(onClick = { error = null }) { Text(stringResource(R.string.ok)) } })
     }
     return remember(manager, owner) {
-        UploadFlow { parentId, uris, tree ->
+        UploadFlow { parentId, uris, tree, localPaths ->
             if (owner.current && !busy) scope.launch {
                 busy = true
                 try {
                     handOffPlan(
                         io = Dispatchers.IO,
                         produce = {
-                            if (tree != null) manager.planUploadTree(owner, parentId, tree) else manager.planUploads(owner, parentId, uris.orEmpty())
+                            when {
+                                localPaths != null -> manager.planUploadLocalPaths(owner, parentId, localPaths)
+                                tree != null -> manager.planUploadTree(owner, parentId, tree)
+                                else -> manager.planUploads(owner, parentId, uris.orEmpty())
+                            }
                         },
                         abandon = { it.abandon() },
                     ) { p ->

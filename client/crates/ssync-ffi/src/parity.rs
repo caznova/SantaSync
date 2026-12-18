@@ -74,6 +74,74 @@ impl Vault {
     pub fn delete_nodes(&self, ids: Vec<String>) -> Result<u64> {
         self.0.delete_nodes(ids)
     }
+    pub fn version_history_limit(&self) -> Result<u32> {
+        self.0.version_history_limit()
+    }
+    pub fn set_version_history_limit(&self, limit: u32) -> Result<()> {
+        self.0.set_version_history_limit(limit)
+    }
+    pub fn trash_nodes(&self, ids: Vec<String>) -> Result<u64> {
+        self.0.trash_nodes(ids)
+    }
+    pub fn trash_count(&self) -> Result<u64> {
+        self.0.trash_count()
+    }
+    pub fn list_trash(&self, offset: u32, limit: u32) -> Result<Vec<TrashItem>> {
+        self.0.list_trash(offset, limit)
+    }
+    pub fn restore_trash_nodes(&self, ids: Vec<String>) -> Result<Vec<Node>> {
+        self.0.restore_trash_nodes(ids)
+    }
+    pub fn purge_trash_nodes(&self, ids: Vec<String>) -> Result<u64> {
+        self.0.purge_trash_nodes(ids)
+    }
+    pub fn empty_trash(&self) -> Result<u64> {
+        self.0.empty_trash()
+    }
+    pub fn list_node_versions(&self, id: String) -> Result<Vec<NodeVersion>> {
+        self.0.list_node_versions(id)
+    }
+    pub fn deleted_node_count(&self, parent_id: Option<String>) -> Result<u64> {
+        self.0.deleted_node_count(parent_id)
+    }
+    pub fn list_deleted_nodes(
+        &self,
+        parent_id: Option<String>,
+        query: Option<String>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<DeletedNode>> {
+        self.0.list_deleted_nodes(parent_id, query, offset, limit)
+    }
+    pub fn restore_node_version(&self, id: String, version_seq: u64) -> Result<Node> {
+        self.0.restore_node_version(id, version_seq)
+    }
+    pub fn open_node_version(&self, id: String, version_seq: u64) -> Result<Arc<FileReader>> {
+        Ok(Arc::new(FileReader(
+            self.0.open_node_version(id, version_seq)?,
+        )))
+    }
+    pub fn read_node_version_range(
+        &self,
+        id: String,
+        version_seq: u64,
+        offset: u64,
+        len: u32,
+    ) -> Result<Vec<u8>> {
+        self.0
+            .read_node_version_range(id, version_seq, offset, len)
+    }
+    pub fn node_version_thumbnail(&self, id: String, version_seq: u64) -> Result<Option<Vec<u8>>> {
+        self.0.node_version_thumbnail(id, version_seq)
+    }
+    pub fn export_node_version(
+        &self,
+        id: String,
+        version_seq: u64,
+        dest_path: String,
+    ) -> Result<()> {
+        self.0.export_node_version(id, version_seq, dest_path)
+    }
     pub fn read_file_range(&self, id: String, offset: u64, len: u32) -> Result<Vec<u8>> {
         self.0.read_file_range(id, offset, len)
     }

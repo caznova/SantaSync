@@ -19,19 +19,19 @@
 ## Client Showcase
 
 ### macOS App & Menu Bar (`client/macos/`)
-Native SwiftUI **Menu Bar** status popover and full three-column **Vault Browser** window (macOS 15+) with Touch ID unlock, in-memory media previews, drag-and-drop conflict resolution, persistent transfer queues, and loopback Finder mount (*Folder* or *Network Drive* mode) powered by `ssync-mac-daemon`.
+Native SwiftUI **Menu Bar** status popover and full three-column **Vault Browser** window (macOS 15+) with Touch ID unlock, in-memory media previews, shared **Trash** & **Version History** sheets, drag-and-drop conflict resolution, persistent transfer queues, and loopback Finder mount (*Folder* or *Network Drive* mode) powered by `ssync-mac-daemon`.
 
 ![SantaSync macOS Client](docs/images/macos-client.png)
 
 ### iOS & Android Mobile Apps (`client/ios/` & `client/android/`)
-Native **SwiftUI** (iOS) and **Jetpack Compose Material 3** (Android) apps built over the shared Rust core via UniFFI — featuring biometric session unlock, zero-plaintext local storage, instant metadata search, unbounded offline folder pinning, and range-streamed in-memory media playback.
+Native **SwiftUI** (iOS) and **Jetpack Compose Material 3** (Android) apps built over the shared Rust core via UniFFI — featuring biometric session unlock, zero-plaintext local storage, **day-grouped photo/video & device storage pickers** (one-tap whole-day selection, zero-plaintext PhotoKit unlinked-FD streaming on iOS, and Samsung Secure Folder / cross-profile share support on Android), shared **Trash** & **Version History**, instant metadata search, unbounded offline folder pinning, and range-streamed in-memory media playback.
 
 | iOS (`SsyncIOS` — SwiftUI + UniFFI) | Android (`io.acaz.ssync` — Jetpack Compose + UniFFI) |
 | :---: | :---: |
 | <img src="docs/images/ios-client.png" width="340" alt="SantaSync iOS Client" /> | <img src="docs/images/android-client.png" width="340" alt="SantaSync Android Client" /> |
 
 ### Command-Line Interface (`client/crates/ssync-cli/`)
-Full-featured Unix CLI (`ssync`) for vault initialization, multi-worker resumable imports and restores, continuous `watch` folder mirroring, online password & recovery-key rotation, checkpoints, garbage collection, and deep end-to-end BLAKE3 verification.
+Full-featured Unix CLI (`ssync`) for vault initialization, multi-worker resumable imports and restores, continuous `watch` folder mirroring, shared `trash` and `versions` history recovery, online password & recovery-key rotation, checkpoints, garbage collection, and deep end-to-end BLAKE3 verification.
 
 ![SantaSync CLI Client](docs/images/cli-client.png)
 
@@ -49,6 +49,11 @@ Full-featured Unix CLI (`ssync`) for vault initialization, multi-worker resumabl
 - **SQLCipher Local Catalog:** Local indexes, pin state, upload receipts, and restore journals are stored inside encrypted SQLCipher databases (`store.db`, `writer.db`, `restore.db`) locked by `K_local`.
 - **In-Memory Media Streaming:** Image previews, PDFs, text, audio, and video byte-ranges decrypt directly in memory on demand (with bounded viewer memory budgets) without staging temporary plaintext cache files, and are purged immediately when the vault locks.
 - **Unbounded Offline Pinning & Smart Reserve Guard:** Pin files or entire folder hierarchies for offline availability with no software size ceiling. `DownloadGuard` automatically evicts unpinned cached chunks when free disk space drops below your configured reserve while never touching pinned content.
+
+### Shared Trash, Deleted History & Multi-Version Recovery
+- **Cross-Platform Soft-Delete Trash:** Deleting files or folders moves them into a shared, encrypted **Trash** (`/.ssync-trash`) across macOS, iOS, Android, and CLI (`ssync trash`), with one-click restore to the original parent folder, selective permanent purge, or `Empty Trash`.
+- **Configurable Version History & Deleted-File Recovery:** Inspect up to `1–50` historical revisions per file (default `5`), preview or export any historical revision without mutating live files, and promote any past version back to live **Head** — including recovering permanently deleted / Empty-Trashed files from append-only journal history before server GC sweeps unreferenced blobs.
+- **Day-Grouped Mobile Media & Device Pickers:** Select photos, videos, and local files grouped by day with one-tap whole-day selection on both **iOS** (PhotoKit zero-plaintext unlinked-FD streaming with bounded multi-batch descriptor pacing) and **Android** (MediaStore + direct folder browser + resilient cross-profile / Secure Folder `ACTION_SEND` sharing).
 
 ### Crash-Safe High-Throughput Storage Server (`server/`)
 - **Append-Only Catalog Journal:** Checksummed, sequenced binary log with atomic cursor updates, real-time long-poll notifications for connected clients, and deterministic valid-prefix crash recovery (`ssync-server recover`).
@@ -174,7 +179,7 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | **Wire Spec** | [`client/docs/PROTOCOL.md`](client/docs/PROTOCOL.md) | Normative HTTP/1.1 & HTTP/2 wire contract between client and server |
 | **Crypto Spec** | [`client/docs/FORMAT.md`](client/docs/FORMAT.md) | Key hierarchy, XChaCha20-Poly1305 framing, headers, chunks, and v2 extensions |
 | **Client API** | [`client/docs/CLIENT_API.md`](client/docs/CLIENT_API.md) | Core-to-app interface, SQLCipher at-rest guarantees, and transfer scheduling |
-| **macOS** | [`client/macos/README.md`](client/macos/README.md) | macOS app & `ssync-mac-daemon` 55-method NDJSON RPC specification |
+| **macOS** | [`client/macos/README.md`](client/macos/README.md) | macOS app & `ssync-mac-daemon` 67-method NDJSON RPC specification |
 | **iOS** | [`client/ios/README.md`](client/ios/README.md) | iOS architecture, Zero-Plaintext container audit, and Data Protection gates |
 | **Android** | [`client/android/README.md`](client/android/README.md) | Android native build pipeline, SAF resilient exports, and memory budgets |
 | **Server** | [`server/docs/SERVER_CONTRACT.md`](server/docs/SERVER_CONTRACT.md) | Server crash-consistency invariants, durability fences, and admission control |

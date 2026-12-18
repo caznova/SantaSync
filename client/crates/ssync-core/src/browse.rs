@@ -18,6 +18,9 @@ pub(super) fn kind(db: &Connection, id: &Id) -> Result<NodeKind> {
     if *id == ROOT_ID {
         return Ok(NodeKind::Dir);
     }
+    if crate::history::is_in_trash_tree(db, id)? {
+        return Err(SsyncError::NotFound);
+    }
     match db
         .prepare_cached("SELECT kind FROM nodes WHERE id=? AND visible=1")?
         .query_row([id], |r| r.get::<_, i32>(0))
@@ -101,6 +104,9 @@ pub(super) fn node(db: &Connection, id: &Id) -> Result<Node> {
             local: LocalState::None,
         });
     }
+    if crate::history::is_in_trash_tree(db, id)? {
+        return Err(SsyncError::NotFound);
+    }
     let sql = format!("SELECT {FIELDS} FROM nodes n WHERE n.id=? AND n.visible=1");
     db.prepare_cached(&sql)?
         .query_row([id], decode_node)
@@ -134,15 +140,16 @@ pub(super) fn ancestor_ids(
 /// Stats for the visible subtree, including `id` if it is itself a file. The starting
 /// directory is never counted. Count logical file bytes, not ciphertext overhead.
 fn subtree(db: &Connection, id: &Id) -> Result<(FolderStats, u64)> {
+    let trash = crate::history::trash_root_id();
     const SQL: &str = "WITH RECURSIVE tree(id,kind,size,bytes) AS (
-            SELECT id,kind,size,local_bytes FROM nodes WHERE parent=?1 AND visible=1
+            SELECT id,kind,size,local_bytes FROM nodes WHERE parent=?1 AND visible=1 AND id!=?2
             UNION ALL SELECT n.id,n.kind,n.size,n.local_bytes FROM tree t JOIN nodes n ON n.parent=t.id
-                      WHERE t.kind=1 AND n.visible=1
+                      WHERE t.kind=1 AND n.visible=1 AND n.id!=?2
         ), sizes AS (
             SELECT * FROM tree UNION ALL SELECT id,kind,size,local_bytes FROM nodes WHERE id=?1 AND kind=2 AND visible=1
         ) SELECT count(*) FILTER(WHERE kind=2), count(*) FILTER(WHERE kind=1), coalesce(sum(size),0),
                  coalesce(sum(bytes),0), count(*) FILTER(WHERE kind=2 AND bytes=size) FROM sizes";
-    Ok(db.prepare_cached(SQL)?.query_row([id], |r| {
+    Ok(db.prepare_cached(SQL)?.query_row(params![id, trash], |r| {
         Ok((
             FolderStats {
                 file_count: r.get(0)?,
@@ -196,14 +203,15 @@ pub struct SearchCursor(i64);
 impl Vault {
     /// Match exactly the names printed in a listing, including literal/synthetic suffix collisions.
     pub fn lookup_children(&self, parent_id: &str, display: &str) -> Result<Vec<Node>> {
+        let trash = crate::history::trash_root_id();
         self.query(|db, _| {
             let parent = parse(parent_id)?;
             require(db, &parent, NodeKind::Dir)?;
             Ok(db
             .prepare_cached(&format!(
-                "SELECT {FIELDS} FROM nodes n WHERE visible=1 AND parent=? AND display=? LIMIT 2"
+                "SELECT {FIELDS} FROM nodes n WHERE visible=1 AND parent=?1 AND display=?2 AND n.id!=?3 LIMIT 2"
             ))?
-            .query_map(params![parent, display], decode_node)?
+            .query_map(params![parent, display, trash], decode_node)?
             .collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -214,6 +222,7 @@ impl Vault {
         after: Option<ChildCursor>,
         limit: u32,
     ) -> Result<Page<ChildCursor>> {
+        let trash = crate::history::trash_root_id();
         self.query(|db, _| {
             let parent = parse(parent_id)?;
             require(db, &parent, NodeKind::Dir)?;
@@ -221,10 +230,10 @@ impl Vault {
                 after.unwrap_or_else(|| ChildCursor(0, String::new(), String::new(), ROOT_ID));
             let nodes: Vec<Node> = db
                 .prepare_cached(&format!(
-                    "SELECT {FIELDS} FROM nodes n WHERE visible=1 AND parent=?
-            AND (kind,name,display,id)>(?,?,?,?) ORDER BY kind,name,display,id LIMIT ?"
+                    "SELECT {FIELDS} FROM nodes n WHERE visible=1 AND parent=?1 AND n.id!=?7
+            AND (kind,name,display,id)>(?2,?3,?4,?5) ORDER BY kind,name,display,id LIMIT ?6"
                 ))?
-                .query_map(params![parent, k, name, display, id, limit], decode_node)?
+                .query_map(params![parent, k, name, display, id, limit, trash], decode_node)?
                 .collect::<rusqlite::Result<_>>()?;
             let next = if let Some(n) = nodes.last().filter(|_| nodes.len() == limit as usize) {
                 Some(ChildCursor(
@@ -250,6 +259,7 @@ impl Vault {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Node>> {
+        let trash = crate::history::trash_root_id();
         self.query(|db, _| {
             let parent = parse(&parent_id)?;
             require(db, &parent, NodeKind::Dir)?;
@@ -261,22 +271,23 @@ impl Vault {
             };
             let direction = if descending { "DESC" } else { "ASC" };
             let sql = format!(
-                "SELECT {FIELDS} FROM nodes n WHERE visible=1 AND parent=?
-                           ORDER BY kind,{key} {direction},display,id LIMIT ? OFFSET ?"
+                "SELECT {FIELDS} FROM nodes n WHERE visible=1 AND parent=?1 AND n.id!=?4
+                           ORDER BY kind,{key} {direction},display,id LIMIT ?2 OFFSET ?3"
             );
             Ok(db
                 .prepare_cached(&sql)?
-                .query_map(params![parent, limit, offset], decode_node)?
+                .query_map(params![parent, limit, offset, trash], decode_node)?
                 .collect::<rusqlite::Result<_>>()?)
         })
     }
     pub fn child_count(&self, parent_id: String) -> Result<u64> {
+        let trash = crate::history::trash_root_id();
         self.query(|db, _| {
             let parent = parse(&parent_id)?;
             require(db, &parent, NodeKind::Dir)?;
             Ok(db
-                .prepare_cached("SELECT count(*) FROM nodes WHERE parent=? AND visible=1")?
-                .query_row([parent], |r| r.get(0))?)
+                .prepare_cached("SELECT count(*) FROM nodes WHERE parent=?1 AND visible=1 AND id!=?2")?
+                .query_row(params![parent, trash], |r| r.get(0))?)
         })
     }
     pub fn ancestors(&self, id: String) -> Result<Vec<Node>> {
@@ -346,11 +357,15 @@ impl Vault {
             if !terms.iter().all(|t| name.contains(t)) {
                 continue;
             }
+            let cand_id: Id = r.get(0)?;
+            if crate::history::is_in_trash_tree(db, &cand_id)? {
+                continue;
+            }
             if skip > 0 {
                 skip -= 1;
                 continue;
             }
-            out.push(node(db,&r.get(0)?)?);
+            out.push(node(db, &cand_id)?);
             if out.len() == limit as usize {
                 next = Some(SearchCursor(r.get(2)?));
                 break;

@@ -522,6 +522,14 @@ impl FileReader {
     pub fn size(&self) -> Result<u64> {
         Ok(self.snapshot(&*self.guard()?)?.file.size)
     }
+    pub fn mime(&self) -> Result<String> {
+        Ok(self
+            .snapshot(&*self.guard()?)?
+            .file
+            .media
+            .as_ref()
+            .map_or_else(String::new, |m| m.mime.clone()))
+    }
     pub(super) fn blob(
         &self,
         request: &Request,
@@ -945,6 +953,72 @@ impl Vault {
         let mut request = self.unlocked()?.request()?;
         request.scope = crate::RequestScope::FixedReader;
         self.reader(&request, &parse(&id)?)
+    }
+    pub(super) fn reader_from_version(
+        &self,
+        request: &Request,
+        id: Id,
+        seq: u64,
+        op: usize,
+        file: FileInfo,
+    ) -> Result<FileReader> {
+        let mut g = self.resume(request)?;
+        let revision = g.cursor()?;
+        let slot = g.readers.next;
+        g.readers.next += 1;
+        g.readers.open.insert(
+            slot,
+            ReadState {
+                version: Arc::new(Version { seq, op, file }),
+                offset: 0,
+                hash: blake3::Hasher::new(),
+            },
+        );
+        Ok(FileReader {
+            vault: self.clone(),
+            session: g.session_id.clone(),
+            node: id,
+            revision,
+            slot,
+        })
+    }
+    pub(super) fn read_reader_thumb(&self, reader: &FileReader) -> Result<Option<Vec<u8>>> {
+        let mut request = reader.guard()?.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+        if reader
+            .snapshot(&*self.resume(&request)?)?
+            .file
+            .thumb
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let result = reader
+            .blob(&request, Part::Thumb, &mut 0)
+            .map(Some)
+            .map_err(Into::into);
+        self.finish(&request, result)
+    }
+    pub(super) fn export_reader(
+        &self,
+        reader: FileReader,
+        dest_path: String,
+        width: usize,
+    ) -> Result<()> {
+        let g = reader.guard()?;
+        let roots = [
+            crate::export::identity(&g.0.locks[0].dir)?,
+            crate::export::identity(&g.cache_fd)?,
+        ];
+        let mut request = g.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+        let mut dest = crate::export::Destination::create(Path::new(&dest_path), roots)?;
+        drop(g);
+        let result = reader
+            .whole(&request, dest.file(), &mut 0, width)
+            .map_err(Into::into);
+        let result = self.finish(&request, result);
+        dest.finish(result)
     }
     fn current_reader(&self, id: &str, len: u32) -> Result<(FileReader, Request)> {
         let request = self.unlocked()?.request()?;

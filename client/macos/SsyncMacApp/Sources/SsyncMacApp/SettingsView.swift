@@ -211,6 +211,12 @@ struct SettingsView: View {
                     .padding(4)
                 }
 
+                GroupBox("Version History & Trash") {
+                    VersionHistoryLimitControl()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
+                }
+
                 GroupBox("Storage") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {

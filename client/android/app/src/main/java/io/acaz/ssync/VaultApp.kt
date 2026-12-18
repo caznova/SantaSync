@@ -102,7 +102,12 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
     /** Content URIs received through ACTION_SEND(_MULTIPLE). RAM only; they wait for an unlocked window. */
     /** One-time recovery key after Create New Vault, shown until the user confirms it was saved. */
     val recoveryKey = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-    val pendingShares = kotlinx.coroutines.flow.MutableStateFlow<List<android.net.Uri>>(emptyList())
+    private val shareBuffer = PendingShareBox<android.net.Uri>()
+    val pendingShares: kotlinx.coroutines.flow.StateFlow<List<android.net.Uri>> get() = shareBuffer.items
+
+    internal fun enqueueSharedUris(uris: List<android.net.Uri>) = shareBuffer.enqueue(uris)
+    internal fun markPendingSharesSeenUnlocked() = shareBuffer.markSeenUnlocked()
+    internal fun clearPendingShares() = shareBuffer.clear()
 
     /** A delayed read uses the owner it was issued to, including reads dispatched by Coil or Media3. */
     private val calls = CallFence()
@@ -140,9 +145,9 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
 
     internal val forgetJournal: ForgetJournal by slotLazy { ForgetJournal(slotForgetDir(currentSlotId)) }
 
-    private fun clearEphemeralSecrets() {
+    private fun clearEphemeralSecrets(clearAllShares: Boolean = false) {
         transferManager.clearOnLock()
-        pendingShares.value = emptyList()
+        shareBuffer.onLock(clearAll = clearAllShares)
         recoveryKey.value = null
         runCatching {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -159,7 +164,7 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
         try {
             transfers.issue.value = null
             settings.pausedForSpace = false
-            clearEphemeralSecrets()
+            clearEphemeralSecrets(clearAllShares = true)
             settings.biometricEnabled = false
             biometricStore.clear()
             try {
@@ -411,4 +416,29 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
             add(VaultImageKeyer())
             add(VaultImageFetcher.Factory())
         }.build()
+}
+
+internal class PendingShareBox<T> {
+    private val state = kotlinx.coroutines.flow.MutableStateFlow<List<T>>(emptyList())
+    val items: kotlinx.coroutines.flow.StateFlow<List<T>> get() = state
+    @Volatile private var seenUnlocked: Boolean = false
+
+    fun enqueue(incoming: List<T>) {
+        if (incoming.isEmpty()) return
+        seenUnlocked = false
+        state.update { (it + incoming).distinct() }
+    }
+
+    fun markSeenUnlocked() {
+        if (state.value.isNotEmpty()) seenUnlocked = true
+    }
+
+    fun onLock(clearAll: Boolean = false) {
+        if (clearAll || seenUnlocked) clear()
+    }
+
+    fun clear() {
+        seenUnlocked = false
+        state.value = emptyList()
+    }
 }

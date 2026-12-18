@@ -226,6 +226,23 @@ public protocol VaultClient: Sendable {
     func managedSweepPreview() async throws -> VaultManagedPreview
     func managedSweepConfirm(manifest: String, cancel: VaultCancellationToken) async throws -> VaultManagedSweepOutcome
     func managedSweepCancel(manifest: String) async throws -> VaultManagedSweepPending
+
+    // Trash & Version History (soft-delete, version history cap, and purged node recovery).
+    func versionHistoryLimit() async throws -> UInt32
+    func setVersionHistoryLimit(_ limit: UInt32) async throws
+    func trashNodes(ids: [String]) async throws -> UInt64
+    func trashCount() async throws -> UInt64
+    func listTrash(offset: UInt32, limit: UInt32) async throws -> [VaultTrashItem]
+    func restoreTrashNodes(ids: [String]) async throws -> [VaultNode]
+    func purgeTrashNodes(ids: [String]) async throws -> UInt64
+    func emptyTrash() async throws -> UInt64
+    func listNodeVersions(id: String) async throws -> [VaultNodeVersion]
+    func deletedNodeCount(parentId: String?) async throws -> UInt64
+    func listDeletedNodes(parentId: String?, query: String?, offset: UInt32, limit: UInt32) async throws -> [VaultDeletedNode]
+    func restoreNodeVersion(id: String, versionSeq: UInt64) async throws -> VaultNode
+    func openNodeVersion(id: String, versionSeq: UInt64) async throws -> any VaultByteReader
+    func readNodeVersionRange(id: String, versionSeq: UInt64, offset: UInt64, len: UInt32) async throws -> Data
+    func nodeVersionThumbnail(id: String, versionSeq: UInt64) async throws -> Data?
 }
 
 public extension VaultClient {

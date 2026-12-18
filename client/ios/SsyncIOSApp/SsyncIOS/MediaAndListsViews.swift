@@ -74,6 +74,7 @@ struct MediaLightboxView: View {
     @State private var selected: String
     @State private var share: VaultNode?
     @State private var details: VaultNode?
+    @State private var versionSubject: VersionHistorySubject?
     @State private var siblings: [VaultNode]
     @State private var hasPrevious = false
     @State private var hasNext = false
@@ -146,6 +147,9 @@ struct MediaLightboxView: View {
                     }
                     Button { details = current } label: {
                         Label("File Details", systemImage: "info.circle")
+                    }
+                    Button { versionSubject = .live(current) } label: {
+                        Label("Version History", systemImage: "clock.arrow.circlepath")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -274,6 +278,7 @@ struct MediaLightboxView: View {
         .onReceive(NotificationCenter.default.publisher(for: AppContainer.didWipe, object: container)) { _ in close() }
         .sheet(item: $share) { ShareCopySheet(container: container, node: $0) }
         .sheet(item: $details) { NodeDetailsSheet(container: container, node: $0) }
+        .sheet(item: $versionSubject) { VersionHistorySheet(container: container, subject: $0) }
     }
     private func extend(_ direction: LightboxDirection) {
         extensionRequest = (selected, direction, revision.epoch); attempt = UUID()
@@ -539,6 +544,7 @@ struct NodeDetailsSheet: View {
     let node: VaultNode
     @Environment(\.dismiss) private var dismiss
     @State private var share = false
+    @State private var showVersions = false
     @State private var stats: FolderStats?
     private var liveNode: VaultNode { container.browser.items.first { $0.id == node.id } ?? node }
     var body: some View {
@@ -553,6 +559,7 @@ struct NodeDetailsSheet: View {
                     if node.takenAtMs > 0 { LabeledContent("Taken", value: dateLabel(node.takenAtMs)) }
                     if node.width > 0 { LabeledContent("Dimensions", value: "\(node.width) × \(node.height)") }
                 }
+                Button("Version History") { showVersions = true }
                 Button(liveNode.pin == .pinned ? "Unpin" : "Pin") { Task { await container.togglePin(liveNode) } }
                 if !node.isDirectory { Button("Share / Export Copy") { share = true } }
             }
@@ -565,6 +572,7 @@ struct NodeDetailsSheet: View {
                 if !Task.isCancelled { stats = result }
             }
             .sheet(isPresented: $share) { ShareCopySheet(container: container, node: node) }
+            .sheet(isPresented: $showVersions) { VersionHistorySheet(container: container, subject: .live(liveNode)) }
         }
     }
 }
@@ -597,12 +605,13 @@ struct SearchView: View {
                             Button("Show in Folder") { perform(node, .show) }
                             if node.isViewable { Button("Preview") { perform(node, .preview) } }
                             Button("Details") { perform(node, .details) }
+                            Button("Version History") { perform(node, .versions) }
                             Button("Rename") { perform(node, .rename) }.disabled(container.vault.isReadOnlySession)
                             Button("Move") { perform(node, .move) }.disabled(container.vault.isReadOnlySession)
                             Button(node.pin == .pinned ? "Unpin" : "Pin") { perform(node, .pin) }
                             if !node.isDirectory { Button("Share") { perform(node, .share) } }
                             Button("Export") { perform(node, .export) }
-                            Button("Delete", role: .destructive) { perform(node, .delete) }.disabled(container.vault.isReadOnlySession)
+                            Button("Move to Trash", role: .destructive) { perform(node, .delete) }.disabled(container.vault.isReadOnlySession)
                         }
                 }
                 if container.browser.searchHasMore { Button("Load More Results") { Task { await container.browser.loadMoreSearchResults() } } }
@@ -754,6 +763,390 @@ struct TransfersSheet: View {
             .navigationTitle("Transfers").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.accessibilityIdentifier("transfers.close") }
                 ToolbarItem { Button("Clear Finished") { container.transfers.clearFinished() }.accessibilityIdentifier("transfers.clear") }
+            }
+        }
+    }
+}
+
+// MARK: - Trash, Deleted History & Version History
+
+struct TrashView: View {
+    let container: AppContainer
+    @State private var mode = 0
+    @State private var purgeTarget: VaultTrashItem?
+    @State private var confirmEmpty = false
+    @State private var versionSubject: VersionHistorySubject?
+    @State private var filterText = ""
+    private var browser: VaultBrowserViewModel { container.browser }
+    private var readOnly: Bool { container.vault.isReadOnlySession }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Trash Mode", selection: $mode) {
+                    Text("In Trash").tag(0)
+                    Text("Deleted History").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("trash.mode")
+
+                if mode == 0 {
+                    inTrashList
+                } else {
+                    deletedHistoryList
+                }
+            }
+            .navigationTitle("Trash")
+            .modifier(SessionToolbar(container: container))
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if mode == 0 && !browser.trashItems.isEmpty {
+                        Button("Empty Trash", role: .destructive) { confirmEmpty = true }
+                            .disabled(readOnly)
+                            .accessibilityIdentifier("trash.empty")
+                    }
+                }
+            }
+            .task {
+                await browser.refreshVersionHistoryLimit()
+                await browser.refreshTrash()
+                await browser.refreshDeletedNodes()
+            }
+            .refreshable {
+                await container.vault.syncNow()
+                if !Task.isCancelled {
+                    await browser.refreshTrash()
+                    await browser.refreshDeletedNodes()
+                }
+            }
+            .onChange(of: mode) { _, next in
+                Task {
+                    if next == 0 { await browser.refreshTrash() }
+                    else { await browser.refreshDeletedNodes() }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AppContainer.didWipe, object: container)) { _ in
+                purgeTarget = nil
+                confirmEmpty = false
+                versionSubject = nil
+                filterText = ""
+            }
+            .sheet(item: $versionSubject) { VersionHistorySheet(container: container, subject: $0) }
+            .confirmationDialog(
+                "Permanently delete this item?",
+                isPresented: Binding(get: { purgeTarget != nil }, set: { if !$0 { purgeTarget = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("Delete Permanently", role: .destructive) {
+                    if let target = purgeTarget {
+                        purgeTarget = nil
+                        Task { if !readOnly { _ = await browser.purgeTrashNodes([target.id]) } }
+                    }
+                }
+                .accessibilityIdentifier("trash.purge.confirm")
+                Button("Cancel", role: .cancel) { purgeTarget = nil }
+            } message: {
+                Text("The item is removed from Trash. You can still inspect and restore past versions under Deleted History.")
+            }
+            .confirmationDialog("Empty Trash?", isPresented: $confirmEmpty, titleVisibility: .visible) {
+                Button("Empty Trash", role: .destructive) {
+                    Task { if !readOnly { _ = await browser.emptyTrash() } }
+                }
+                .accessibilityIdentifier("trash.empty.confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("All items in Trash are removed across your devices. Emptied items remain recoverable in Deleted History.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var inTrashList: some View {
+        if browser.isLoadingTrash && browser.trashItems.isEmpty {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if browser.trashItems.isEmpty {
+            ContentUnavailableView(
+                "Trash is Empty",
+                systemImage: "trash",
+                description: Text("Items moved to Trash stay here before permanent deletion. Switch to Deleted History to restore items after Empty Trash.")
+            )
+        } else {
+            List {
+                ForEach(browser.trashItems) { item in
+                    HStack(spacing: 12) {
+                        Image(systemName: item.node.iconName)
+                            .foregroundStyle(item.node.isDirectory ? Color.accentColor : .secondary)
+                            .frame(width: 28)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.node.displayName)
+                                .font(.body.weight(.medium))
+                                .lineLimit(1)
+                                .accessibilityIdentifier("trash.row.\(item.node.displayName)")
+                            Text("Original folder: \(item.originalParentPath)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if !item.node.isDirectory {
+                                Text(byteLabel(item.node.size))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Menu {
+                            Button("Put Back") {
+                                Task { if !readOnly { _ = await browser.restoreTrashNodes([item.id]) } }
+                            }.disabled(readOnly)
+                            Button("Version History") { versionSubject = .trashed(item) }
+                            Button("Delete Permanently", role: .destructive) { purgeTarget = item }
+                                .disabled(readOnly)
+                        } label: {
+                            Label("Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                        }
+                        .accessibilityIdentifier("trash.menu.\(item.node.displayName)")
+                    }
+                    .swipeActions(edge: .leading) {
+                        if !readOnly {
+                            Button("Put Back") {
+                                Task { _ = await browser.restoreTrashNodes([item.id]) }
+                            }.tint(.green)
+                        }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        if !readOnly {
+                            Button("Delete Permanently", role: .destructive) { purgeTarget = item }
+                        }
+                    }
+                }
+                if browser.hasMoreTrash {
+                    Button("Load More") { Task { await browser.loadMoreTrash() } }
+                }
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private var deletedHistoryList: some View {
+        List {
+            if browser.isLoadingDeleted && browser.deletedItems.isEmpty {
+                ProgressView()
+            } else if browser.deletedItems.isEmpty {
+                ContentUnavailableView(
+                    "No Deleted History",
+                    systemImage: "clock.arrow.circlepath",
+                    description: Text("Items removed via Empty Trash appear here so you can inspect up to \(Int64(browser.versionHistoryLimit)) versions and restore any version back to Head.")
+                )
+            } else {
+                ForEach(browser.deletedItems) { item in
+                    Button {
+                        versionSubject = .purged(item)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: item.isDirectory ? "folder.fill" : "doc")
+                                .foregroundStyle(item.isDirectory ? Color.accentColor : .secondary)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.name)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .accessibilityIdentifier("deleted.row.\(item.name)")
+                                Text("Original folder: \(item.originalParentPath)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    if !item.isDirectory {
+                                        Text(byteLabel(item.size))
+                                    }
+                                    if item.deletedAtMs > 0 {
+                                        Text(dateLabel(item.deletedAtMs))
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "clock.arrow.circlepath")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+                if browser.hasMoreDeleted {
+                    Button("Load More") { Task { await browser.loadMoreDeletedNodes() } }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .searchable(text: $filterText, prompt: "Search deleted items")
+        .onChange(of: filterText) { _, q in
+            browser.setDeletedQuery(q)
+            Task { await browser.refreshDeletedNodes() }
+        }
+    }
+}
+
+struct VersionHistorySheet: View {
+    let container: AppContainer
+    let subject: VersionHistorySubject
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var versions: [VaultNodeVersion] = []
+    @State private var loading = true
+    @State private var restoringSeq: UInt64?
+    @State private var previewSeq: UInt64?
+    @State private var previewText: String?
+    @State private var loadingPreview = false
+
+    private var browser: VaultBrowserViewModel { container.browser }
+    private var readOnly: Bool { container.vault.isReadOnlySession }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Name", value: subject.displayName)
+                    if let origin = subject.originPath, !origin.isEmpty {
+                        LabeledContent("Original folder", value: origin)
+                    }
+                    Text("Showing up to \(Int64(browser.versionHistoryLimit)) recent versions (configurable in Settings).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if loading {
+                    Section { ProgressView("Loading…") }
+                } else if versions.isEmpty {
+                    Section { Text("No versions available.").foregroundStyle(.secondary) }
+                } else {
+                    Section("Version History") {
+                        ForEach(versions) { v in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Version #\(Int64(clamping: v.versionSeq))")
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    if v.isCurrentHead {
+                                        Text("Current Head")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.14), in: Capsule())
+                                    }
+                                    Spacer()
+                                    if !v.isDirectory {
+                                        Text(byteLabel(v.size))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                if v.createdAtMs > 0 {
+                                    Text(dateLabel(v.createdAtMs))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !v.deviceName.isEmpty {
+                                    Text(v.deviceName)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                if previewSeq == v.versionSeq, let previewText {
+                                    Text(verbatim: previewText)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .lineLimit(12)
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                                }
+
+                                HStack(spacing: 12) {
+                                    if v.isTextPreviewable {
+                                        Button(previewSeq == v.versionSeq ? "Hide Preview" : "Preview") {
+                                            togglePreview(v)
+                                        }
+                                        .disabled(loadingPreview)
+                                    }
+                                    if !(v.isCurrentHead && subject.lifecycle == .live) {
+                                        Button("Restore as Head") {
+                                            restore(v)
+                                        }
+                                        .disabled(readOnly || restoringSeq != nil)
+                                        .accessibilityIdentifier("versions.restore.\(v.versionSeq)")
+                                    }
+                                }
+                                .font(.callout)
+                                .buttonStyle(.borderless)
+                            }
+                            .padding(.vertical, 4)
+                            .accessibilityIdentifier("versions.row.\(v.versionSeq)")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Version History")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        previewText = nil
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("versions.close")
+                }
+            }
+            .task(id: subject.id) {
+                loading = true
+                let gen = container.vault.lockGeneration
+                if let list = try? await browser.listNodeVersions(id: subject.id), gen == container.vault.lockGeneration {
+                    versions = list
+                }
+                loading = false
+            }
+            .onDisappear {
+                previewText = nil
+                versions = []
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AppContainer.didWipe, object: container)) { _ in
+                previewText = nil
+                versions = []
+                dismiss()
+            }
+        }
+    }
+
+    private func togglePreview(_ v: VaultNodeVersion) {
+        if previewSeq == v.versionSeq {
+            previewSeq = nil
+            previewText = nil
+            return
+        }
+        loadingPreview = true
+        previewSeq = v.versionSeq
+        previewText = nil
+        let gen = container.vault.lockGeneration
+        Task {
+            let text = await browser.readVersionTextPreview(id: v.nodeID, versionSeq: v.versionSeq)
+            guard gen == container.vault.lockGeneration else { return }
+            previewText = text
+            loadingPreview = false
+        }
+    }
+
+    private func restore(_ v: VaultNodeVersion) {
+        guard !readOnly, restoringSeq == nil else { return }
+        restoringSeq = v.versionSeq
+        let gen = container.vault.lockGeneration
+        Task {
+            let restored = await browser.restoreNodeVersion(id: v.nodeID, versionSeq: v.versionSeq)
+            guard gen == container.vault.lockGeneration else { return }
+            restoringSeq = nil
+            if restored != nil {
+                previewText = nil
+                dismiss()
             }
         }
     }

@@ -64,4 +64,16 @@ internal class DownloadGuard(private val core: SsyncVault, private val settings:
             override fun read_next(len: UInt) = download { r.read_next(len) }
         }
     }
+    override fun readNodeVersionRange(id: String, version_seq: ULong, offset: ULong, len: UInt) =
+        download { core.readNodeVersionRange(id, version_seq, offset, len) }
+    override fun nodeVersionThumbnail(id: String, version_seq: ULong) =
+        download { core.nodeVersionThumbnail(id, version_seq) }
+    override fun openNodeVersion(id: String, version_seq: ULong): FileReader {
+        if (!admitted.current) throw SsyncError.Cancelled()
+        val r = core.openNodeVersion(id, version_seq)
+        return object : FileReader by r {
+            override fun read(offset: ULong, len: UInt) = download { r.read(offset, len) }
+            override fun read_next(len: UInt) = download { r.read_next(len) }
+        }
+    }
 }

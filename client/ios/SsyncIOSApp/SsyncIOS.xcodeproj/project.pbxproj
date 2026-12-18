@@ -11,6 +11,7 @@
 		D9AB6FB9C099E59C8602CBCC /* AppContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A57DE1B608C201D191B9E530 /* AppContainer.swift */; };
 		69EEB690FE71DB421EE82A49 /* FakeVaultClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E33F2BE5076A4D5CE1D2046E /* FakeVaultClient.swift */; };
 		A99009CDF85F28B9BC83C3CA /* ImportSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60BBE5507B07C066E71C8B9 /* ImportSession.swift */; };
+		1AE9138DF0CB49D1122B71D8 /* PhotoDayPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0EE2233A6E33945B7EECA5 /* PhotoDayPickerSheet.swift */; };
 		4AFAB2BFB428D80C6B1D042B /* SetupLockedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F298E461EE86AA487322709 /* SetupLockedViews.swift */; };
 		4403E3FEACD7B73633572701 /* MainTabAndFilesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2566FE6B5A3FAD3687D1CA20 /* MainTabAndFilesViews.swift */; };
 		3D74673AB81E3D1BF1EB22BD /* MediaAndListsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 607F6CD40EA9ADDDCBEBE26C /* MediaAndListsViews.swift */; };
@@ -37,6 +38,7 @@
 		A57DE1B608C201D191B9E530 /* AppContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppContainer.swift; sourceTree = "<group>"; };
 		E33F2BE5076A4D5CE1D2046E /* FakeVaultClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FakeVaultClient.swift; path = ../SsyncIOSKit/Sources/SsyncIOSFake/FakeVaultClient.swift; sourceTree = SOURCE_ROOT; };
 		A60BBE5507B07C066E71C8B9 /* ImportSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSession.swift; sourceTree = "<group>"; };
+		7C0EE2233A6E33945B7EECA5 /* PhotoDayPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoDayPickerSheet.swift; sourceTree = "<group>"; };
 		5F298E461EE86AA487322709 /* SetupLockedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupLockedViews.swift; sourceTree = "<group>"; };
 		2566FE6B5A3FAD3687D1CA20 /* MainTabAndFilesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabAndFilesViews.swift; sourceTree = "<group>"; };
 		607F6CD40EA9ADDDCBEBE26C /* MediaAndListsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaAndListsViews.swift; sourceTree = "<group>"; };
@@ -114,6 +116,7 @@
 				A57DE1B608C201D191B9E530 /* AppContainer.swift */,
 				E33F2BE5076A4D5CE1D2046E /* FakeVaultClient.swift */,
 				A60BBE5507B07C066E71C8B9 /* ImportSession.swift */,
+				7C0EE2233A6E33945B7EECA5 /* PhotoDayPickerSheet.swift */,
 				5F298E461EE86AA487322709 /* SetupLockedViews.swift */,
 				2566FE6B5A3FAD3687D1CA20 /* MainTabAndFilesViews.swift */,
 				607F6CD40EA9ADDDCBEBE26C /* MediaAndListsViews.swift */,
@@ -267,6 +270,7 @@
 				D9AB6FB9C099E59C8602CBCC /* AppContainer.swift in Sources */,
 				69EEB690FE71DB421EE82A49 /* FakeVaultClient.swift in Sources */,
 				A99009CDF85F28B9BC83C3CA /* ImportSession.swift in Sources */,
+				1AE9138DF0CB49D1122B71D8 /* PhotoDayPickerSheet.swift in Sources */,
 				4AFAB2BFB428D80C6B1D042B /* SetupLockedViews.swift in Sources */,
 				4403E3FEACD7B73633572701 /* MainTabAndFilesViews.swift in Sources */,
 				3D74673AB81E3D1BF1EB22BD /* MediaAndListsViews.swift in Sources */,

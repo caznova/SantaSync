@@ -76,6 +76,7 @@ public final class PinnedUploadSource: Sendable, RedactedDiagnostics {
     public let displayName: String, mime: String, originalURL: URL?
     let version: FileVersion
     public var size: UInt64 { version.size }
+    public static var activeDescriptorCount: Int { ParentAnchorCache.shared.descriptorCount }
 
     private init(taking fd: Int32, cache: ParentAnchorCache, parent: AnchoredDirectory?, url: URL?, leafName: String? = nil, scope: ReadScope? = nil, displayName: String, mime: String) throws {
         let flags = fcntl(fd, F_GETFL)

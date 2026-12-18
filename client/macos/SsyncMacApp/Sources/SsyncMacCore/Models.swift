@@ -660,6 +660,8 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
     public var spaceReserveBytes: UInt64?
     /// Number of pins; omitted while locked or by older helpers.
     public var pinCount: UInt64?
+    /// Number of top-level items in Trash; omitted while locked or by older helpers.
+    public var trashCount: UInt64?
     /// How the current mount is presented; omitted by older helpers.
     public var mountMode: MountMode?
     /// Upload limit in bytes per second the helper enforces (0 = unlimited); omitted by older helpers.
@@ -673,7 +675,7 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
         vaultState: VaultStateKind, mounted: Bool = false, mountPath: String? = nil, serverURL: String? = nil,
         deviceName: String? = nil, headSeq: UInt64 = 0, pendingUploads: UInt64 = 0, syncing: Bool = false,
         storage: StorageStats? = nil, freeBytes: UInt64? = nil, spaceReserveBytes: UInt64? = nil,
-        pinCount: UInt64? = nil, mountMode: MountMode? = nil, maxUploadBps: UInt64? = nil,
+        pinCount: UInt64? = nil, trashCount: UInt64? = nil, mountMode: MountMode? = nil, maxUploadBps: UInt64? = nil,
         maxDownloadBps: UInt64? = nil, readOnly: Bool = false
     ) {
         self.readOnly = readOnly
@@ -689,6 +691,7 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
         self.freeBytes = freeBytes
         self.spaceReserveBytes = spaceReserveBytes
         self.pinCount = pinCount
+        self.trashCount = trashCount
         self.mountMode = mountMode
         self.maxUploadBps = maxUploadBps
         self.maxDownloadBps = maxDownloadBps
@@ -707,6 +710,7 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
         case freeBytes = "free_bytes"
         case spaceReserveBytes = "space_reserve_bytes"
         case pinCount = "pin_count"
+        case trashCount = "trash_count"
         case mountMode = "mount_mode"
         case maxUploadBps = "max_upload_bps"
         case maxDownloadBps = "max_download_bps"
@@ -727,6 +731,7 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
         freeBytes = try c.decodeIfPresent(UInt64.self, forKey: .freeBytes)
         spaceReserveBytes = try c.decodeIfPresent(UInt64.self, forKey: .spaceReserveBytes)
         pinCount = try c.decodeIfPresent(UInt64.self, forKey: .pinCount)
+        trashCount = try c.decodeIfPresent(UInt64.self, forKey: .trashCount)
         mountMode = try c.decodeIfPresent(MountMode.self, forKey: .mountMode)
         maxUploadBps = try c.decodeIfPresent(UInt64.self, forKey: .maxUploadBps)
         maxDownloadBps = try c.decodeIfPresent(UInt64.self, forKey: .maxDownloadBps)

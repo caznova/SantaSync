@@ -126,13 +126,21 @@ struct InspectorPane: View {
                     .help("Reveal in Mounted Folder")
                 }
             }
-            if !node.isDirectory {
-                Button {
-                    explorer.preview(node)
-                } label: {
-                    Label("Quick Preview", systemImage: "eye")
+            HStack(spacing: 6) {
+                if !node.isDirectory {
+                    Button {
+                        explorer.preview(node)
+                    } label: {
+                        Label("Quick Preview", systemImage: "eye")
+                    }
+                    .help("Open the in-memory viewer (Space)")
                 }
-                .help("Open the in-memory viewer (Space)")
+                Button {
+                    explorer.versionHistoryTarget = .live(node)
+                } label: {
+                    Label("Versions…", systemImage: "clock.arrow.circlepath")
+                }
+                .help("View recent versions and restore to Head (⇧⌘H)")
             }
             HStack(spacing: 6) {
                 Button {
@@ -149,7 +157,7 @@ struct InspectorPane: View {
                 Button(role: .destructive) {
                     explorer.deleteTargets = [node]
                 } label: {
-                    Label("Delete…", systemImage: "trash")
+                    Label("Trash…", systemImage: "trash")
                 }
             }
             .disabled(vm.isReadOnly)
@@ -252,7 +260,7 @@ struct MultiSelectionInspector: View {
                     Button(role: .destructive) {
                         explorer.deleteTargets = nodes
                     } label: {
-                        Label("Delete…", systemImage: "trash")
+                        Label("Move to Trash…", systemImage: "trash")
                     }
                     .disabled(vm.isReadOnly)
                 }

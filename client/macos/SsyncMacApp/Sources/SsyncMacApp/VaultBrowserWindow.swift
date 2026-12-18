@@ -127,6 +127,7 @@ private struct BrowserSplitView: View {
         case .files: FilesPane()
         case .search: SearchPane()
         case .pins: PinsPane()
+        case .trash: TrashPane()
         case .storage: StoragePane()
         }
     }
@@ -141,7 +142,7 @@ private struct BrowserSidebar: View {
             Section {
                 ForEach(BrowserSection.allCases) { section in
                     Label(section.title, systemImage: section.symbol)
-                        .badge(section == .pins && browser.pinCount > 0 ? Text(browser.pinCount.formatted()) : nil)
+                        .badge(sidebarBadge(for: section))
                         .accessibilityIdentifier("browser-section-\(section.rawValue)")
                         .tag(section)
                 }
@@ -149,6 +150,14 @@ private struct BrowserSidebar: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
+    }
+
+    private func sidebarBadge(for section: BrowserSection) -> Text? {
+        switch section {
+        case .pins where browser.pinCount > 0: Text(browser.pinCount.formatted())
+        case .trash where browser.trashCount > 0: Text(browser.trashCount.formatted())
+        default: nil
+        }
     }
 }
 

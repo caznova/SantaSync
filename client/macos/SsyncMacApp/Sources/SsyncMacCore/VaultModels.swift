@@ -457,3 +457,322 @@ public struct FileRangeResult: Sendable, Codable, Hashable {
         eof = try c.decodeIfPresent(Bool.self, forKey: .eof) ?? false
     }
 }
+
+// MARK: - Trash & Version History
+
+public enum VersionHistoryLimits {
+    public static let defaultMaxVersions: UInt32 = 5
+    public static let minVersions: UInt32 = 1
+    public static let maxVersions: UInt32 = 50
+}
+
+public enum VaultNodeLifecycle: String, Sendable, Codable, Hashable {
+    case live
+    case trashed
+    case purged
+
+    public init(from decoder: any Decoder) throws {
+        self = VaultNodeLifecycle(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .live
+    }
+
+    public var label: String {
+        switch self {
+        case .live: "Live"
+        case .trashed: "In Trash"
+        case .purged: "Emptied from Trash"
+        }
+    }
+}
+
+public struct VersionHistoryLimitResult: Sendable, Codable, Hashable {
+    public var maxVersions: UInt32
+    public init(maxVersions: UInt32) { self.maxVersions = maxVersions }
+    enum CodingKeys: String, CodingKey { case maxVersions = "max_versions" }
+}
+
+/// One top-level item currently in Trash. Held in memory only.
+public struct TrashItem: Sendable, Codable, Hashable, Identifiable {
+    public var node: VaultNode
+    public var originalParentID: String
+    public var originalParentPath: String
+    public var trashedSeq: UInt64
+    public var trashedAtMs: Int64
+
+    public init(
+        node: VaultNode, originalParentID: String = VaultNode.rootID, originalParentPath: String = "/",
+        trashedSeq: UInt64 = 0, trashedAtMs: Int64 = 0
+    ) {
+        self.node = node
+        self.originalParentID = originalParentID
+        self.originalParentPath = originalParentPath
+        self.trashedSeq = trashedSeq
+        self.trashedAtMs = trashedAtMs
+    }
+
+    public var id: String { node.id }
+    public var trashedDate: Date? {
+        trashedAtMs > 0 ? Date(timeIntervalSince1970: Double(trashedAtMs) / 1000) : node.modified
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case node
+        case originalParentID = "original_parent_id"
+        case originalParentPath = "original_parent_path"
+        case trashedSeq = "trashed_seq"
+        case trashedAtMs = "trashed_at_ms"
+    }
+}
+
+public struct TrashPage: Sendable, Codable, Hashable {
+    public var items: [TrashItem]
+    public var total: UInt64
+    public init(items: [TrashItem], total: UInt64) {
+        self.items = items
+        self.total = total
+    }
+}
+
+public struct TrashNodesResult: Sendable, Codable, Hashable {
+    public var trashedCount: UInt64
+    public var headSeq: UInt64
+    public init(trashedCount: UInt64, headSeq: UInt64) {
+        self.trashedCount = trashedCount
+        self.headSeq = headSeq
+    }
+    enum CodingKeys: String, CodingKey {
+        case trashedCount = "trashed_count"
+        case headSeq = "head_seq"
+    }
+}
+
+public struct RestoreTrashNodesResult: Sendable, Codable, Hashable {
+    public var items: [VaultNode]
+    public var headSeq: UInt64
+    public init(items: [VaultNode], headSeq: UInt64) {
+        self.items = items
+        self.headSeq = headSeq
+    }
+    enum CodingKeys: String, CodingKey {
+        case items
+        case headSeq = "head_seq"
+    }
+}
+
+public struct PurgeTrashNodesResult: Sendable, Codable, Hashable {
+    public var purgedCount: UInt64
+    public var headSeq: UInt64
+    public init(purgedCount: UInt64, headSeq: UInt64) {
+        self.purgedCount = purgedCount
+        self.headSeq = headSeq
+    }
+    enum CodingKeys: String, CodingKey {
+        case purgedCount = "purged_count"
+        case headSeq = "head_seq"
+    }
+}
+
+public struct EmptyTrashResult: Sendable, Codable, Hashable {
+    public var emptiedCount: UInt64
+    public var headSeq: UInt64
+    public init(emptiedCount: UInt64, headSeq: UInt64) {
+        self.emptiedCount = emptiedCount
+        self.headSeq = headSeq
+    }
+    enum CodingKeys: String, CodingKey {
+        case emptiedCount = "emptied_count"
+        case headSeq = "head_seq"
+    }
+}
+
+/// One historical revision of a live, trashed, or permanently deleted node. Held in memory only.
+public struct VaultNodeVersion: Sendable, Codable, Hashable, Identifiable {
+    public var nodeID: String
+    public var versionSeq: UInt64
+    public var sourceSeq: UInt64
+    public var sourceOp: UInt32
+    public var name: String
+    public var parentID: String
+    public var parentPath: String
+    public var kind: NodeKind
+    public var size: UInt64
+    public var mtimeMs: Int64
+    public var createdAtMs: Int64
+    public var deviceName: String
+    public var contentHashHex: String
+    public var hasThumb: Bool
+    public var isCurrentHead: Bool
+    public var lifecycle: VaultNodeLifecycle
+
+    public init(
+        nodeID: String, versionSeq: UInt64, sourceSeq: UInt64? = nil, sourceOp: UInt32 = 0, name: String,
+        parentID: String = VaultNode.rootID, parentPath: String = "/", kind: NodeKind = .file, size: UInt64 = 0,
+        mtimeMs: Int64 = 0, createdAtMs: Int64 = 0, deviceName: String = "", contentHashHex: String = "",
+        hasThumb: Bool = false, isCurrentHead: Bool = false, lifecycle: VaultNodeLifecycle = .live
+    ) {
+        self.nodeID = nodeID
+        self.versionSeq = versionSeq
+        self.sourceSeq = sourceSeq ?? versionSeq
+        self.sourceOp = sourceOp
+        self.name = name
+        self.parentID = parentID
+        self.parentPath = parentPath
+        self.kind = kind
+        self.size = size
+        self.mtimeMs = mtimeMs
+        self.createdAtMs = createdAtMs
+        self.deviceName = deviceName
+        self.contentHashHex = contentHashHex
+        self.hasThumb = hasThumb
+        self.isCurrentHead = isCurrentHead
+        self.lifecycle = lifecycle
+    }
+
+    public var id: String { "\(nodeID)#\(versionSeq)" }
+    public var isDirectory: Bool { kind == .dir }
+    public var modified: Date? { mtimeMs > 0 ? Date(timeIntervalSince1970: Double(mtimeMs) / 1000) : nil }
+    public var created: Date? { createdAtMs > 0 ? Date(timeIntervalSince1970: Double(createdAtMs) / 1000) : nil }
+    public var shortHash: String {
+        contentHashHex.count >= 12 ? String(contentHashHex.prefix(12)) : contentHashHex
+    }
+    public var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+    public var isText: Bool {
+        ["txt", "md", "markdown", "json", "csv", "tsv", "log", "xml", "yaml", "yml", "toml", "ini", "conf",
+            "swift", "rs", "kt", "py", "js", "ts", "sh", "c", "h", "html", "css", "sql"].contains(fileExtension)
+    }
+    public var isImage: Bool {
+        ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico"]
+            .contains(fileExtension)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case nodeID = "node_id"
+        case versionSeq = "version_seq"
+        case sourceSeq = "source_seq"
+        case sourceOp = "source_op"
+        case name
+        case parentID = "parent_id"
+        case parentPath = "parent_path"
+        case kind
+        case size
+        case mtimeMs = "mtime_ms"
+        case createdAtMs = "created_at_ms"
+        case deviceName = "device_name"
+        case contentHashHex = "content_hash_hex"
+        case hasThumb = "has_thumb"
+        case isCurrentHead = "is_current_head"
+        case lifecycle
+    }
+}
+
+public struct NodeVersionList: Sendable, Codable, Hashable {
+    public var items: [VaultNodeVersion]
+    public var maxVersions: UInt32
+
+    public init(items: [VaultNodeVersion], maxVersions: UInt32 = VersionHistoryLimits.defaultMaxVersions) {
+        self.items = items
+        self.maxVersions = maxVersions
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case maxVersions = "max_versions"
+    }
+}
+
+/// A node that was permanently removed / emptied from Trash (`removed = 1`) whose history can still be restored.
+public struct DeletedVaultNode: Sendable, Codable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var kind: NodeKind
+    public var size: UInt64
+    public var mtimeMs: Int64
+    public var deletedSeq: UInt64
+    public var deletedAtMs: Int64
+    public var deviceName: String
+    public var originalParentID: String
+    public var originalParentPath: String
+    public var versionCount: UInt32
+
+    public init(
+        id: String, name: String, kind: NodeKind = .file, size: UInt64 = 0, mtimeMs: Int64 = 0,
+        deletedSeq: UInt64 = 0, deletedAtMs: Int64 = 0, deviceName: String = "",
+        originalParentID: String = VaultNode.rootID, originalParentPath: String = "/", versionCount: UInt32 = 1
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.size = size
+        self.mtimeMs = mtimeMs
+        self.deletedSeq = deletedSeq
+        self.deletedAtMs = deletedAtMs
+        self.deviceName = deviceName
+        self.originalParentID = originalParentID
+        self.originalParentPath = originalParentPath
+        self.versionCount = versionCount
+    }
+
+    public var isDirectory: Bool { kind == .dir }
+    public var deletedDate: Date? { deletedAtMs > 0 ? Date(timeIntervalSince1970: Double(deletedAtMs) / 1000) : nil }
+    public var modified: Date? { mtimeMs > 0 ? Date(timeIntervalSince1970: Double(mtimeMs) / 1000) : nil }
+    public var symbolName: String { isDirectory ? "folder.fill" : "doc" }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kind
+        case size
+        case mtimeMs = "mtime_ms"
+        case deletedSeq = "deleted_seq"
+        case deletedAtMs = "deleted_at_ms"
+        case deviceName = "device_name"
+        case originalParentID = "original_parent_id"
+        case originalParentPath = "original_parent_path"
+        case versionCount = "version_count"
+    }
+}
+
+public struct DeletedNodePage: Sendable, Codable, Hashable {
+    public var items: [DeletedVaultNode]
+    public var total: UInt64
+    public init(items: [DeletedVaultNode], total: UInt64) {
+        self.items = items
+        self.total = total
+    }
+}
+
+/// Target opened inside `VersionHistorySheet` (from Files, Search, Trash, or Deleted History).
+public struct VersionHistorySubject: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var displayName: String
+    public var kind: NodeKind
+    public var lifecycle: VaultNodeLifecycle
+    public var originPath: String?
+
+    public init(
+        id: String, displayName: String, kind: NodeKind, lifecycle: VaultNodeLifecycle, originPath: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.kind = kind
+        self.lifecycle = lifecycle
+        self.originPath = originPath
+    }
+
+    public static func live(_ node: VaultNode) -> Self {
+        Self(id: node.id, displayName: node.displayName, kind: node.kind, lifecycle: .live)
+    }
+
+    public static func trashed(_ item: TrashItem) -> Self {
+        Self(
+            id: item.node.id, displayName: item.node.displayName, kind: item.node.kind, lifecycle: .trashed,
+            originPath: item.originalParentPath)
+    }
+
+    public static func purged(_ item: DeletedVaultNode) -> Self {
+        Self(
+            id: item.id, displayName: item.name, kind: item.kind, lifecycle: .purged,
+            originPath: item.originalParentPath)
+    }
+
+    public var isDirectory: Bool { kind == .dir }
+}

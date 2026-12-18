@@ -63,10 +63,58 @@ internal interface PositionedInput : AutoCloseable {
     fun readAt(pos: Long, buf: ByteArray, off: Int, len: Int): Int
 }
 
+internal fun isLocalRegularFile(file: java.io.File): Boolean {
+    val nio = file.toPath()
+    if (java.nio.file.Files.isSymbolicLink(nio)) return false
+    return java.nio.file.Files.isRegularFile(nio) || (file.isFile && !file.isDirectory)
+}
+
+internal fun isLocalDirectory(file: java.io.File): Boolean {
+    val nio = file.toPath()
+    if (java.nio.file.Files.isSymbolicLink(nio)) return false
+    return java.nio.file.Files.isDirectory(nio) || (file.isDirectory && !file.isFile)
+}
+
+internal fun localRegularFile(uri: Uri): java.io.File {
+    val path = uri.path ?: throw SsyncError.Io(RELINK_REQUIRED)
+    val file = java.io.File(path)
+    if (!isLocalRegularFile(file)) {
+        throw SsyncError.Io(RELINK_REQUIRED)
+    }
+    return file
+}
+
 internal object PositionedInputs {
     fun open(resolver: ContentResolver, uri: Uri): PositionedInput {
-        fun asset() = resolver.openAssetFileDescriptor(uri, "r") ?: throw SsyncError.Io(RELINK_REQUIRED)
-        val fd = asset()
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val file = localRegularFile(uri)
+            val pfd = try {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (e: java.io.FileNotFoundException) {
+                throw e
+            } catch (_: Exception) {
+                throw SsyncError.Io(RELINK_REQUIRED)
+            }
+            return try {
+                ChannelInput(ParcelFileDescriptor.AutoCloseInputStream(pfd).channel, 0L, file.length())
+            } catch (e: Exception) {
+                runCatching { pfd.close() }
+                throw e
+            }
+        }
+        val fd = try {
+            resolver.openAssetFileDescriptor(uri, "r")
+        } catch (e: SecurityException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (fd == null) {
+            val fallbackStream = resolver.openInputStream(uri) ?: throw SsyncError.Io(RELINK_REQUIRED)
+            return StreamInput(fallbackStream, -1L) {
+                resolver.openInputStream(uri) ?: throw SsyncError.Io(RELINK_REQUIRED)
+            }
+        }
         try {
             val pfd = fd.parcelFileDescriptor
             val regular = try {
@@ -79,9 +127,13 @@ internal object PositionedInputs {
                 return ChannelInput(channel, fd.startOffset, length)
             }
             return StreamInput(fd.createInputStream(), length) {
-                val next = asset()
-                try { next.createInputStream() }
-                catch (e: Exception) { runCatching { next.close() }; throw e }
+                val next = runCatching { resolver.openAssetFileDescriptor(uri, "r") }.getOrNull()
+                if (next != null) {
+                    try { next.createInputStream() }
+                    catch (e: Exception) { runCatching { next.close() }; throw e }
+                } else {
+                    resolver.openInputStream(uri) ?: throw SsyncError.Io(RELINK_REQUIRED)
+                }
             }
         } catch (e: Exception) {
             runCatching { fd.close() }

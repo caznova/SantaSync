@@ -55,6 +55,11 @@ internal class ObservedIndex(private val delegate: SsyncVault,
     override fun renameNode(id: String, new_name: String) = mutated { delegate.renameNode(id, new_name) }
     override fun deleteNodes(ids: List<String>) = mutated { delegate.deleteNodes(ids) }
     override fun moveNodes(ids: List<String>, dest_parent_id: String) = mutated { delegate.moveNodes(ids, dest_parent_id) }
+    override fun trashNodes(ids: List<String>) = mutated { delegate.trashNodes(ids) }
+    override fun restoreTrashNodes(ids: List<String>) = mutated { delegate.restoreTrashNodes(ids) }
+    override fun purgeTrashNodes(ids: List<String>) = mutated { delegate.purgeTrashNodes(ids) }
+    override fun emptyTrash() = mutated { delegate.emptyTrash() }
+    override fun restoreNodeVersion(id: String, version_seq: ULong) = mutated { delegate.restoreNodeVersion(id, version_seq) }
     override fun uploadStream(
         parent_id: String, relative_path: String, size: ULong, mtime_ms: Long,
         policy: ConflictPolicy, source: UploadByteSource, thumb_jpeg: ByteArray?,

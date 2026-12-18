@@ -13,12 +13,12 @@ pub(super) fn number(p: &Value, k: &str, default: Option<u64>) -> Result<u64> {
     }
     .ok_or_else(invalid)
 }
-fn u32_param(p: &Value, k: &str, default: u32) -> Result<u32> {
+pub(super) fn u32_param(p: &Value, k: &str, default: u32) -> Result<u32> {
     number(p, k, Some(default.into()))?
         .try_into()
         .map_err(|_| invalid())
 }
-fn page(p: &Value) -> Result<(u32, u32)> {
+pub(super) fn page(p: &Value) -> Result<(u32, u32)> {
     Ok((u32_param(p, "offset", 0)?, u32_param(p, "limit", 200)?))
 }
 pub(super) fn node(n: Node) -> Value {
