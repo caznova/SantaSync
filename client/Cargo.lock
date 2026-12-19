@@ -1913,6 +1913,7 @@ dependencies = [
  "ssync-format",
  "ssync-net",
  "ssync-testserver",
+ "ssync-win32",
  "tempfile",
  "thiserror",
  "tracing",
@@ -2006,6 +2007,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssync-win32"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "ssync-writer"
 version = "0.1.0"
 dependencies = [
@@ -2026,6 +2035,7 @@ dependencies = [
  "ssync-format",
  "ssync-net",
  "ssync-testserver",
+ "ssync-win32",
  "tempfile",
  "thiserror",
  "unicode-normalization",

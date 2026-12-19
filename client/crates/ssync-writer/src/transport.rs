@@ -40,6 +40,10 @@ impl<R: SingleAttemptRemote + Clone> ImportRetries<R> {
         }
     }
 
+    pub fn into_leaf(self) -> R {
+        self.commits
+    }
+
     pub fn with_interrupt(mut self, stop: Arc<TransportInterrupt>) -> Self {
         self.requests = self.requests.with_interrupt(stop.clone());
         self.stop = Some(stop);

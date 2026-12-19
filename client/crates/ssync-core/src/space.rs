@@ -23,7 +23,11 @@ fn free_bytes(cache: &Path) -> Result<u64> {
     let s = rustix::fs::statvfs(cache).map_err(std::io::Error::from)?;
     Ok(s.f_bavail.saturating_mul(s.f_frsize))
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn free_bytes(cache: &Path) -> Result<u64> {
+    Ok(ssync_win32::free_bytes(cache)?)
+}
+#[cfg(not(any(unix, windows)))]
 fn free_bytes(_: &Path) -> Result<u64> {
     Err(SsyncError::Io("unsupported cache filesystem".into()))
 }

@@ -3,8 +3,6 @@ mod mp4;
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,6 +17,7 @@ use serde_json::Value;
 use ssync_format::{blob::MAX_THUMB_BYTES, record::Media};
 
 use crate::budget::Budget;
+use crate::sys;
 
 pub(crate) struct DecodeBudget {
     encoded: Budget,
@@ -27,12 +26,21 @@ pub(crate) struct DecodeBudget {
 impl DecodeBudget {
     pub fn new() -> Self {
         // Called after scan and replay, before workers take any transient permits.
-        use nix::sys::resource::{UsageWho, getrusage};
-        let peak = getrusage(UsageWho::RUSAGE_SELF)
-            .ok()
-            .and_then(|u| u64::try_from(u.max_rss()).ok());
-        #[cfg(not(target_os = "macos"))]
-        let peak = peak.and_then(|kib| kib.checked_mul(1024));
+        #[cfg(not(windows))]
+        let peak = {
+            use nix::sys::resource::{UsageWho, getrusage};
+            let peak = getrusage(UsageWho::RUSAGE_SELF)
+                .ok()
+                .and_then(|u| u64::try_from(u.max_rss()).ok());
+            #[cfg(not(target_os = "macos"))]
+            let peak = peak.and_then(|kib| kib.checked_mul(1024));
+            peak
+        };
+        // ponytail: no peak-RSS probe on Windows; falls back to the same
+        // "unknown peak" branch as a failed getrusage (no external codec budget).
+        // Upgrade with GetProcessMemoryInfo in ssync-win32 when codecs matter.
+        #[cfg(windows)]
+        let peak: Option<u64> = None;
         // In addition to already-resident memory, leave room for encoded image
         // input (96 MiB), 32 maximal FileInfo results (125 MiB), shared chunk
         // windows + ciphertext/transport, record sealing and worker overhead.
@@ -134,7 +142,7 @@ struct Window<'a> {
 impl Read for Window<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let limit = (self.end.saturating_sub(self.pos)).min(buf.len() as u64) as usize;
-        let n = self.file.read_at(&mut buf[..limit], self.pos)?;
+        let n = sys::read_at(self.file, &mut buf[..limit], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }
@@ -267,7 +275,7 @@ fn builtin(
         };
         let buf: Box<dyn ImageInput + '_> = if fmt == ImageFormat::WebP {
             let mut bytes = vec![0; size.try_into().ok()?];
-            file.read_exact_at(&mut bytes, 0).ok()?;
+            sys::read_exact_at(file, &mut bytes, 0).ok()?;
             if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WEBP" {
                 return None;
             }
@@ -379,7 +387,11 @@ fn codec_command(program: &str, limit: CodecLimit) -> Command {
         cmd.args(["-m", &(limit.0 >> 20).to_string(), program]);
         cmd
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Command::new(program)
+    }
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
         let mut cmd = Command::new("/bin/sh");
         cmd.args([
@@ -393,7 +405,9 @@ fn codec_command(program: &str, limit: CodecLimit) -> Command {
     }
 }
 
+#[cfg(unix)]
 fn collect(cmd: &mut Command, cap: usize, limit: Duration) -> Option<Vec<u8>> {
+    use std::os::unix::process::CommandExt;
     use rustix::event::{PollFd, PollFlags, poll};
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     use rustix::process::{Pid, Signal, kill_process_group};
@@ -437,6 +451,37 @@ fn collect(cmd: &mut Command, cap: usize, limit: Duration) -> Option<Vec<u8>> {
     let _ = child.kill();
     let _ = child.wait();
     None
+}
+
+#[cfg(windows)]
+fn collect(cmd: &mut Command, cap: usize, limit: Duration) -> Option<Vec<u8>> {
+    // ponytail: direct child kill only (no Job Object for descendants); upgrade
+    // to JOBOBJECT_EXTENDED_LIMIT_INFORMATION for group cleanup + memory caps.
+    let end = Instant::now() + limit;
+    let mut child = cmd.stdout(Stdio::piped()).spawn().ok()?;
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut out = Vec::new();
+        let mut buf = [0; 8192];
+        while out.len() <= cap {
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) if out.len() + n <= cap => out.extend_from_slice(&buf[..n]),
+                Ok(_) => return None,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        Some(out)
+    });
+    let status = child
+        .wait_timeout(end.saturating_duration_since(Instant::now()))
+        .ok()??;
+    if !status.success() {
+        return None;
+    }
+    reader.join().ok()?
 }
 
 fn mime(ext: &str) -> Option<&'static str> {
@@ -642,7 +687,7 @@ pub(crate) enum Input {
 
 pub(crate) fn identify(path: &Path, file: &File) -> Input {
     let mut prefix = [0; 4096];
-    let n = file.read_at(&mut prefix, 0).unwrap_or(0);
+    let n = sys::read_at(file, &mut prefix, 0).unwrap_or(0);
     let buf = &prefix[..n];
     let sniffed = infer::get(buf)
         .map(|kind| kind.mime_type())

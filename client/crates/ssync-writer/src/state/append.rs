@@ -3,8 +3,6 @@ use crate::{PathIssue, PathIssues, Writer, progress::Meter, source::Location};
 use ssync_format::{LogRecord, record::op};
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
-    os::unix::ffi::OsStringExt,
     path::PathBuf,
 };
 
@@ -234,10 +232,10 @@ impl State {
         while let Some(r) = rows.next()? {
             let ident: [u8; 32] = r.get(6)?;
             let loc = Location {
-                root: OsString::from_vec(r.get(1)?).into(),
-                rel: OsString::from_vec(r.get(2)?).into(),
+                root: crate::sys::os_from_vec(r.get(1)?).into(),
+                rel: crate::sys::os_from_vec(r.get(2)?).into(),
                 chain: r.get(3)?,
-                canonical: OsString::from_vec(r.get(7)?).into(),
+                canonical: crate::sys::os_from_vec(r.get(7)?).into(),
             };
             let stamp = Stamp {
                 size: r.get(4)?,
@@ -356,7 +354,7 @@ impl State {
         let issues = stmt.query_map([], |r| {
             let path = match r.get::<_, Option<i64>>(2)? {
                 Some(id) => folder_paths::expand(&self.db, id)?,
-                None => PathBuf::from(OsString::from_vec(r.get(0)?)),
+                None => PathBuf::from(crate::sys::os_from_vec(r.get(0)?)),
             };
             let seq = u64::from_be_bytes(r.get(1)?);
             Ok(PathIssue::new(

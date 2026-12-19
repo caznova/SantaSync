@@ -10,11 +10,13 @@
 //! is never written to. A name without a journaled identity is taken exclusively
 //! and an occupied one is left alone. Publication renames without replacement.
 use crate::{Result, SsyncError, Unlocked, export};
+#[cfg(unix)]
 use rustix::fs::{
     AtFlags, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, statat, unlinkat,
 };
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -40,6 +42,7 @@ pub(super) fn forbidden(g: &Unlocked<'_>) -> Result<[DirId; 2]> {
 
 /// Resolves an existing directory the user chose. Links are resolved one
 /// component at a time so a kernel-followed link cannot cross vault storage.
+#[cfg(unix)]
 pub(super) fn open(path: &Path, roots: &[DirId; 2]) -> Result<File> {
     if path.as_os_str().is_empty() {
         return Err(SsyncError::InvalidArgument("empty destination".into()));
@@ -64,6 +67,7 @@ pub(super) fn reopen(path: &Path, pinned: DirId, roots: &[DirId; 2]) -> Result<F
     Ok(dir)
 }
 
+#[cfg(unix)]
 fn id_of(file: &File) -> Result<DirId> {
     // Same device/inode spelling as `export::identity`, which pinned the roots.
     use std::os::unix::fs::MetadataExt;
@@ -71,6 +75,7 @@ fn id_of(file: &File) -> Result<DirId> {
     Ok((m.dev(), m.ino()))
 }
 
+#[cfg(unix)]
 fn dir_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
@@ -78,6 +83,7 @@ fn dir_flags() -> OFlags {
 /// Creates `name` inside the verified `parent` as a new directory, durable
 /// with its parent, and opens it. An occupied name is never adopted, even if
 /// random: `None`, and nothing is touched.
+#[cfg(unix)]
 pub(super) fn create_dir(parent: &File, name: &str) -> Result<Option<(File, DirId)>> {
     match mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
         Ok(()) => {}
@@ -94,6 +100,7 @@ pub(super) fn create_dir(parent: &File, name: &str) -> Result<Option<(File, DirI
 /// Opens `name` inside the verified `parent` as a directory, creating it when
 /// it does not exist. An existing directory must match a recorded identity; a
 /// created one is reported so the caller journals its identity.
+#[cfg(unix)]
 pub(super) fn open_dir(
     parent: &File,
     name: &str,
@@ -118,6 +125,7 @@ pub(super) fn open_dir(
 }
 
 /// Device and inode numbers keep their native widths per platform.
+#[cfg(unix)]
 fn wide(n: impl TryInto<u64>) -> u64 {
     n.try_into().unwrap_or(u64::MAX)
 }
@@ -131,6 +139,7 @@ pub(super) struct Found {
 }
 
 /// Identity, size and type of whatever `name` names in `dir`, without following it.
+#[cfg(unix)]
 pub(super) fn stat_at(dir: &File, name: &str) -> Result<Option<Found>> {
     match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(s) => {
@@ -149,6 +158,7 @@ pub(super) fn stat_at(dir: &File, name: &str) -> Result<Option<Found>> {
 
 /// Opens `name` inside `parent` as a directory only if it exists and is the
 /// pinned one. Never creates anything; anything else is `None` (left alone).
+#[cfg(unix)]
 pub(super) fn open_owned_dir(parent: &File, name: &str, pinned: DirId) -> Result<Option<File>> {
     match openat(parent, name, dir_flags(), Mode::empty()) {
         Ok(fd) => {
@@ -163,6 +173,7 @@ pub(super) fn open_owned_dir(parent: &File, name: &str, pinned: DirId) -> Result
 }
 
 /// Reopens a staging file only by its journaled identity.
+#[cfg(unix)]
 pub(super) fn open_staged(parent: &File, name: &str, pinned: DirId) -> Result<Option<File>> {
     let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     match openat(parent, name, flags, Mode::empty()) {
@@ -179,6 +190,7 @@ pub(super) fn open_staged(parent: &File, name: &str, pinned: DirId) -> Result<Op
 }
 
 /// An unpinned name may be occupied by someone else's file, even if random.
+#[cfg(unix)]
 pub(super) fn create_staged(parent: &File, name: &str) -> Result<Option<File>> {
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match openat(parent, name, flags, Mode::RUSR | Mode::WUSR) {
@@ -190,6 +202,7 @@ pub(super) fn create_staged(parent: &File, name: &str) -> Result<Option<File>> {
 
 /// Moves `from` to `to` inside `dir` without replacing anything, then makes
 /// the rename durable.
+#[cfg(unix)]
 pub(super) fn publish_at(dir: &File, from: &str, to: &str) -> Result<()> {
     match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
         Ok(()) => {}
@@ -201,6 +214,7 @@ pub(super) fn publish_at(dir: &File, from: &str, to: &str) -> Result<()> {
 }
 
 /// Removes `name` from `dir` only if it is the object this job created.
+#[cfg(unix)]
 pub(super) fn remove_owned(dir: &File, name: &str, id: DirId, directory: bool) -> Result<bool> {
     let flags = OFlags::RDONLY
         | OFlags::NOFOLLOW
@@ -230,6 +244,7 @@ pub(super) fn remove_owned(dir: &File, name: &str, id: DirId, directory: bool) -
 
 /// Unlinks `name` from `dir` without following it; a directory is removed
 /// only with `directory` and only when empty.
+#[cfg(unix)]
 pub(super) fn remove_at(dir: &File, name: &str, directory: bool) -> Result<()> {
     let at = if directory {
         AtFlags::REMOVEDIR
@@ -245,6 +260,7 @@ pub(super) fn remove_at(dir: &File, name: &str, directory: bool) -> Result<()> {
 
 /// Recursively removes everything inside `dir`, which the caller verified by
 /// identity as this job's staging directory. Links are unlinked, not followed.
+#[cfg(unix)]
 pub(super) fn remove_tree(dir: &File) -> Result<()> {
     for entry in rustix::fs::Dir::read_from(dir).map_err(io::Error::from)? {
         let entry = entry.map_err(io::Error::from)?;
@@ -266,6 +282,156 @@ pub(super) fn remove_tree(dir: &File) -> Result<()> {
         }
     }
     dir.sync_all()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+use ssync_win32 as w;
+
+#[cfg(windows)]
+fn missing(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
+}
+#[cfg(windows)]
+fn id_of(file: &File) -> Result<DirId> {
+    export::identity(file)
+}
+/// Resolves an existing directory the user chose, refusing links and vault roots.
+#[cfg(windows)]
+pub(super) fn open(path: &Path, roots: &[DirId; 2]) -> Result<File> {
+    if path.as_os_str().is_empty() {
+        return Err(SsyncError::InvalidArgument("empty destination".into()));
+    }
+    export::walk_windows(path, roots)
+}
+#[cfg(windows)]
+pub(super) fn create_dir(parent: &File, name: &str) -> Result<Option<(File, DirId)>> {
+    match w::mkdirat_nofollow(parent, name) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let file = w::openat_dir_nofollow(parent, name)?;
+    let id = id_of(&file)?;
+    Ok(Some((file, id)))
+}
+#[cfg(windows)]
+pub(super) fn open_dir(
+    parent: &File,
+    name: &str,
+    pinned: Option<DirId>,
+) -> Result<(File, bool, DirId)> {
+    match w::openat_dir_nofollow(parent, name) {
+        Ok(file) => {
+            let id = id_of(&file)?;
+            if pinned.is_some_and(|p| p != id) {
+                return Err(changed());
+            }
+            Ok((file, false, id))
+        }
+        Err(e) if missing(&e) => {
+            let (file, id) = create_dir(parent, name)?.ok_or_else(exists)?;
+            Ok((file, true, id))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+#[cfg(windows)]
+pub(super) fn stat_at(dir: &File, name: &str) -> Result<Option<Found>> {
+    Ok(w::statat_nofollow(dir, name)?.map(|s| Found {
+        id: (s.dev, s.ino),
+        size: s.size,
+        file: s.is_file,
+        dir: s.is_dir && !s.is_reparse,
+    }))
+}
+#[cfg(windows)]
+pub(super) fn open_owned_dir(parent: &File, name: &str, pinned: DirId) -> Result<Option<File>> {
+    match w::openat_dir_nofollow(parent, name) {
+        Ok(file) => Ok((id_of(&file)? == pinned).then_some(file)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+#[cfg(windows)]
+pub(super) fn open_staged(parent: &File, name: &str, pinned: DirId) -> Result<Option<File>> {
+    let path = w::handle_path(parent)?;
+    w::check_name(name)?;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.join(name))
+    {
+        Ok(file) => {
+            let i = w::file_info(&file)?;
+            if !i.is_file || (i.dev, i.ino) != pinned {
+                return Err(staging_changed());
+            }
+            Ok(Some(file))
+        }
+        Err(e) if missing(&e) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+#[cfg(windows)]
+pub(super) fn create_staged(parent: &File, name: &str) -> Result<Option<File>> {
+    match w::create_new_at_nofollow(parent, name) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+#[cfg(windows)]
+pub(super) fn publish_at(dir: &File, from: &str, to: &str) -> Result<()> {
+    match w::rename_noreplace_at(dir, from, dir, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(exists()),
+        Err(e) => Err(e.into()),
+    }
+}
+#[cfg(windows)]
+pub(super) fn remove_owned(dir: &File, name: &str, id: DirId, directory: bool) -> Result<bool> {
+    match w::statat_nofollow(dir, name)? {
+        Some(s) if !s.is_reparse && s.is_dir == directory && (s.dev, s.ino) == id => {}
+        _ => return Ok(false),
+    }
+    remove_at(dir, name, directory)?;
+    Ok(true)
+}
+#[cfg(windows)]
+pub(super) fn remove_at(dir: &File, name: &str, directory: bool) -> Result<()> {
+    let r = if directory {
+        w::rmdir_at(dir, name)
+    } else {
+        w::unlinkat_file(dir, name)
+    };
+    match r {
+        Err(e) if !missing(&e) => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+#[cfg(windows)]
+pub(super) fn remove_tree(dir: &File) -> Result<()> {
+    for (name, kind) in w::read_dir_nofollow(dir)? {
+        let Some(name) = name.to_str() else {
+            return Err(staging_changed());
+        };
+        if kind.is_dir() && !kind.is_symlink() {
+            remove_tree(&w::openat_dir_nofollow(dir, name)?)?;
+            w::rmdir_at(dir, name)?;
+        } else if kind.is_dir() {
+            w::rmdir_at(dir, name)?;
+        } else {
+            w::unlinkat_file(dir, name)?;
+        }
+    }
     Ok(())
 }
 

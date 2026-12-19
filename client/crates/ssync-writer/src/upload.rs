@@ -827,7 +827,7 @@ impl Files<'_> {
                 return Err(Problem::Fatal(e));
             }
             let check = w.loc.matches(stamp).and_then(|()| {
-                if rustix::fs::fstat(&file.fd).is_ok_and(|s| timestamp(&s) == stamp) {
+                if crate::sys::fstat(&file.fd).is_ok_and(|s| timestamp(&s) == stamp) {
                     Ok(())
                 } else {
                     Err(w.loc.leaf())

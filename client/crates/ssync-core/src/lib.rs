@@ -9,7 +9,9 @@ mod mutations;
 mod transfer;
 mod upload;
 pub use transfer::{Fixed, TransferRunOptions, TransferSources, UploadBusyPolicy};
-pub use upload::{ByteSource, CancelToken, TransferProgress, WriterOptions};
+pub use upload::{
+    ByteSource, CancelToken, TransferProgress, WriterOptions, thumbnail as upload_thumbnail,
+};
 mod blobdir;
 mod blobs;
 pub use blobs::FileReader;
@@ -123,9 +125,10 @@ struct Shell {
     // Dropped last, after the session's SQLCipher connection.
     locks: Vec<OwnedDirectory>,
 }
-struct SessionTransfers(CancelToken);
+struct SessionTransfers(CancelToken, Arc<ssync_net::TransportInterrupt>);
 impl Drop for SessionTransfers {
     fn drop(&mut self) {
+        self.1.interrupt();
         self.0.cancel();
     }
 }
@@ -339,7 +342,11 @@ fn remove_store(data: &Path) -> Result<()> {
 fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(test)]
     tests::maybe_fail_sync_dir(path)?;
+    #[cfg(unix)]
     File::open(path)?.sync_all()?;
+    // Windows can't flush a directory handle; NTFS journals the metadata.
+    #[cfg(windows)]
+    ssync_win32::open_dir_nofollow(path)?;
     Ok(())
 }
 fn write_header(data: &Path, bytes: &[u8]) -> Result<()> {
@@ -379,13 +386,15 @@ fn read_header(data: &Path) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let mut bytes = Vec::new();
-    File::from(rustix::fs::open(
+    #[cfg(windows)]
+    let file = ssync_win32::open_file_nofollow_ro(&data.join(HEADER))?;
+    #[cfg(unix)]
+    let file = File::from(rustix::fs::open(
         data.join(HEADER),
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
         rustix::fs::Mode::empty(),
-    )?)
-    .take(4097)
-    .read_to_end(&mut bytes)?;
+    )?);
+    file.take(4097).read_to_end(&mut bytes)?;
     if bytes.len() > 4096 {
         return Err(index::corrupt("oversize vault header"));
     }
@@ -648,9 +657,14 @@ impl Shell {
             watching_pins: false,
             first_writer_job: true,
         };
+        let stop = Arc::new(ssync_net::TransportInterrupt::new());
+        let remote: Arc<dyn Remote> = match injected {
+            Some(remote) => remote.clone(),
+            None => Arc::new(strict_http_remote(&url, &token, strict_h2c)?.0.with_interrupt(stop.clone())),
+        };
         let inner = Inner {
             session_id: Arc::new(()),
-            transfers: SessionTransfers(CancelToken::new()),
+            transfers: SessionTransfers(CancelToken::new(), stop),
             readers: blobs::Readers::default(),
             upload_keys: Default::default(),
             append_lane: Default::default(),
@@ -669,7 +683,7 @@ impl Shell {
             gc_recovery: None,
             focus: Default::default(),
             policy: Default::default(),
-            config: Some((header, endpoint(injected, url, &token, strict_h2c)?.0)),
+            config: Some((header, remote)),
             master: Some(key),
         };
         self.epoch += 1;
@@ -730,6 +744,8 @@ fn directory(dir: String) -> Result<PathBuf> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&dir)?;
+    #[cfg(windows)]
+    ssync_win32::lock_private_dacl(Path::new(&dir))?;
     Ok(fs::canonicalize(dir)?)
 }
 struct DirectoryLock(File, u32);
@@ -742,7 +758,11 @@ impl Drop for DirectoryLock {
     }
 }
 fn own(dir: &Path) -> Result<DirectoryLock> {
+    #[cfg(windows)]
+    let file = ssync_win32::open_lock_file_nofollow(&dir.join(".ssync-vault.lock"))?;
+    #[cfg(unix)]
     use rustix::fs::{Mode, OFlags, open};
+    #[cfg(unix)]
     let file = File::from(open(
         dir.join(".ssync-vault.lock"),
         OFlags::RDWR | OFlags::CLOEXEC | OFlags::CREATE | OFlags::NOFOLLOW,
@@ -753,9 +773,9 @@ fn own(dir: &Path) -> Result<DirectoryLock> {
     Ok(DirectoryLock(file, std::process::id()))
 }
 struct OwnedDirectory {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     path: PathBuf,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     dir: File,
     #[cfg(unix)]
     _cache_lock: Option<DirectoryLock>,
@@ -767,6 +787,12 @@ impl OwnedDirectory {
         // a distinct, purgeable cache root needs a second flock on the directory.
         #[cfg(unix)]
         let dir = File::open(path)?;
+        #[cfg(windows)]
+        let dir = ssync_win32::open_dir_nofollow(path)?;
+        // ponytail: Windows can't LockFileEx a directory handle; the lease file
+        // lock below is the only exclusion there. Add a cache lock file if needed.
+        #[cfg(not(unix))]
+        let _ = purgeable_cache;
         #[cfg(unix)]
         let cache_lock = if purgeable_cache {
             let f = dir.try_clone()?;
@@ -777,9 +803,9 @@ impl OwnedDirectory {
             None
         };
         Ok(Self {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             path: path.into(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             dir,
             #[cfg(unix)]
             _cache_lock: cache_lock,
@@ -799,6 +825,19 @@ impl OwnedDirectory {
                 if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
                     return Err(SsyncError::Io("vault directory lease changed".into()));
                 }
+            }
+        }
+        #[cfg(windows)]
+        for (held, now) in [
+            (&self.dir, ssync_win32::open_dir_nofollow(&self.path)?),
+            (
+                &self.lease.0,
+                ssync_win32::open_file_nofollow_ro(&self.path.join(".ssync-vault.lock"))?,
+            ),
+        ] {
+            let (a, b) = (ssync_win32::file_info(held)?, ssync_win32::file_info(&now)?);
+            if (a.dev, a.ino) != (b.dev, b.ino) {
+                return Err(SsyncError::Io("vault directory lease changed".into()));
             }
         }
         Ok(())
@@ -1047,6 +1086,24 @@ impl Vault {
         s.try_into()
     }
     pub fn configure(&self, url: String, token: String, device_name: String) -> Result<()> {
+        self.configure_inner(url, token, device_name, None)
+    }
+    pub fn configure_interruptible(
+        &self,
+        url: String,
+        token: String,
+        device_name: String,
+        stop: Arc<ssync_net::TransportInterrupt>,
+    ) -> Result<()> {
+        self.configure_inner(url, token, device_name, Some(stop))
+    }
+    fn configure_inner(
+        &self,
+        url: String,
+        token: String,
+        device_name: String,
+        stop: Option<Arc<ssync_net::TransportInterrupt>>,
+    ) -> Result<()> {
         let token = Zeroizing::new(token);
         let (epoch, session_id, before) = {
             let g = self.guard()?;
@@ -1061,6 +1118,9 @@ impl Vault {
         };
         let (remote, url) = endpoint(&self.injected, url, &token, self.strict_h2c)?;
         let check = |g: &Shell| {
+            if stop.as_ref().is_some_and(|s| s.is_interrupted()) {
+                return Err(SsyncError::Cancelled);
+            }
             if g.epoch == epoch && g.configured == before {
                 return Ok(());
             }
@@ -1074,7 +1134,9 @@ impl Vault {
                 Err(SsyncError::Cancelled)
             }
         };
-        let fetched = self.remote_read(|| check(&*self.process_guard()?), || remote.get_vault())?;
+        let fetch = stop.as_ref().and_then(|s| remote.disposable(s.clone()));
+        let fetch = fetch.as_ref().unwrap_or(&remote);
+        let fetched = self.remote_read(|| check(&*self.process_guard()?), || fetch.get_vault())?;
         // Serialize publication, not the probe: a blocked old probe must not
         // prevent a newer configure from winning and cancelling it.
         let _gc = self
@@ -1116,6 +1178,7 @@ impl Vault {
                 // transaction, header and epoch together, serialized with lock().
                 let mut shell = self.guard()?;
                 work::check(stop)?;
+                check(&shell)?;
                 let tx = disk.db.transaction()?;
                 tx.execute(
                     "UPDATE config SET url=?,token=?,device=?",
@@ -1125,11 +1188,9 @@ impl Vault {
                 // A new authenticated wrap remains valid with the old endpoint if COMMIT fails.
                 write_header(&shell.data, &bytes)?;
                 shell.configured = Some(bytes);
-                let config = shell
-                    .session
-                    .as_mut()
-                    .and_then(|s| s.config.as_mut())
-                    .ok_or(SsyncError::Locked)?;
+                let s = shell.session.as_mut().ok_or(SsyncError::Locked)?;
+                let remote = remote.disposable(s.transfers.1.clone()).unwrap_or(remote);
+                let config = s.config.as_mut().ok_or(SsyncError::Locked)?;
                 config.0 = header;
                 tx.commit()?;
                 config.1 = remote;
@@ -1200,7 +1261,7 @@ impl Vault {
     pub fn unlock_with_session_key(&self, key: Vec<u8>) -> Result<()> {
         self.unlock_session_input(Zeroizing::new(key))
     }
-    fn unlock_session_input(&self, key: impl AsRef<[u8]>) -> Result<()> {
+    pub fn unlock_session_input(&self, key: impl AsRef<[u8]>) -> Result<()> {
         self.unlock_with(false, move |_| {
             Ok(MasterKey::from_bytes(key.as_ref().try_into().map_err(
                 |_| SsyncError::InvalidArgument("session key length".into()),
@@ -1255,6 +1316,7 @@ impl Vault {
         self.trust
             .store(false, std::sync::atomic::Ordering::Release);
         g.retire_queries();
+        g.pending = None;
         g.session = None;
     }
     /// Operator consent, for this session only, to let an empty catalog

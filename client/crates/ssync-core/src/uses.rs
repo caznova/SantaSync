@@ -13,7 +13,11 @@ pub(super) fn name(store: &Path) -> Result<Option<String>> {
     if !leaf(store)?.is_some_and(|m| m.is_file() && m.len() >= 16) {
         return Ok(None);
     }
+    #[cfg(windows)]
+    let mut file = ssync_win32::open_file_nofollow_ro(store)?;
+    #[cfg(unix)]
     use rustix::fs::{Mode, OFlags, open};
+    #[cfg(unix)]
     let mut file = File::from(open(
         store,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,

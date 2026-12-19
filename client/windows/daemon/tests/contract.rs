@@ -1,0 +1,515 @@
+use serde_json::{Value, json};
+use ssync_testserver::{TEST_TOKEN, TestServer};
+use std::{
+    collections::BTreeSet,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+
+struct Client {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: Receiver<Value>,
+    next: u64,
+    events: Vec<Value>,
+    replies: Vec<Value>,
+}
+impl Client {
+    fn open(dir: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ssync-win-daemon"))
+            .arg("--state-dir")
+            .arg(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.unwrap();
+                if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            output,
+            next: 0,
+            events: Vec::new(),
+            replies: Vec::new(),
+        }
+    }
+    fn send(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        writeln!(
+            self.input.as_mut().unwrap(),
+            "{}",
+            json!({"id":self.next,"method":method,"params":params})
+        )
+        .unwrap();
+        self.next
+    }
+    fn receive(&mut self, id: u64, timeout: Duration) -> Value {
+        if let Some(i) = self.replies.iter().position(|v| v["id"] == id) {
+            return self.replies.remove(i);
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let line = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if line.get("event").is_some() {
+                self.events.push(line);
+            } else if line["id"] == id {
+                return line;
+            } else {
+                self.replies.push(line);
+            }
+        }
+    }
+    fn request(&mut self, method: &str, p: Value) -> Value {
+        let id = self.send(method, p);
+        self.receive(id, Duration::from_secs(25))
+    }
+    fn call(&mut self, method: &str, p: Value) -> Value {
+        let r = self.request(method, p);
+        assert_eq!(r["ok"], true, "{method}: {:?}", r["error"]);
+        r["result"].clone()
+    }
+    fn err(&mut self, method: &str, p: Value, code: &str) {
+        let r = self.request(method, p);
+        assert_eq!(r["ok"], false, "{method}");
+        assert_eq!(r["error"]["code"], code, "{method}");
+    }
+    fn event(&self, name: &str) -> bool {
+        self.events.iter().any(|e| e["event"] == name)
+    }
+    fn close(&mut self) {
+        self.input.take();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "daemon did not exit after stdin EOF"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        if self.child.try_wait().unwrap().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn config(s: &TestServer, password: &str) -> Value {
+    json!({"url":s.url(),"token":TEST_TOKEN,"device_name":"contract device","password":password})
+}
+
+#[test]
+fn csharp_methods_dispatch() {
+    let codec = include_str!("../../SsyncWinApp/src/SsyncWinCore/NdjsonCodec.cs");
+    let list = codec
+        .split_once("AllMethods =")
+        .unwrap()
+        .1
+        .split_once("};")
+        .unwrap()
+        .0;
+    let methods: BTreeSet<_> = list.split('"').skip(1).step_by(2).collect();
+    let client = include_str!("../../SsyncWinApp/src/SsyncWinCore/DaemonClient.cs");
+    let calls: BTreeSet<_> = client
+        .lines()
+        .filter_map(|line| {
+            if line.contains("NdjsonCodec.EncodeSessionKeyRequest(") {
+                return Some(
+                    codec
+                        .split_once("w.WriteString(\"method\", \"")?
+                        .1
+                        .split_once('"')?
+                        .0,
+                );
+            }
+            let (prefix, rest) = line.split_once("(\"")?;
+            if !prefix.ends_with("RawAsync")
+                && !prefix.contains("CallAsync<")
+                && !prefix.ends_with("new DaemonRequest")
+            {
+                return None;
+            }
+            Some(rest.split_once('"')?.0)
+        })
+        .collect();
+    assert_eq!(calls, methods);
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::open(&dir.path().join("state"));
+    for method in methods {
+        if method == "shutdown" {
+            continue;
+        }
+        let r = c.request(method, json!({}));
+        assert_ne!(r["error"]["code"], "unknown_method", "{method}");
+        assert_ne!(r["error"]["code"], "internal", "{method}");
+    }
+    c.err("not_a_method", json!({}), "unknown_method");
+    assert_eq!(c.call("shutdown", json!({}))["ok"], true);
+    c.close();
+}
+
+#[test]
+fn lifecycle_and_operations_over_stdio() {
+    let server = TestServer::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    let state = path.join("state");
+    let source = path.join("note.txt");
+    let output = path.join("out");
+    let import = path.join("input");
+    std::fs::write(&source, b"contract plaintext marker").unwrap();
+    std::fs::create_dir(&output).unwrap();
+    std::fs::create_dir(&import).unwrap();
+    std::fs::write(import.join("other.txt"), b"folder import").unwrap();
+    let empty = path.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let pw = "first passphrase";
+    let next = "changed passphrase";
+    let root = ssync_core::ROOT_ID;
+    let mut c = Client::open(&state);
+    assert_eq!(c.call("status", json!({}))["vault_state"], "not_configured");
+    assert_eq!(
+        c.call("probe_server", config(&server, pw))["vault_initialized"],
+        false
+    );
+    let init = c.call("init_vault", config(&server, pw));
+    assert_eq!(init["unconfirmed"], false);
+    assert!(ssync_format::RecoveryKey::parse(init["recovery_key"].as_str().unwrap()).is_ok());
+    assert_eq!(
+        c.call("status", json!({}))["device_name"],
+        "contract device"
+    );
+    assert!(c.event("state_changed"));
+    let sub = c.call("create_folder", json!({"parent_id":root,"name":"sub"}))["id"].clone();
+    let empty_check = c.call(
+        "check_upload_conflicts",
+        json!({"local_paths":[empty],"parent_id":root}),
+    );
+    assert_eq!(empty_check["items"][0]["kind"], "dir");
+    let empty_result = c.call(
+        "upload_file",
+        json!({"local_path":empty,"relative_path":"empty","parent_id":root,"job_id":"directory"}),
+    );
+    assert_eq!(empty_result["node"]["kind"], "dir");
+    let up = c.call(
+        "upload_file",
+        json!({"local_path":source,"parent_id":root,"job_id":"direct","thumbnails":false}),
+    );
+    assert_eq!(up["status"], "uploaded");
+    let id = up["node"]["id"].clone();
+    assert_eq!(
+        c.call("read_file_range", json!({"id":id,"offset":0,"length":8}))["data_b64"],
+        "Y29udHJhY3Q="
+    );
+    let check = c.call(
+        "check_upload_conflicts",
+        json!({"local_paths":[source],"parent_id":root,"sync":true}),
+    );
+    assert_eq!(check["conflicts"][0]["existing"]["id"], id);
+    assert_eq!(
+        c.call("move_nodes", json!({"ids":[id],"target_parent_id":sub}))["moved_count"],
+        1
+    );
+    assert_eq!(
+        c.call("rename_node", json!({"id":id,"new_name":"renamed.txt"}))["name"],
+        "renamed.txt"
+    );
+    c.call("set_pinned", json!({"id":id,"pinned":true}));
+    assert_eq!(c.call("list_pins", json!({}))["total"], 1);
+    c.call("pin_download_step", json!({"max_bytes":1048576}));
+    assert_eq!(
+        c.call(
+            "export_nodes",
+            json!({"ids":[sub],"dest_dir":output,"job_id":"copy"})
+        )["exported_files"],
+        1
+    );
+    assert_eq!(
+        std::fs::read(output.join("sub/renamed.txt")).unwrap(),
+        b"contract plaintext marker"
+    );
+    assert_eq!(
+        c.call(
+            "import_folder",
+            json!({"local_path":import,"remote_dir":"/imported","jobs":2,"thumbnails":false})
+        )["imported_files"],
+        1
+    );
+    assert!(c.event("upload_progress") && c.event("export_progress") && c.event("sync_update"));
+    assert_eq!(c.call("gc_capabilities", json!({}))["exact_discard"], true);
+    assert_eq!(
+        c.call("gc_declare_pending", json!({}))["pending"],
+        Value::Null
+    );
+    c.call("gc_live_preview", json!({}));
+    server
+        .store()
+        .set_storage_features(Some(ssync_net::StorageFeatures {
+            checkpoint: true,
+            max_checkpoint_bytes: Some(16 << 20),
+            gc: Some(ssync_net::GcMode::Plan),
+        }));
+    assert_eq!(c.call("storage_features", json!({}))["gc"], "plan");
+    assert_eq!(
+        c.call("publish_checkpoint", json!({}))["outcome"],
+        "published"
+    );
+    assert_eq!(c.call("gc_declare_fresh", json!({}))["state"], "report");
+    c.err(
+        "gc_declare_discard_exact",
+        json!({"scope":"missing"}),
+        "invalid_argument",
+    );
+    assert_eq!(
+        c.call("gc_declare_inspect_mismatch_v1", json!({}))["record"],
+        Value::Null
+    );
+    assert_eq!(
+        c.call("managed_sweep_preview", json!({}))["supported"],
+        false
+    );
+    let manifest = json!({"manifest":"aa".repeat(32)});
+    assert_eq!(
+        c.call("managed_sweep_confirm", manifest.clone())["outcome"],
+        "unsupported"
+    );
+    assert_eq!(
+        c.call("managed_sweep_pending", json!({}))["items"][0]["manifest"],
+        manifest["manifest"]
+    );
+    assert_eq!(c.call("managed_sweep_cancel", manifest)["cancelled"], true);
+    assert_eq!(c.call("server_stats", json!({}))["vault_initialized"], true);
+    assert_eq!(
+        c.call("update_connection", config(&server, pw))["device_name"],
+        "contract device"
+    );
+    c.call(
+        "change_password",
+        json!({"current_password":pw,"new_password":next}),
+    );
+    let recovery =
+        c.call("rotate_recovery_key", json!({"current_password":next}))["recovery_key"].clone();
+    let session = c.call("export_session_key", json!({}))["session_key_b64"].clone();
+    let job = c.call(
+        "transfer_enqueue",
+        json!({"local_path":source,"parent_id":sub,"name":"queued.txt"}),
+    );
+    let job_id = job["id"].clone();
+    c.call("set_active_folder", json!({"folder_id":sub}));
+    assert_eq!(c.call("active_folder", json!({}))["folder_id"], sub);
+    c.call(
+        "set_transfer_policy",
+        json!({"paused":true,"wifi_lan_only":false,"windows":[]}),
+    );
+    assert_eq!(
+        c.call("transfer_policy_block", json!({}))["block"],
+        "paused"
+    );
+    assert_eq!(c.call("lock", json!({}))["locked"], true);
+    let locked = c.call("status", json!({}));
+    assert_eq!(locked["vault_state"], "locked");
+    assert_eq!(locked["mounted"], false);
+    assert!(locked["server_url"].is_null() && locked["storage"].is_null());
+    c.err("list_children", json!({"parent_id":root}), "locked");
+    c.close();
+    let mut c = Client::open(&state);
+    c.err(
+        "unlock_password",
+        json!({"password":next,"auto_mount":false,"mount_mode":"nfs"}),
+        "invalid_argument",
+    );
+    c.err("unlock_password", json!({"password":pw}), "wrong_password");
+    assert_eq!(
+        c.call(
+            "unlock_password",
+            json!({"password":next,"mount_mode":"drive","mount_path":"R:","auto_mount":false})
+        )["mounted"],
+        false
+    );
+    assert_eq!(c.call("transfer_list", json!({}))["jobs"][0]["id"], job_id);
+    c.call("transfer_cancel", json!({"job_id":job_id}));
+    c.call("transfer_resume", json!({"job_id":job_id}));
+    assert_eq!(
+        c.call("transfer_run_queue", json!({"max_jobs":4}))["done"],
+        1
+    );
+    assert!(c.event("durable_transfers_changed") && c.event("durable_transfer_progress"));
+    c.call("transfer_remove", json!({"job_id":job_id}));
+    assert_eq!(
+        c.call("delete_nodes", json!({"ids":[id]}))["deleted_count"],
+        1
+    );
+    c.call("lock", json!({}));
+    c.call("unlock_recovery_key", json!({"recovery_key":recovery}));
+    c.call("lock", json!({}));
+    c.call("unlock_session_key", json!({"session_key_b64":session}));
+    c.close();
+    for entry in std::fs::read_dir(&state).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            assert!(!bytes.starts_with(b"SQLite format 3"));
+            assert!(!bytes.windows(25).any(|b| b == b"contract plaintext marker"));
+        }
+    }
+    let mut joiner = Client::open(&path.join("joiner"));
+    assert!(
+        joiner.call("configure_and_join", config(&server, next))["head_seq"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        joiner.call("list_children", json!({"parent_id":root}))["total"]
+            .as_u64()
+            .unwrap()
+            >= 2
+    );
+    joiner.call("reset", json!({}));
+    assert_eq!(
+        joiner.call("status", json!({}))["vault_state"],
+        "not_configured"
+    );
+    joiner.close();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a real WinFsp installation and a free drive letter"]
+fn winfsp_mount_modes_and_restart() {
+    let server = TestServer::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    let state = path.join("state");
+    let folder = path.join("mounted");
+    let folder_text = folder
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
+    let drive = ('D'..='Z')
+        .rev()
+        .map(|c| format!("{c}:"))
+        .find(|s| !Path::new(&format!("{s}\\")).exists())
+        .unwrap();
+    let mut c = Client::open(&state);
+    c.call("init_vault", config(&server, "test passphrase"));
+    let mounted = c.call("mount", json!({"mount_mode":"drive","mount_path":drive}));
+    assert_eq!(mounted["mount_path"], drive);
+    assert_eq!(mounted["mount_mode"], "drive");
+    assert!(Path::new(&format!("{drive}\\")).is_dir());
+    assert!(c.event("mount_changed"));
+    c.err(
+        "mount",
+        json!({"mount_mode":"drive","mount_path":drive}),
+        "already_mounted",
+    );
+    c.call("unmount", json!({}));
+    c.close();
+    let mut c = Client::open(&state);
+    let mounted = c.call("unlock_password",json!({"password":"test passphrase","mount_mode":"folder","mount_path":folder_text,"auto_mount":true}));
+    assert_eq!(mounted["mount_path"], folder_text);
+    let file = folder.join("staged.txt");
+    let mut out = std::fs::File::create(&file).unwrap();
+    out.write_all(b"first ").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    out.write_all(b"second").unwrap();
+    c.err("unmount", json!({}), "conflict");
+    drop(out);
+    c.call("flush_uploads", json!({}));
+    assert_eq!(std::fs::read(file).unwrap(), b"first second");
+    c.call("lock", json!({}));
+    assert!(!folder.exists());
+    c.close();
+}
+
+#[test]
+fn lock_and_eof_abort_a_held_http_exchange() {
+    use std::{io::Read, net::TcpListener, time::Instant};
+    let server = TestServer::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let mut c = Client::open(&state);
+    c.call("init_vault", config(&server, "test passphrase"));
+    for eof in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let update = c.send(
+            "update_connection",
+            json!({"url":format!("http://{}",listener.local_addr().unwrap()),
+            "token":TEST_TOKEN,"device_name":"must not publish"}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut request = BufReader::new(&mut socket);
+        let mut line = String::new();
+        request.read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /v1/stats "));
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(request.read_line(&mut line).unwrap(), 0);
+        }
+        if eof {
+            c.close();
+        } else {
+            let lock = c.send("lock", json!({}));
+            assert_eq!(
+                c.receive(lock, Duration::from_secs(3))["result"]["locked"],
+                true
+            );
+            assert_eq!(c.receive(update, Duration::from_secs(3))["ok"], false);
+            c.call("unlock_password", json!({"password":"test passphrase"}));
+            assert_eq!(
+                c.call("status", json!({}))["device_name"],
+                "contract device"
+            );
+        }
+        assert!(match request.read(&mut [0]) {
+            Ok(0) => true,
+            Err(e) => matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ),
+            _ => false,
+        });
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}

@@ -1,0 +1,40 @@
+[package]
+name = "ssync-win-daemon"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "ssync-win-daemon"
+path = "src/main.rs"
+
+[dependencies]
+ssync-win-platform = { path = "../platform" }
+ssync-core = { path = "../../crates/ssync-core" }
+ssync-writer = { path = "../../crates/ssync-writer" }
+serde_json = "1.0.154"
+anyhow = "1.0.105"
+zeroize = "1.9.2"
+data-encoding = "2.11.1"
+ssync-format = { path = "../../crates/ssync-format" }
+ssync-net = { path = "../../crates/ssync-net" }
+hex = "0.4.3"
+blake3 = "1.8.7"
+ssync-win32 = { path = "../../crates/ssync-win32" }
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+tempfile = "3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["process", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+ssync-testserver = { path = "../../crates/ssync-testserver" }

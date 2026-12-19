@@ -1,5 +1,7 @@
 use crate::{Result, SsyncError};
-use std::{fs, fs::File, io, path::Path};
+#[cfg(unix)]
+use std::fs;
+use std::{fs::File, io, path::Path};
 
 // Android keeps every directory above an app's own traverse-only for it (/ is
 // 751, /data and /data/user 771, /data/user/0 711): a walk opens each one
@@ -10,12 +12,13 @@ use std::{fs, fs::File, io, path::Path};
 pub(super) fn dir_open_flags() -> rustix::fs::OFlags {
     rustix::fs::OFlags::PATH
 }
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 pub(super) fn dir_open_flags() -> rustix::fs::OFlags {
     rustix::fs::OFlags::RDONLY
 }
 
 /// `/` or `.`: where a walk starts.
+#[cfg(unix)]
 pub(super) fn open_root(path: &str) -> Result<File> {
     use rustix::fs::{Mode, OFlags, open};
     open(
@@ -29,6 +32,7 @@ pub(super) fn open_root(path: &str) -> Result<File> {
 
 /// The same directory, opened so that it can be read and synced. `.` cannot
 /// leave it, and the identity is the one the walk checked.
+#[cfg(unix)]
 pub(super) fn reopen(dir: &File) -> Result<File> {
     use rustix::fs::{Mode, OFlags, openat};
     openat(
@@ -43,9 +47,10 @@ pub(super) fn reopen(dir: &File) -> Result<File> {
 
 pub(super) struct Destination {
     parent: File,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     name: std::ffi::OsString,
     file: File,
+    #[cfg(unix)]
     path: std::path::PathBuf,
     roots: [DirId; 2],
 }
@@ -229,18 +234,77 @@ mod descriptor_tests {
     }
 }
 
+/// The held parent is (now) a vault root.
+#[cfg(windows)]
+fn roots_hold(parent: &File, roots: &[DirId; 2]) -> Result<bool> {
+    Ok(roots.contains(&identity(parent)?))
+}
+
 fn inside() -> SsyncError {
     SsyncError::InvalidArgument("destination inside vault storage".into())
 }
 
 pub(super) type DirId = (u64, u64);
 
+#[cfg(windows)]
+pub(super) fn identity(dir: &File) -> Result<DirId> {
+    let i = ssync_win32::file_info(dir)?;
+    Ok((i.dev, i.ino))
+}
+
+#[cfg(windows)]
+fn component(name: &std::ffi::OsStr) -> Result<&str> {
+    name.to_str()
+        .ok_or_else(|| SsyncError::InvalidArgument("destination path is not Unicode".into()))
+}
+
+/// Windows walk: absolutize lexically (`C:\`, `\\server\share\`), then open
+/// each component without following reparse points, refusing vault roots.
+// ponytail: links and junctions are refused rather than resolved one
+// component at a time as on Unix. Resolve via reparse data if users need it.
+#[cfg(windows)]
+pub(super) fn walk_windows(dir: &Path, roots: &[DirId; 2]) -> Result<File> {
+    use std::path::{Component, PathBuf};
+    let abs = std::path::absolute(dir)?;
+    let mut base = PathBuf::new();
+    let mut cur: Option<File> = None;
+    for part in abs.components() {
+        let next = match part {
+            Component::Prefix(_) => {
+                base.push(part);
+                continue;
+            }
+            Component::RootDir => {
+                base.push(part);
+                ssync_win32::open_dir_nofollow(&base)?
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                return Err(SsyncError::InvalidArgument("destination path".into()));
+            }
+            Component::Normal(name) => {
+                let parent = cur
+                    .as_ref()
+                    .ok_or_else(|| SsyncError::InvalidArgument("destination path".into()))?;
+                ssync_win32::openat_dir_nofollow(parent, component(name)?)?
+            }
+        };
+        if roots.contains(&identity(&next)?) {
+            return Err(inside());
+        }
+        cur = Some(next);
+    }
+    cur.ok_or_else(|| SsyncError::InvalidArgument("destination path".into()))
+}
+
+#[cfg(unix)]
 pub(super) fn identity(dir: &File) -> Result<DirId> {
     use std::os::unix::fs::MetadataExt;
     let m = dir.metadata()?;
     Ok((m.dev(), m.ino()))
 }
 
+#[cfg(unix)]
 pub(super) fn check_parent(parent: &File, forbidden: &[DirId; 2]) -> Result<()> {
     use rustix::fs::{Mode, OFlags, openat};
     let mut dir = parent.try_clone()?;
@@ -266,6 +330,7 @@ pub(super) fn check_parent(parent: &File, forbidden: &[DirId; 2]) -> Result<()> 
 
 // Follow links outside the roots, but interpret their contents one component
 // at a time too. A single kernel-followed link may traverse a root and leave it.
+#[cfg(unix)]
 pub(super) fn walk(
     mut dir: File,
     path: &Path,
@@ -325,13 +390,19 @@ impl Destination {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let start = open_root(if dir.is_absolute() { "/" } else { "." })?;
-        if dir.is_relative() {
-            check_parent(&start, &roots)?;
-        }
-        let parent = walk(start, dir, &roots, &mut 0)?;
-        let parent = reopen(&parent)?;
-        check_parent(&parent, &roots)?;
+        #[cfg(unix)]
+        let parent = {
+            let start = open_root(if dir.is_absolute() { "/" } else { "." })?;
+            if dir.is_relative() {
+                check_parent(&start, &roots)?;
+            }
+            let parent = walk(start, dir, &roots, &mut 0)?;
+            let parent = reopen(&parent)?;
+            check_parent(&parent, &roots)?;
+            parent
+        };
+        #[cfg(windows)]
+        let parent = walk_windows(dir, &roots)?;
         #[cfg(unix)]
         let opened = {
             use rustix::fs::{Mode, OFlags, openat};
@@ -344,8 +415,8 @@ impl Destination {
             .map(File::from)
             .map_err(io::Error::from)
         };
-        #[cfg(not(unix))]
-        let opened = File::options().write(true).create_new(true).open(dest);
+        #[cfg(windows)]
+        let opened = ssync_win32::create_new_at_nofollow(&parent, component(name)?);
         let file = opened.map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => {
                 SsyncError::InvalidArgument("destination already exists".into())
@@ -355,8 +426,9 @@ impl Destination {
         Ok(Self {
             parent,
             file,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             name: name.to_owned(),
+            #[cfg(unix)]
             path: dest.to_owned(),
             roots,
         })
@@ -378,6 +450,42 @@ impl Destination {
             || !same(self.file.metadata()?, fs::symlink_metadata(&self.path)?)
         {
             return Err(SsyncError::Io("export destination changed".into()));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    fn check_name(&self) -> Result<()> {
+        let now = ssync_win32::statat_nofollow(&self.parent, component(&self.name)?)?;
+        let held = ssync_win32::file_info(&self.file)?;
+        if roots_hold(&self.parent, &self.roots)?
+            || !now.is_some_and(|n| !n.is_reparse && (n.dev, n.ino) == (held.dev, held.ino))
+        {
+            return Err(SsyncError::Io("export destination changed".into()));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    fn remove_created(&self) -> Result<()> {
+        // Erase even if the output was moved out of the held directory.
+        self.file.set_len(0)?;
+        let held = ssync_win32::file_info(&self.file)?;
+        let remove = |name: &str| -> Result<bool> {
+            match ssync_win32::statat_nofollow(&self.parent, name)? {
+                Some(s) if !s.is_reparse && (s.dev, s.ino) == (held.dev, held.ino) => {
+                    ssync_win32::unlinkat_file(&self.parent, name)?;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        };
+        if !remove(component(&self.name)?)? {
+            for (name, _) in ssync_win32::read_dir_nofollow(&self.parent)? {
+                if let Some(name) = name.to_str()
+                    && remove(name)?
+                {
+                    break;
+                }
+            }
         }
         Ok(())
     }
@@ -411,17 +519,15 @@ impl Destination {
     pub(super) fn finish(self, result: Result<()>) -> Result<()> {
         let result = result.and_then(|()| {
             self.file.sync_all()?;
-            self.parent.sync_all()?;
-            #[cfg(unix)]
+            crate::blobdir::sync_dir(&self.parent)?;
+            #[cfg(any(unix, windows))]
             self.check_name()?;
             Ok(())
         });
         if result.is_err() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             self.remove_created()?;
-            #[cfg(not(unix))]
-            fs::remove_file(self.path)?;
-            self.parent.sync_all()?;
+            crate::blobdir::sync_dir(&self.parent)?;
         }
         result
     }

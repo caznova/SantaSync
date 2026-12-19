@@ -276,3 +276,30 @@ pub(super) fn attach(
     info.media = Some(media_info);
     Ok(())
 }
+
+impl super::Daemon {
+    pub(super) fn durable_preview<'a>(
+        &self,
+        mime: &'a str,
+        name: &str,
+        path: &Path,
+        open: impl FnOnce() -> Option<File>,
+        valid: impl FnOnce(&File) -> bool,
+    ) -> (&'a str, u32, u32, u64, Option<Vec<u8>>) {
+        let visual =
+            mime.starts_with("image/") || mime.starts_with("video/") || is_visual_media(name);
+        let effective_mime = if mime.is_empty() && visual {
+            self::mime(name)
+        } else {
+            mime
+        };
+        let preview = if visual && let Some(mut f) = open() {
+            let preview = preview_for_enqueue(&mut f, path, name);
+            valid(&f).then_some(preview)
+        } else {
+            None
+        };
+        let (w, h, duration, thumb) = preview.unwrap_or((0, 0, 0, None));
+        (effective_mime, w, h, duration, thumb)
+    }
+}

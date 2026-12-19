@@ -4,10 +4,10 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.90%2B%20(2024)-f97316.svg)](server/Cargo.toml)
-[![Platforms](https://img.shields.io/badge/Clients-macOS%20%7C%20iOS%20%7C%20Android%20%7C%20CLI-10b981.svg)](client/)
+[![Platforms](https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20%7C%20Android%20%7C%20CLI-10b981.svg)](client/)
 [![Server](https://img.shields.io/badge/Server-Linux%20%7C%20macOS%20%7C%20Docker-6366f1.svg)](server/)
 
-> **แพลตฟอร์มซิงก์ไฟล์และคลาวด์ส่วนตัวแบบ Self-Hosted เข้ารหัสต้นทางถึงปลายทาง (Zero-Knowledge End-to-End Encrypted) — รวมเซิร์ฟเวอร์จัดเก็บข้อมูลภาษา Rust ประสิทธิภาพสูงเข้ากับแอปเนทีฟครบทุกแพลตฟอร์มทั้ง macOS, iOS, Android และ CLI**
+> **แพลตฟอร์มซิงก์ไฟล์และคลาวด์ส่วนตัวแบบ Self-Hosted เข้ารหัสต้นทางถึงปลายทาง (Zero-Knowledge End-to-End Encrypted) — รวมเซิร์ฟเวอร์จัดเก็บข้อมูลภาษา Rust ประสิทธิภาพสูงเข้ากับแอปเนทีฟครบทุกแพลตฟอร์มทั้ง macOS, Windows, iOS, Android และ CLI**
 
 **SantaSync** รวมระบบทั้งฝั่งไคลเอนต์ ([`client/`](client/)) และฝั่งเซิร์ฟเวอร์ ([`server/`](server/)) สำหรับจัดเก็บคลังรูปภาพ วิดีโอ และเอกสารส่วนตัวขนาดหลายเทราไบต์ (Multi-TB) ไว้ในคลังโค้ดเดียว โดยยังคงแยกขอบเขตความปลอดภัยระดับ Zero-Knowledge อย่างเคร่งครัด:
 
@@ -22,6 +22,9 @@
 แอป SwiftUI เนทีฟบนแถบเมนู (**Menu Bar**) พร้อมหน้าต่าง **Vault Browser** แบบ 3 คอลัมน์เต็มรูปแบบ (macOS 15+) รองรับปลดล็อกด้วย Touch ID, พรีวิวรูปภาพและสตรีมมีเดียในหน่วยความจำโดยตรง, ถังขยะ (**Trash**) และประวัติเวอร์ชันไฟล์ (**Version History**), ลากวางอัปโหลดพร้อมตรวจสอบไฟล์ซ้ำ, คิวรับส่งข้อมูลถาวร และการเมานต์เข้า Finder (*Folder* หรือ *Network Drive*) ขับเคลื่อนด้วย `ssync-mac-daemon`
 
 ![ตัวอย่างแอป SantaSync บน macOS](docs/images/macos-client.png)
+
+### แอปพลิเคชัน Windows, System Tray และไดรฟ์จำลอง WinFsp (`client/windows/`)
+แอปเดสก์ท็อป **WPF Fluent** เนทีฟ (`SsyncWinApp`, .NET 10) พร้อมไอคอน **System Tray** และหน้าต่าง **Vault Browser** (รูปย่อ, จัดกลุ่มตามวัน, ลากวางอัปโหลด, ค้นหา, ปักหมุดออฟไลน์, คิวรับส่งข้อมูล และจัดการพื้นที่) ขับเคลื่อนด้วย `ssync-win-daemon` รองรับการเมานต์ไดรฟ์หรือโฟลเดอร์ผ่าน **WinFsp** พร้อมชั้นแคชเขียนแบบเข้ารหัส, ปลดล็อกด้วย Windows Hello + DPAPI, สลับหลาย Vault ตามรหัสผ่าน (Password-Routed Vaults), ซ่อนหน้าต่างจากการแคปหน้าจอและ Windows Recall (`WDA_EXCLUDEFROMCAPTURE`), ล้างคลิปบอร์ดอัตโนมัติ, สิทธิ์ DACL เฉพาะเจ้าของ, ล็อกอัตโนมัติเมื่อพักเครื่อง/ล็อกหน้าจอ/ไม่ใช้งาน และพรีวิวในหน่วยความจำโดยไม่ลงดิสก์ (รูปภาพ, ข้อความ, PDF และวิดีโอ/เสียงผ่าน Media Foundation `IMFByteStream`) ซึ่งล้างหน่วยความจำทันทีเมื่อล็อก
 
 ### แอปพลิเคชันมือถือ iOS และ Android (`client/ios/` & `client/android/`)
 แอปเนทีฟ **SwiftUI** บน iOS และ **Jetpack Compose Material 3** บน Android ที่เชื่อมต่อแกนกลาง Rust เดียวกันผ่าน UniFFI — รองรับการปลดล็อกด้วยสแกนใบหน้า/ลายนิ้วมือ, ปิดผนึกข้อมูลในเครื่องแบบ Zero-Plaintext, **ตัวเลือกรูป/วิดีโอและไฟล์ในเครื่องแบบจัดกลุ่มตามวัน** (แตะเลือกทั้งวันได้ในปุ่มเดียว สตรีมผ่าน Unlinked FD แบบไม่แตะดิสก์บน iOS และรองรับอัปโหลด/แชร์ข้ามโปรไฟล์จาก Samsung Secure Folder บน Android), ถังขยะและย้อนเวอร์ชันไฟล์ร่วมกันทุกเครื่อง, ค้นหาชื่อไฟล์ทันที, ปักหมุดโฟลเดอร์ออฟไลน์ไม่จำกัดเพดานขนาด และสตรีมวิดีโอ/เสียงจากหน่วยความจำโดยไม่ทิ้งไฟล์ชั่วคราว
@@ -70,7 +73,7 @@
 
 ```text
 SantaSync/
-├── client/                      # เวิร์กสเปซฝั่งไคลเอนต์ (Rust Core, CLI, macOS, iOS, Android)
+├── client/                      # เวิร์กสเปซฝั่งไคลเอนต์ (Rust Core, CLI, macOS, Windows, iOS, Android)
 │   ├── crates/
 │   │   ├── ssync-format/        # รูปแบบข้อมูลเข้ารหัส v1/v2 ลำดับชั้นกุญแจ ชิ้นไฟล์ และบันทึกสารบัญ
 │   │   ├── ssync-net/           # ชั้นสื่อสาร HTTP/2 & HTTP/1.1 (rustls) ระบบ Batch และการลองใหม่
@@ -78,8 +81,10 @@ SantaSync/
 │   │   ├── ssync-writer/        # ไปป์ไลน์หั่นไฟล์ สร้างรูปย่อ ใบเสร็จทำต่อ และจัดการไฟล์ชื่อซ้ำ
 │   │   ├── ssync-cli/           # เครื่องมือบรรทัดคำสั่ง `ssync`
 │   │   ├── ssync-ffi/           # ตัวเชื่อม UniFFI สำหรับแอปมือถือและเดสก์ท็อป
+│   │   ├── ssync-win32/         # ฟังก์ชัน Win32 ระดับระบบ (DACL, เปิดไฟล์ไม่ตาม Symlink/Reparse, ล็อกไฟล์) สำหรับ Windows
 │   │   └── ssync-testserver/    # เซิร์ฟเวอร์จำลองในโปรเซสสำหรับชุดทดสอบไคลเอนต์
 │   ├── macos/                   # แอป macOS SwiftUI (`SsyncMacApp`) + โปรเซส `ssync-mac-daemon`
+│   ├── windows/                 # แอป Windows WPF (`SsyncWinApp`), โปรเซส `ssync-win-daemon` (WinFsp) และ `ssync-win-audit`
 │   ├── ios/                     # แอป iOS SwiftUI (`SsyncIOSApp`) + แพ็กเกจ `SsyncIOSKit`
 │   ├── android/                 # แอป Android Jetpack Compose (`io.acaz.ssync`) + JNI/UniFFI
 │   └── docs/                    # เอกสารข้อกำหนดการเข้ารหัส สัญญา API และโปรโตคอล
@@ -104,6 +109,7 @@ SantaSync/
 - **Rust** `1.90+` (Edition 2024) ติดตั้งผ่าน `rustup`
 - **คอนเทนเนอร์เซิร์ฟเวอร์ (ทางเลือก):** Docker พร้อม Compose v2
 - **macOS Client:** macOS 15+, Xcode 16+ (Swift 6)
+- **Windows Client:** Windows 10/11, .NET 10 SDK, Rust toolchain และ [WinFsp](https://winfsp.dev/) (สำหรับการเมานต์ไดรฟ์/โฟลเดอร์)
 - **iOS Client:** Xcode 16+ พร้อม iOS SDK และ Rust targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android Client:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk` และ Rust Android targets
 
@@ -154,11 +160,15 @@ cargo build --release -p ssync-cli
 ./target/release/ssync verify --deep
 ```
 
-### 3. สร้างแอปพลิเคชันบน macOS, iOS และ Android (`client/`)
+### 3. สร้างแอปพลิเคชันบน macOS, Windows, iOS และ Android (`client/`)
 
 ```sh
 # สร้างชุดแอป macOS Menu Bar + Vault Browser (client/macos/build/SsyncMac.app)
 cd client && ./macos/scripts/build-app.sh && open ./macos/build/SsyncMac.app
+
+# สร้างโปรเซส Windows daemon (`ssync-win-daemon`) และแอป WPF Fluent พร้อมชุดทดสอบ
+cd client && cargo build --release --manifest-path windows/Cargo.toml -p ssync-win-daemon
+dotnet build windows/SsyncWinApp/SsyncWinApp.sln && dotnet test windows/SsyncWinApp/tests/SsyncWinCore.Tests/SsyncWinCore.Tests.csproj
 
 # สร้าง XCFramework ฝั่ง iOS และสร้างโปรเจกต์ Xcode
 cd client && ./ios/scripts/build-ios-libs.sh && python3 ./ios/scripts/generate-xcodeproj.py

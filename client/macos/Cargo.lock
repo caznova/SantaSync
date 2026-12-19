@@ -1506,6 +1506,7 @@ dependencies = [
  "rustix",
  "ssync-format",
  "ssync-net",
+ "ssync-win32",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1608,6 +1609,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssync-win32"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "ssync-writer"
 version = "0.1.0"
 dependencies = [
@@ -1626,6 +1635,7 @@ dependencies = [
  "serde_json",
  "ssync-format",
  "ssync-net",
+ "ssync-win32",
  "thiserror",
  "unicode-normalization",
  "wait-timeout",

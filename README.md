@@ -4,10 +4,10 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.90%2B%20(2024)-f97316.svg)](server/Cargo.toml)
-[![Platforms](https://img.shields.io/badge/Clients-macOS%20%7C%20iOS%20%7C%20Android%20%7C%20CLI-10b981.svg)](client/)
+[![Platforms](https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20%7C%20Android%20%7C%20CLI-10b981.svg)](client/)
 [![Server](https://img.shields.io/badge/Server-Linux%20%7C%20macOS%20%7C%20Docker-6366f1.svg)](server/)
 
-> **Self-hosted, zero-knowledge, end-to-end encrypted personal cloud and file synchronization platform — combining a high-throughput Rust storage server with native clients for macOS, iOS, Android, and CLI.**
+> **Self-hosted, zero-knowledge, end-to-end encrypted personal cloud and file synchronization platform — combining a high-throughput Rust storage server with native clients for macOS, Windows, iOS, Android, and CLI.**
 
 **SantaSync** unifies the complete client and server stack for private, multi-terabyte media and document vaults into a single repository while preserving a strict cryptographic boundary between [`client/`](client/) and [`server/`](server/):
 
@@ -22,6 +22,9 @@
 Native SwiftUI **Menu Bar** status popover and full three-column **Vault Browser** window (macOS 15+) with Touch ID unlock, in-memory media previews, shared **Trash** & **Version History** sheets, drag-and-drop conflict resolution, persistent transfer queues, and loopback Finder mount (*Folder* or *Network Drive* mode) powered by `ssync-mac-daemon`.
 
 ![SantaSync macOS Client](docs/images/macos-client.png)
+
+### Windows App, System Tray & WinFsp Drive (`client/windows/`)
+Native **WPF Fluent** desktop app (`SsyncWinApp`, .NET 10) with **System Tray** controls and full **Vault Browser** (thumbnails, day grouping, drag-and-drop upload, search, offline pins, transfer queue, and storage maintenance), backed by `ssync-win-daemon`. Features **WinFsp** virtual drive/folder mount with encrypted overlay staging, Windows Hello + DPAPI session keys, password-routed multi-vault support, screen-capture / Recall exclusion (`WDA_EXCLUDEFROMCAPTURE`), concealed clipboard auto-clear, owner-only DACLs, auto-lock on sleep/screen-lock/idle, and RAM-only previews (images, text, PDF, and Media Foundation `IMFByteStream` audio/video playback) wiped synchronously on lock.
 
 ### iOS & Android Mobile Apps (`client/ios/` & `client/android/`)
 Native **SwiftUI** (iOS) and **Jetpack Compose Material 3** (Android) apps built over the shared Rust core via UniFFI — featuring biometric session unlock, zero-plaintext local storage, **day-grouped photo/video & device storage pickers** (one-tap whole-day selection, zero-plaintext PhotoKit unlinked-FD streaming on iOS, and Samsung Secure Folder / cross-profile share support on Android), shared **Trash** & **Version History**, instant metadata search, unbounded offline folder pinning, and range-streamed in-memory media playback.
@@ -70,7 +73,7 @@ Full-featured Unix CLI (`ssync`) for vault initialization, multi-worker resumabl
 
 ```text
 SantaSync/
-├── client/                      # Multi-platform client workspace (Rust Core, CLI, macOS, iOS, Android)
+├── client/                      # Multi-platform client workspace (Rust Core, CLI, macOS, Windows, iOS, Android)
 │   ├── crates/
 │   │   ├── ssync-format/        # Vault v1/v2 cryptographic primitives, headers, chunks & log codecs
 │   │   ├── ssync-net/           # Strict HTTP/2 & HTTP/1.1 client transport (rustls), batching & retries
@@ -78,8 +81,10 @@ SantaSync/
 │   │   ├── ssync-writer/        # Chunking pipeline, media thumbnails, resume receipts & conflict handling
 │   │   ├── ssync-cli/           # `ssync` Unix command-line client
 │   │   ├── ssync-ffi/           # Shared UniFFI bindings for mobile and desktop targets
+│   │   ├── ssync-win32/         # Safe Win32 OS primitives (DACLs, nofollow opens, locking) for Windows
 │   │   └── ssync-testserver/    # Ephemeral in-process loopback server for client integration tests
 │   ├── macos/                   # Native SwiftUI macOS app (`SsyncMacApp`) + `ssync-mac-daemon`
+│   ├── windows/                 # Native WPF Windows app (`SsyncWinApp`), `ssync-win-daemon` (WinFsp) & `ssync-win-audit`
 │   ├── ios/                     # Native SwiftUI iOS app (`SsyncIOSApp`) + `SsyncIOSKit`
 │   ├── android/                 # Native Jetpack Compose Android app (`io.acaz.ssync`) + JNI/UniFFI
 │   └── docs/                    # Client cryptographic format, API contract, and protocol docs
@@ -104,6 +109,7 @@ SantaSync/
 - **Rust** `1.90+` (Edition 2024) via `rustup`
 - **Server Container (optional):** Docker with Compose v2
 - **macOS Client:** macOS 15+, Xcode 16+ (Swift 6)
+- **Windows Client:** Windows 10/11, .NET 10 SDK, Rust toolchain, and [WinFsp](https://winfsp.dev/) (for Drive/Folder mount)
 - **iOS Client:** Xcode 16+ with iOS SDK & Rust targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android Client:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk`, and Rust Android targets
 
@@ -159,6 +165,10 @@ cargo build --release -p ssync-cli
 ```sh
 # macOS Menu Bar + Vault Browser app bundle (client/macos/build/SsyncMac.app)
 cd client && ./macos/scripts/build-app.sh && open ./macos/build/SsyncMac.app
+
+# Windows daemon (`ssync-win-daemon`) + WPF Fluent app & unit tests
+cd client && cargo build --release --manifest-path windows/Cargo.toml -p ssync-win-daemon
+dotnet build windows/SsyncWinApp/SsyncWinApp.sln && dotnet test windows/SsyncWinApp/tests/SsyncWinCore.Tests/SsyncWinCore.Tests.csproj
 
 # iOS XCFramework + generated Xcode project
 cd client && ./ios/scripts/build-ios-libs.sh && python3 ./ios/scripts/generate-xcodeproj.py

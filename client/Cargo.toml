@@ -8,6 +8,7 @@ members = [
     "crates/ssync-writer",
     "crates/ssync-cli",
     "crates/ssync-ffi",
+    "crates/ssync-win32",
 ]
 
 # On-wire deadline tests seal/authenticate the original multi-MiB payloads.
@@ -32,6 +33,7 @@ ssync-net = { path = "crates/ssync-net" }
 ssync-testserver = { path = "crates/ssync-testserver" }
 ssync-core = { path = "crates/ssync-core" }
 ssync-writer = { path = "crates/ssync-writer" }
+ssync-win32 = { path = "crates/ssync-win32" }
 
 anyhow = "1.0.105"
 argon2 = "0.6.0"

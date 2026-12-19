@@ -391,7 +391,10 @@ impl ManagedVault {
     /// look; a `sweep_conflict` (a live sealed manifest governs a different
     /// eligible set) is surfaced as a typed `Conflict` error.
     pub fn preview(&self) -> Result<ManagedPreview> {
-        match self.attempt(&CancelToken::new(), |r| r.managed_seal_sweep())? {
+        self.preview_cancellable(&CancelToken::new())
+    }
+    pub fn preview_cancellable(&self, cancel: &CancelToken) -> Result<ManagedPreview> {
+        match self.attempt(cancel, |r| r.managed_seal_sweep())? {
             Ok(m) => Ok(ManagedPreview::Done(m)),
             Err(RemoteError::NotFound) => Ok(ManagedPreview::Unsupported),
             Err(e) => Err(e.into()),

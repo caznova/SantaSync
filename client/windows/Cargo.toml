@@ -1,0 +1,6 @@
+[workspace]
+members = ["daemon", "platform", "tests"]
+resolver = "3"
+
+[profile.test.package.argon2]
+opt-level = 3

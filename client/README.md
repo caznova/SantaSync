@@ -2,7 +2,7 @@
 
 **English** | [ภาษาไทย](README.th.md) · [← Back to SantaSync Root](../README.md)
 
-> **Zero-knowledge, end-to-end encrypted personal cloud and file synchronization client suite — powered by a unified Rust cryptographic core across macOS, iOS, Android, and CLI.**
+> **Zero-knowledge, end-to-end encrypted personal cloud and file synchronization client suite — powered by a unified Rust cryptographic core across macOS, Windows, iOS, Android, and CLI.**
 
 `client/` is the multi-platform client workspace of **SantaSync**, a self-hosted, privacy-first file vault engineered for large personal archives and multi-terabyte media libraries. Every filename, folder structure, thumbnail, metadata attribute, and file chunk is encrypted on the client device before leaving it. Even locally on your own device, all catalog indexes and cached data remain cryptographically sealed at rest — inspecting the local vault directory through Finder or any file manager reveals zero filenames and zero plaintext.
 
@@ -46,6 +46,7 @@ The storage backend lives in the sibling [`../server/`](../server/) workspace. T
 | Platform | Location | Overview |
 |---|---|---|
 | **macOS App & Daemon** | [`macos/`](macos/README.md) | Native SwiftUI Menu Bar utility + full **Vault Browser** window (macOS 15+). Features list/grid views, Quick Preview lightbox, Trash pane & Version History sheet, drag-and-drop uploads, cut/move, Inspector, persistent Transfers queue, Storage & Server telemetry, Touch ID Keychain unlock, automatic lock (sleep/screen-lock/idle), and loopback Finder mount (*Folder* or *Network Drive* mode) backed by `ssync-mac-daemon`. |
+| **Windows App & Daemon** | [`windows/`](windows/) | Native **WPF Fluent** desktop app (`SsyncWinApp`, .NET 10) + System Tray + Rust `ssync-win-daemon`. Features **WinFsp** virtual drive/folder mount with encrypted overlay staging, Vault Browser (thumbnails, day grouping, drag-and-drop uploads, cut/paste, search, offline pins, transfers, storage), RAM-only previews (image/text/PDF and Media Foundation `IMFByteStream` audio/video), Windows Hello + DPAPI session keys, password-routed multi-vault support, `WDA_EXCLUDEFROMCAPTURE` Recall/capture shield, concealed clipboard auto-clear, owner-only DACLs, and fail-closed `ssync-win-audit` harness. |
 | **iOS App** | [`ios/`](ios/README.md) | Native SwiftUI app powered by `SsyncIOSKit` and UniFFI Rust bindings. Includes Face ID / Touch ID unlock with hardware `.complete` Data Protection and backup exclusion, **day-grouped PhotoKit photo & video picker** with zero-plaintext unlinked-FD streaming and multi-batch upload pacing, Files picker integration, Trash & Version History recovery, tracked Share Sheet & file export cleanup on lock, privacy shield, Light/Dark/System themes, and media lightbox streaming. |
 | **Android App** | [`android/`](android/README.md) | Native Jetpack Compose app (API 29+, `arm64-v8a` & `x86_64`) over UniFFI (`libssync_android.so`). Includes BiometricPrompt unlock, `FLAG_SECURE` window protection, **day-grouped MediaStore & direct device folder picker** (compatible with Samsung Secure Folder & cross-profile `ACTION_SEND` shares), compact single-row multi-select bar, Trash & Version History recovery, Storage Access Framework (SAF) crash-resilient exports, Media3 range-streamed video/audio playback, bounded 64 MiB image decode budget, Light/Dark/System themes, and background sync workers. |
 | **CLI (`ssync`)** | [`crates/ssync-cli/`](crates/ssync-cli/README.md) | Full-featured Unix command-line client for vault creation, high-concurrency resumable `import` and `get --resume` restores, selective `sync-folder` and continuous `watch` folder mirroring, shared `trash` & `versions` recovery, `passwd` and `rotate-recovery-key`, signed `checkpoint` publishing, two-phase `gc`, `scrub` inspection, and shallow/deep cryptographic `verify`. |
@@ -63,8 +64,10 @@ sSync-client/
 │   ├── ssync-writer/       # Chunking pipeline, media thumbnails, deduplicated resume receipts, conflict rules
 │   ├── ssync-cli/          # `ssync` command-line interface for desktop, automation, and vault administration
 │   ├── ssync-ffi/          # Shared UniFFI mobile/desktop bindings over `ssync-core` and `ssync-writer`
+│   ├── ssync-win32/        # Safe Win32 OS primitives (DACLs, nofollow opens, file locking) for Windows
 │   └── ssync-testserver/   # Ephemeral in-process loopback server fixture for deterministic integration tests
 ├── macos/                  # SwiftUI macOS app (`SsyncMacApp`) + Rust background helper (`ssync-mac-daemon`)
+├── windows/                # WPF Fluent Windows app (`SsyncWinApp`), `ssync-win-daemon` (WinFsp), `platform` & `ssync-win-audit`
 ├── ios/                    # SwiftUI iOS app (`SsyncIOSApp`), `SsyncIOSKit` SwiftPM package, and native FFI crate
 ├── android/                # Jetpack Compose Android app (`io.acaz.ssync`) and JNI/UniFFI native adapter
 └── docs/                   # Normative wire protocol, cryptographic format, and client API specifications
@@ -77,6 +80,7 @@ sSync-client/
 ### Prerequisites
 - **Rust** `1.90+` (Edition 2024) via `rustup`
 - **macOS App:** macOS 15+, Xcode 16+ (Swift 6)
+- **Windows App:** Windows 10/11, .NET 10 SDK, Rust toolchain, and [WinFsp](https://winfsp.dev/) (for Drive/Folder mount)
 - **iOS App:** Xcode 16+ with iOS SDK & Rust targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android App:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk`, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`)
 
@@ -110,7 +114,19 @@ cargo build --release -p ssync-cli
 open macos/build/SsyncMac.app
 ```
 
-### 3. iOS Application
+### 3. Windows Application (`SsyncWinApp`)
+
+```sh
+# Build the Rust WinFsp daemon (`ssync-win-daemon`) and run daemon/platform tests
+cargo build --release --manifest-path windows/Cargo.toml -p ssync-win-daemon
+cargo test --manifest-path windows/Cargo.toml --workspace
+
+# Build the WPF Fluent solution and run SsyncWinCore unit tests
+dotnet build windows/SsyncWinApp/SsyncWinApp.sln
+dotnet test windows/SsyncWinApp/tests/SsyncWinCore.Tests/SsyncWinCore.Tests.csproj
+```
+
+### 4. iOS Application
 
 ```sh
 # Build the Rust XCFramework + UniFFI Swift bindings and regenerate the Xcode project
@@ -118,7 +134,7 @@ open macos/build/SsyncMac.app
 python3 ios/scripts/generate-xcodeproj.py
 ```
 
-### 4. Android Application
+### 5. Android Application
 
 ```sh
 # Build native arm64-v8a / x86_64 libraries + Kotlin bindings, then assemble & test

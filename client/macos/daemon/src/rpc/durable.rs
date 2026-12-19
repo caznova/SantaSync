@@ -17,11 +17,12 @@ use ssync_core::{
     ByteSource, CancelToken, ConflictPolicy, NetworkClass, PolicyBlock, SsyncError, TimeWindow,
     TransferJob, TransferPolicy, TransferRunOptions, TransferState, UploadBusyPolicy,
 };
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -67,6 +68,7 @@ struct SourceIdentity {
     ctime_ns: i64,
 }
 impl SourceIdentity {
+    #[cfg(not(windows))]
     fn from_path(path: &Path, private: &Path) -> Result<Self> {
         let file = open_source(path, private)?;
         let m = file.metadata()?;
@@ -82,6 +84,7 @@ impl SourceIdentity {
             ctime_ns: m.ctime_nsec(),
         })
     }
+    #[cfg(not(windows))]
     fn validate(&self, file: &File) -> Result<()> {
         let m = file.metadata()?;
         ensure!(
@@ -107,12 +110,46 @@ impl SourceIdentity {
         );
         Ok(())
     }
+    #[cfg(windows)]
+    fn from_path(path: &Path, private: &Path) -> Result<Self> {
+        let file = open_source(path, private)?;
+        let i = ssync_win32::file_info(&file)?;
+        Ok(Self {
+            path: path.to_owned(),
+            dev: i.dev,
+            ino: i.ino,
+            size: i.size,
+            mtime_s: i.mtime_100ns / 10_000_000 - 11_644_473_600,
+            mtime_ns: i.mtime_100ns % 10_000_000 * 100,
+            ctime_s: i.ctime_100ns / 10_000_000,
+            ctime_ns: i.ctime_100ns % 10_000_000 * 100,
+        })
+    }
+    #[cfg(windows)]
+    fn validate(&self, file: &File) -> Result<()> {
+        let i = ssync_win32::file_info(file)?;
+        ensure!(
+            i.is_file
+                && !i.is_reparse
+                && (i.dev, i.ino, i.size, i.mtime_100ns, i.ctime_100ns)
+                    == (
+                        self.dev,
+                        self.ino,
+                        self.size,
+                        (self.mtime_s + 11_644_473_600) * 10_000_000 + self.mtime_ns / 100,
+                        self.ctime_s * 10_000_000 + self.ctime_ns / 100
+                    ),
+            "upload source changed; reselect it"
+        );
+        Ok(())
+    }
     fn open(&self, private: &Path) -> Result<File> {
         let file = open_source(&self.path, private)?;
         self.validate(&file)?;
         Ok(file)
     }
 }
+#[cfg(not(windows))]
 fn open_source(path: &Path, private: &Path) -> Result<File> {
     let fd = rustix::fs::open(
         path,
@@ -133,6 +170,8 @@ fn open_source(path: &Path, private: &Path) -> Result<File> {
     );
     Ok(file)
 }
+#[cfg(windows)]
+use super::files::open_source;
 struct VerifiedFile {
     file: File,
     identity: SourceIdentity,
@@ -193,8 +232,11 @@ fn source_db(d: &Daemon) -> Result<Connection> {
             .write(true)
             .create_new(true)
             .open(&path)?;
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
         fresh = true;
     }
     let open = || -> Result<Connection> {
@@ -267,7 +309,10 @@ fn source_db(d: &Daemon) -> Result<Connection> {
     // SQLCipher's public 16-byte salt distinguishes replacement stores even with the
     // same vault key. An old enqueue intent must never attach to a replacement row.
     let mut salt = [0; 16];
+    #[cfg(unix)]
     File::open(d.state.dir.join("store.db"))?.read_exact(&mut salt)?;
+    #[cfg(windows)]
+    ssync_win32::open_file_nofollow_ro(&d.state.dir.join("store.db"))?.read_exact(&mut salt)?;
     let salt = hex::encode(salt);
     let tx = db.unchecked_transaction()?;
     let previous: Option<String> = tx
@@ -380,7 +425,7 @@ pub(crate) fn changed(d: &Daemon) {
         event("durable_transfers_changed", json!({"jobs":list}));
     }
 }
-fn conflict_policy(p: &Value) -> Result<ConflictPolicy> {
+pub(super) fn conflict_policy(p: &Value) -> Result<ConflictPolicy> {
     match p
         .get("conflict_policy")
         .and_then(Value::as_str)
@@ -549,26 +594,13 @@ pub(crate) fn call(d: &Daemon, method: &str, p: &Value) -> Result<Value> {
                 .mtime_s
                 .saturating_mul(1000)
                 .saturating_add(identity.mtime_ns / 1_000_000);
-            let visual = mime.starts_with("image/")
-                || mime.starts_with("video/")
-                || super::media::is_visual_media(name);
-            let effective_mime = if mime.is_empty() && visual {
-                super::media::mime(name)
-            } else {
-                mime
-            };
-            let (width, height, duration_ms, thumb) = if visual
-                && let Ok(mut src_file) = identity.open(&d.state.dir)
-            {
-                let res = super::media::preview_for_enqueue(&mut src_file, &identity.path, name);
-                if identity.validate(&src_file).is_ok() {
-                    res
-                } else {
-                    (0, 0, 0, None)
-                }
-            } else {
-                (0, 0, 0, None)
-            };
+            let (effective_mime, width, height, duration_ms, thumb) = d.durable_preview(
+                mime,
+                name,
+                &identity.path,
+                || identity.open(&d.state.dir).ok(),
+                |file| identity.validate(file).is_ok(),
+            );
             let id = match v.transfer_enqueue(ssync_core::UploadRequest {
                 parent_id: parent.to_owned(),
                 name: name.to_owned(),

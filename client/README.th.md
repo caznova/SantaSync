@@ -2,7 +2,7 @@
 
 [English](README.md) | **ภาษาไทย** · [← กลับหน้าหลัก SantaSync](../README.th.md)
 
-> **ชุดแอปพลิเคชันซิงก์ไฟล์และคลาวด์ส่วนตัวแบบ Zero-Knowledge เข้ารหัสต้นทางถึงปลายทาง (End-to-End Encrypted) — ขับเคลื่อนด้วยแกนกลาง Rust เดียวกันทั้งบน macOS, iOS, Android และ CLI**
+> **ชุดแอปพลิเคชันซิงก์ไฟล์และคลาวด์ส่วนตัวแบบ Zero-Knowledge เข้ารหัสต้นทางถึงปลายทาง (End-to-End Encrypted) — ขับเคลื่อนด้วยแกนกลาง Rust เดียวกันทั้งบน macOS, Windows, iOS, Android และ CLI**
 
 `client/` คือเวิร์กสเปซฝั่งไคลเอนต์แบบข้ามแพลตฟอร์มของ **SantaSync** ระบบจัดเก็บและซิงก์ไฟล์ส่วนตัวแบบติดตั้งบนเซิร์ฟเวอร์ของตนเอง (Self-Hosted) ที่ออกแบบมาเพื่อรองรับคลังรูปภาพ วิดีโอ และเอกสารขนาดใหญ่ระดับหลายเทราไบต์ (Multi-TB) ทุกชื่อไฟล์ โครงสร้างโฟลเดอร์ รูปย่อ (Thumbnail) ข้อมูลกำกับ (Metadata) และเนื้อหาไฟล์จะถูกเข้ารหัสบนอุปกรณ์ของผู้ใช้ก่อนถูกส่งออกเสมอ แม้แต่ข้อมูลที่เก็บไว้ในเครื่องของผู้ใช้เอง (ดัชนีสารบัญและไฟล์แคช) ก็ถูกปิดผนึกด้วยการเข้ารหัสตลอดเวลา — หากเปิดโฟลเดอร์ของแอปผ่าน Finder หรือโปรแกรมจัดการไฟล์ใดๆ จะไม่เห็นชื่อไฟล์หรือเนื้อหาต้นฉบับแม้แต่ไบต์เดียว
 
@@ -46,6 +46,7 @@
 | แพลตฟอร์ม | ตำแหน่งโค้ด | รายละเอียด |
 |---|---|---|
 | **macOS App & Daemon** | [`macos/`](macos/README.md) | แอป SwiftUI เนทีฟบนแถบเมนู (Menu Bar) พร้อมหน้าต่าง **Vault Browser** เต็มรูปแบบ (macOS 15+) รองรับมุมมองตาราง/กริด, Quick Preview Lightbox, หน้าถังขยะ (Trash) และหน้าต่างประวัติเวอร์ชัน (Version History), ลากวางอัปโหลด, ตัด/ย้ายโฟลเดอร์, แถบ Inspector, คิว Transfers, แดชบอร์ดสถานะพื้นที่และเซิร์ฟเวอร์, ปลดล็อกด้วย Touch ID ผ่าน Keychain, ล็อกอัตโนมัติเมื่อพักหน้าจอ/ไม่ได้ใช้งาน และการเมานต์เข้า Finder (*Folder* หรือ *Network Drive*) ผ่าน `ssync-mac-daemon` |
+| **Windows App & Daemon** | [`windows/`](windows/) | แอปเดสก์ท็อป **WPF Fluent** เนทีฟ (`SsyncWinApp`, .NET 10) พร้อม System Tray และโปรเซส `ssync-win-daemon` รองรับการเมานต์ไดรฟ์หรือโฟลเดอร์ผ่าน **WinFsp** พร้อมชั้นแคชเขียนแบบเข้ารหัส, หน้าต่าง Vault Browser (รูปย่อ, จัดกลุ่มตามวัน, ลากวางอัปโหลด, ตัด/วาง, ค้นหา, ปักหมุดออฟไลน์, คิว Transfers และหน้า Storage), พรีวิวในหน่วยความจำโดยไม่ลงดิสก์ (รูปภาพ/ข้อความ/PDF และวิดีโอ/เสียงผ่าน Media Foundation `IMFByteStream`), ปลดล็อกด้วย Windows Hello + DPAPI, สลับหลาย Vault ตามรหัสผ่าน, ป้องกันแคปหน้าจอและ Recall (`WDA_EXCLUDEFROMCAPTURE`), ล้างคลิปบอร์ดอัตโนมัติ, สิทธิ์ DACL เฉพาะเจ้าของ และชุดตรวจสอบความปลอดภัยแบบ fail-closed (`ssync-win-audit`) |
 | **iOS App** | [`ios/`](ios/README.md) | แอป SwiftUI เนทีฟขับเคลื่อนด้วย `SsyncIOSKit` และ UniFFI Rust Core รองรับปลดล็อกด้วย Face ID / Touch ID ภายใต้การปกป้องไฟล์ระดับฮาร์ดแวร์ (`.complete` Data Protection และไม่รวมใน Backup), **เลือกรูปและวิดีโอจาก PhotoKit แบบจัดกลุ่มตามวัน** พร้อมสตรีมผ่าน Unlinked FD แบบ Zero-Plaintext และแบ่งรอบคิวอัตโนมัติ, เชื่อมต่อแอป Files, ถังขยะและกู้คืนเวอร์ชันไฟล์, ส่งออกและแชร์ไฟล์พร้อมระบบกวาดล้างไฟล์ชั่วคราวทันทีเมื่อล็อก, หน้าจอบังข้อมูล (Privacy Shield), ธีมสว่าง/มืด/ตามระบบ และตัวเล่นมีเดียแบบสตรีมจากหน่วยความจำ |
 | **Android App** | [`android/`](android/README.md) | แอป Jetpack Compose เนทีฟ (API 29+, `arm64-v8a` และ `x86_64`) เชื่อมต่อ Rust ผ่าน UniFFI (`libssync_android.so`) รองรับปลดล็อกด้วยสแกนลายนิ้วมือ/ใบหน้า (BiometricPrompt), ป้องกันการแคปหน้าจอด้วย `FLAG_SECURE`, **ตัวเลือกรูป/วิดีโอ (MediaStore) และโฟลเดอร์ในเครื่องแบบจัดกลุ่มตามวัน** (รองรับ Samsung Secure Folder และการแชร์ไฟล์ข้ามโปรไฟล์), แถบเลือกหลายรายการแบบกระชับแถวเดียว, ถังขยะและกู้คืนเวอร์ชันไฟล์, ส่งออกไฟล์ผ่าน SAF แบบทนต่อแอปดับกลางคัน, สตรีมวิดีโอ/เสียงผ่าน Media3, จำกัดหน่วยความจำถอดรหัสภาพไม่เกิน 64 MiB, ธีมสว่าง/มืด/ตามระบบ และซิงก์เบื้องหลัง |
 | **CLI (`ssync`)** | [`crates/ssync-cli/`](crates/ssync-cli/README.md) | เครื่องมือบรรทัดคำสั่งสำหรับสร้างและจัดการ Vault, นำเข้าข้อมูลขนาดใหญ่แบบขนาน (`import --jobs 16`), ดึงข้อมูลคืนแบบทำต่อได้ (`get --resume`), ซิงก์โฟลเดอร์แบบทางเดียว (`sync-folder` และ `watch`), จัดการถังขยะและย้อนเวอร์ชัน (`trash` / `versions`), เปลี่ยนรหัสผ่านและหมุนเวียนกุญแจกู้คืน, สร้าง `checkpoint`, จัดการ `gc`, ตรวจสถานะ `scrub` และตรวจสอบความถูกต้องของข้อมูลเชิงลึก (`verify --deep`) |
@@ -63,8 +64,10 @@ sSync-client/
 │   ├── ssync-writer/       # ไปป์ไลน์หั่นและเข้ารหัสไฟล์ สร้างรูปย่อ ใบเสร็จทำต่อ และกติกาจัดการไฟล์ซ้ำ
 │   ├── ssync-cli/          # เครื่องมือบรรทัดคำสั่ง `ssync` สำหรับคอมพิวเตอร์ งานอัตโนมัติ และดูแลระบบ
 │   ├── ssync-ffi/          # ตัวเชื่อม UniFFI สำหรับแอปพลิเคชันมือถือและเดสก์ท็อป
+│   ├── ssync-win32/        # ฟังก์ชัน Win32 ระดับระบบ (DACL, เปิดไฟล์ไม่ตาม Symlink/Reparse, ล็อกไฟล์) สำหรับ Windows
 │   └── ssync-testserver/   # เซิร์ฟเวอร์จำลองในโปรเซสสำหรับการทดสอบแบบครบวงจร
 ├── macos/                  # แอป macOS SwiftUI (`SsyncMacApp`) และโปรเซสเบื้องหลัง (`ssync-mac-daemon`)
+├── windows/                # แอป Windows WPF (`SsyncWinApp`), โปรเซส `ssync-win-daemon` (WinFsp), `platform` และ `ssync-win-audit`
 ├── ios/                    # แอป iOS SwiftUI (`SsyncIOSApp`), แพ็กเกจ `SsyncIOSKit` และไลบรารีเนทีฟ
 ├── android/                # แอป Android Jetpack Compose (`io.acaz.ssync`) และตัวเชื่อมเนทีฟ JNI/UniFFI
 └── docs/                   # เอกสารข้อกำหนดโปรโตคอล รูปแบบการเข้ารหัส และสัญญา API ของไคลเอนต์
@@ -77,6 +80,7 @@ sSync-client/
 ### เครื่องมือที่ต้องใช้
 - **Rust** `1.90+` (Edition 2024) ติดตั้งผ่าน `rustup`
 - **macOS App:** macOS 15+, Xcode 16+ (Swift 6)
+- **Windows App:** Windows 10/11, .NET 10 SDK, Rust toolchain และ [WinFsp](https://winfsp.dev/) (สำหรับการเมานต์ไดรฟ์/โฟลเดอร์)
 - **iOS App:** Xcode 16+ พร้อม iOS SDK และ Rust target (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android App:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk` และ Rust target (`aarch64-linux-android`, `x86_64-linux-android`)
 
@@ -110,7 +114,19 @@ cargo build --release -p ssync-cli
 open macos/build/SsyncMac.app
 ```
 
-### 3. แอปพลิเคชัน iOS
+### 3. แอปพลิเคชัน Windows (`SsyncWinApp`)
+
+```sh
+# สร้างโปรเซส Windows daemon (`ssync-win-daemon`) และรันชุดทดสอบ
+cargo build --release --manifest-path windows/Cargo.toml -p ssync-win-daemon
+cargo test --manifest-path windows/Cargo.toml --workspace
+
+# คอมไพล์แอป WPF Fluent และรันชุดทดสอบ SsyncWinCore
+dotnet build windows/SsyncWinApp/SsyncWinApp.sln
+dotnet test windows/SsyncWinApp/tests/SsyncWinCore.Tests/SsyncWinCore.Tests.csproj
+```
+
+### 4. แอปพลิเคชัน iOS
 
 ```sh
 # สร้าง XCFramework ฝั่ง Rust + Swift bindings และสร้างไฟล์โปรเจกต์ Xcode
@@ -118,7 +134,7 @@ open macos/build/SsyncMac.app
 python3 ios/scripts/generate-xcodeproj.py
 ```
 
-### 4. แอปพลิเคชัน Android
+### 5. แอปพลิเคชัน Android
 
 ```sh
 # สร้างไลบรารีเนทีฟ arm64-v8a / x86_64 + Kotlin bindings จากนั้นคอมไพล์และรันชุดทดสอบ

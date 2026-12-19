@@ -222,6 +222,12 @@ impl HttpRemote {
             upload_admission,
         })
     }
+    pub fn with_interrupt(mut self, stop: Arc<crate::TransportInterrupt>) -> Self {
+        let mut pool = socket::Pool::new(self.pool.config.clone());
+        pool.stop = Some(stop);
+        self.pool = Arc::new(pool);
+        self
+    }
     /// Canonical base (including `/v1`) used to build requests. Persist and display
     /// this validated address rather than the caller's original spelling.
     pub fn normalized_url(&self) -> String {
@@ -1485,11 +1491,7 @@ impl Remote for HttpRemote {
         Some(self.upload_admission.clone())
     }
     fn disposable(&self, stop: Arc<crate::TransportInterrupt>) -> Option<Arc<dyn Remote>> {
-        let mut remote = self.clone();
-        let mut pool = socket::Pool::new(self.pool.config.clone());
-        pool.stop = Some(stop);
-        remote.pool = Arc::new(pool);
-        Some(Arc::new(remote))
+        Some(Arc::new(self.clone().with_interrupt(stop)))
     }
     fn health(&self) -> RemoteResult<ServerHealth> {
         let req = Request::get(self.base.endpoint("/health")?)

@@ -69,6 +69,7 @@ impl Plan<'_> {
         }
         Ok(parent == expected_parent)
     }
+    #[cfg(unix)]
     fn folder_owns_path(&self, (root, path): (Id, &str), src: &NodeSource) -> Result<bool> {
         if !self.folder_path(root, path, src.parent_id, &src.name)? {
             return Ok(false);
@@ -464,6 +465,63 @@ impl Vault {
         )??;
         Ok(stats.has_capability("blob_16m_framed"))
     }
+    pub fn publish_staged_node(
+        &self,
+        id: Id,
+        parent: Id,
+        name: &str,
+        file: Option<fmt::record::FileInfo>,
+        stop: std::sync::Arc<ssync_net::TransportInterrupt>,
+    ) -> Result<Node> {
+        let mut request = self.unlocked()?.request()?;
+        if let Some(remote) = request.remote.disposable(stop.clone()) {
+            request.remote = remote;
+        }
+        let name = preflight::normalize(name)?;
+        self.mutation(
+            &request,
+            || {
+                if stop.is_interrupted() {
+                    Err(SsyncError::Cancelled)
+                } else {
+                    Ok(())
+                }
+            },
+            |p| {
+                browse::require(p.db, &parent, NodeKind::Dir)?;
+                if let Some(existing) = p.child(parent, &name)? {
+                    if browse::parse(&existing.id)? == id {
+                        let src = p.source(id)?;
+                        if src.file == file {
+                            return Ok((vec![], ()));
+                        }
+                    }
+                    return Err(collision());
+                }
+                if p.contains_node(id)? {
+                    return Err(collision());
+                }
+                Ok((
+                    vec![Op::put(PutNode {
+                        id: id.to_vec(),
+                        parent_id: parent.to_vec(),
+                        name: name.clone(),
+                        kind: if file.is_some() {
+                            fmt::NodeKind::File
+                        } else {
+                            fmt::NodeKind::Dir
+                        } as i32,
+                        mtime_ms: now_ms(),
+                        file: file.clone(),
+                        base_seq: 0,
+                    })],
+                    (),
+                ))
+            },
+        )?;
+        self.result_node(&request, id)
+    }
+
     pub fn create_folder(&self, parent_id: String, name: String) -> Result<Node> {
         let request = self.unlocked()?.request()?;
         self.create_folder_at(&request, parent_id, name, None, || Ok(()))

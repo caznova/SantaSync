@@ -9,13 +9,24 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{Read, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use crate::blobdir::{self, Stamp};
+/// `(dev, ino, nlink)` of an open file.
+#[cfg(unix)]
+fn inode(f: &File) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = f.metadata()?;
+    Ok((m.dev(), m.ino(), m.nlink()))
+}
+#[cfg(windows)]
+fn inode(f: &File) -> std::io::Result<(u64, u64, u64)> {
+    let i = ssync_win32::file_info(f)?;
+    Ok((i.dev, i.ino, i.nlink))
+}
 /// Chunk fetches in flight for one whole-file export (CLIENT_API §7.1 read-ahead).
 const EXPORT_READAHEAD: usize = 4;
 #[derive(Default)]
@@ -87,17 +98,17 @@ impl BlobReads {
         };
         let live = {
             let held = self.0.lock().expect("inode registry");
-            let stat = file.metadata()?;
-            let live = held.contains_key(&(stat.dev(), stat.ino()));
+            let (dev, ino, _) = inode(&file)?;
+            let live = held.contains_key(&(dev, ino));
             if live && matches!(why, Removal::Evict) {
                 return Ok(None);
             }
             blobdir::unlink_entry(shard, name)?;
             live
         };
-        shard.sync_all()?;
+        blobdir::sync_dir(shard)?;
         let stat = file.metadata()?;
-        Ok(Some(if !live && stat.nlink() == 0 {
+        Ok(Some(if !live && inode(&file)?.2 == 0 {
             stat.len()
         } else {
             0
@@ -110,8 +121,8 @@ impl BlobReads {
         let Some(file) = disk.open_local(id)? else {
             return Ok(None);
         };
-        let stat = file.metadata()?;
-        let inode = (stat.dev(), stat.ino());
+        let (dev, ino, _) = inode(&file)?;
+        let inode = (dev, ino);
         *held.entry(inode).or_default() += 1;
         Ok(Some(LocalRead {
             file,
@@ -341,13 +352,13 @@ impl crate::Disk {
             let prefix = format!("{first:02x}");
             if let Some(shard) = blobdir::dir(&base, &prefix, false)? {
                 blobdir::inventory(&shard, &prefix, true, &false.into())?;
-                shard.sync_all()?;
+                blobdir::sync_dir(&shard)?;
                 blobdir::remove_dir(&base, &prefix)?;
             }
         }
-        base.sync_all()?;
+        blobdir::sync_dir(&base)?;
         blobdir::remove_dir(root, "blobs")?;
-        root.sync_all()?;
+        blobdir::sync_dir(root)?;
         Ok(())
     }
     fn known_shard(&self, first: u8, base: &File, prefix: &str) -> Result<bool> {
@@ -379,10 +390,8 @@ impl crate::Disk {
         let shard = blobdir::ensure(&base, prefix)?;
         if blobdir::size(&shard, &name)?.is_none() {
             blobdir::install(&self.cache_fd, &shard, &name, bytes)?;
-            if let Err(e) = shard
-                .sync_all()
-                .map_err(Into::into)
-                .and_then(|()| self.touch(id, bytes.len(), thumb, current))
+            if let Err(e) =
+                blobdir::sync_dir(&shard).and_then(|()| self.touch(id, bytes.len(), thumb, current))
             {
                 blobdir::unlink(&shard, &name)?;
                 return Err(e);
@@ -575,8 +584,8 @@ impl FileReader {
                             |_| Ok(()),
                             |disk, (), _| {
                                 if let Some(now) = disk.open_local(&id)? {
-                                    let new = now.metadata()?;
-                                    if local.lease.inode == (new.dev(), new.ino()) {
+                                    let (dev, ino, _) = inode(&now)?;
+                                    if local.lease.inode == (dev, ino) {
                                         disk.unlink(&id, &self.vault.blob_reads, Removal::Damaged)?;
                                     }
                                 }
@@ -801,6 +810,23 @@ impl FileReader {
         let g = self.vault.resume(request)?;
         let f = &self.snapshot(&g)?.file;
         Ok((f.size, f.chunk_size, f.format_version))
+    }
+    pub fn read_interruptible(
+        &self,
+        offset: u64,
+        len: u32,
+        stop: Arc<ssync_net::TransportInterrupt>,
+    ) -> Result<Vec<u8>> {
+        let mut request = self.guard()?.request()?;
+        if let Some(remote) = request.remote.disposable(stop.clone()) {
+            request.remote = remote;
+        }
+        request.scope = crate::RequestScope::FixedReader;
+        if stop.is_interrupted() {
+            return Err(SsyncError::Cancelled);
+        }
+        let result = self.range(&request, offset, len, true);
+        self.vault.finish(&request, result)
     }
     pub fn read(&self, offset: u64, len: u32) -> Result<Vec<u8>> {
         let mut request = self.guard()?.request()?;
@@ -1344,7 +1370,24 @@ impl Vault {
         self.export_with_width(id, dest_path, EXPORT_READAHEAD)
     }
 
+    pub fn export_file_interruptible(
+        &self,
+        id: String,
+        dest_path: String,
+        stop: Arc<ssync_net::TransportInterrupt>,
+    ) -> Result<()> {
+        self.export_with_stop(id, dest_path, 1, Some(stop))
+    }
     fn export_with_width(&self, id: String, dest_path: String, width: usize) -> Result<()> {
+        self.export_with_stop(id, dest_path, width, None)
+    }
+    fn export_with_stop(
+        &self,
+        id: String,
+        dest_path: String,
+        width: usize,
+        stop: Option<Arc<ssync_net::TransportInterrupt>>,
+    ) -> Result<()> {
         let reader = self.open_file(id)?;
         let g = reader.guard()?;
         let roots = [
@@ -1353,6 +1396,14 @@ impl Vault {
         ];
         let mut request = g.request()?;
         request.scope = crate::RequestScope::FixedReader;
+        if let Some(stop) = &stop {
+            if stop.is_interrupted() {
+                return Err(SsyncError::Cancelled);
+            }
+            if let Some(remote) = request.remote.disposable(stop.clone()) {
+                request.remote = remote;
+            }
+        }
         let mut dest = crate::export::Destination::create(Path::new(&dest_path), roots)?;
         drop(g);
         let result = reader

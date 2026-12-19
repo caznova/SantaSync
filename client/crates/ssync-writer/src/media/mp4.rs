@@ -1,6 +1,8 @@
 //! Cheap metadata for ordinary unfragmented ISO video. This is not a demuxer: skip media
 //! payloads entirely and accept only the layouts we understand. Anything else uses ffprobe.
-use std::{fs::File, os::unix::fs::FileExt};
+use std::fs::File;
+
+use crate::sys;
 
 use ssync_format::record::Media;
 
@@ -17,11 +19,11 @@ fn movie(file: &File, size: u64) -> Option<Vec<u8>> {
     let mut pos = 0;
     for _ in 0..64 {
         let mut header = [0; 16];
-        file.read_exact_at(&mut header[..8], pos).ok()?;
+        sys::read_exact_at(file, &mut header[..8], pos).ok()?;
         let mut len = u64::from(word(&header, 0)?);
         let mut header_len = 8;
         if len == 1 {
-            file.read_exact_at(&mut header[8..], pos.checked_add(8)?)
+            sys::read_exact_at(file, &mut header[8..], pos.checked_add(8)?)
                 .ok()?;
             len = wide(&header, 8)?;
             header_len = 16;
@@ -35,7 +37,7 @@ fn movie(file: &File, size: u64) -> Option<Vec<u8>> {
                 return None;
             }
             let mut bytes = vec![0; n];
-            file.read_exact_at(&mut bytes, pos + header_len).ok()?;
+            sys::read_exact_at(file, &mut bytes, pos + header_len).ok()?;
             return Some(bytes);
         }
         pos += len;

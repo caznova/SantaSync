@@ -415,6 +415,22 @@ impl Vault {
         let request = self.unlocked()?.request()?;
         self.pull(&request, true, &|| Ok(()))
     }
+    pub fn sync_interruptible(
+        &self,
+        stop: std::sync::Arc<ssync_net::TransportInterrupt>,
+    ) -> Result<SyncResult> {
+        let mut request = self.unlocked()?.request()?;
+        if let Some(remote) = request.remote.disposable(stop.clone()) {
+            request.remote = remote;
+        }
+        self.pull(&request, true, &|| {
+            if stop.is_interrupted() {
+                Err(SsyncError::Cancelled)
+            } else {
+                Ok(())
+            }
+        })
+    }
     /// An internal refresh must not consume the UI's next SyncResult. A concurrent sync can
     /// overtake a page; retry only if the original session and endpoint are still current.
     pub(super) fn sync_request(&self, request: &crate::Request) -> Result<()> {

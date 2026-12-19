@@ -1,0 +1,29 @@
+[package]
+name = "ssync-win-audit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Fail-closed Windows integration audit: real WPF app + daemon + testserver, S: I/O, lock/unmount,
+# DACL / WDA / autolock and disk canary checks. Portable logic is unit-tested (`cargo test -p ssync-win-audit`).
+
+[[bin]]
+name = "ssync-win-audit"
+path = "src/main.rs"
+
+[dependencies]
+ssync-testserver = { path = "../../crates/ssync-testserver" }
+serde_json = "1.0.154"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Shutdown",
+  "Win32_System_Threading",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

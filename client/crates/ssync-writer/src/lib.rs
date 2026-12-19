@@ -11,6 +11,7 @@ mod progress;
 mod replay;
 mod source;
 mod state;
+mod sys;
 mod transport;
 mod upload;
 pub use transport::{ImportRetries, SingleAttemptRemote, WriterTransport};

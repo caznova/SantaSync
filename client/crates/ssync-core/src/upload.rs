@@ -71,7 +71,7 @@ impl CancelToken {
                 .0;
         }
     }
-    pub(crate) fn register(&self, stop: &Arc<ssync_net::TransportInterrupt>) -> Result<()> {
+    pub fn register(&self, stop: &Arc<ssync_net::TransportInterrupt>) -> Result<()> {
         let mut active = self.active();
         self.check()?;
         active.retain(|s| s.strong_count() != 0);
@@ -196,7 +196,7 @@ fn valid_webp_chunks(mut chunks: &[u8], frame: bool) -> Option<()> {
 
 /// Best effort, bounded decode. Re-encode even a supplied JPEG: strip metadata, apply EXIF
 /// orientation and emit a baseline JPEG no larger than FORMAT section 4.2 permits.
-pub(super) fn thumbnail(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+pub fn thumbnail(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     if bytes.len() > CHUNK as usize {
         return None;
     }

@@ -23,7 +23,7 @@ impl Daemon {
         Ok(match method {
             "managed_sweep_pending" => json!({"items":vault.list_sweep_pending()?.iter().map(|p|
                 json!({"manifest":p.manifest,"request_id":p.request_id,"created_s":p.created_s})).collect::<Vec<_>>() }),
-            "managed_sweep_preview" => match vault.preview()? {
+            "managed_sweep_preview" => match vault.preview_cancellable(cancel)? {
                 ManagedPreview::Unsupported => json!({"supported":false}),
                 ManagedPreview::Done(m) => {
                     json!({"supported":true,"manifest":m.manifest,"sealed_at":m.sealed_at,

@@ -83,6 +83,22 @@ impl Events {
         event("state_changed", s.data.clone());
         true
     }
+    #[allow(dead_code)]
+    pub fn initialize_unlocked(&self, patch: Value) -> bool {
+        let mut s = self.0.status.lock().unwrap();
+        if self.is_locking() {
+            return false;
+        }
+        s.credential_epoch += 1;
+        self.0.read_only.store(false, Ordering::Release);
+        s.data["read_only"] = json!(false);
+        s.data
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        event("state_changed", s.data.clone());
+        true
+    }
     pub fn reset(&self, patch: Value, unlocked_only: bool) -> bool {
         self.patch(patch, unlocked_only, true)
     }
@@ -136,19 +152,13 @@ impl Events {
         if self.is_locking() {
             return false;
         }
-        let snapshot = {
-            let mut s = self.0.status.lock().unwrap();
-            if s.credential_epoch != epoch
-                || s.data["vault_state"] != "unlocked"
-                || self.is_locking()
-            {
-                return false;
-            }
-            s.data["head_seq"] = json!(s.data["head_seq"].as_u64().unwrap_or(0).max(r.head_seq));
-            s.data.clone()
-        };
+        let mut s = self.0.status.lock().unwrap();
+        if s.credential_epoch != epoch || s.data["vault_state"] != "unlocked" || self.is_locking() {
+            return false;
+        }
+        s.data["head_seq"] = json!(s.data["head_seq"].as_u64().unwrap_or(0).max(r.head_seq));
         event("sync_update", sync_value(r));
-        event("state_changed", snapshot);
+        event("state_changed", s.data.clone());
         true
     }
 }

@@ -3,22 +3,16 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
 use ssync_format::{LocalKey, normalize_name};
 
 use crate::state::{SCAN_NAME, Stamp, State, open_scratch, scratch_write, unlink_scratch};
+use crate::sys::{self, FileType, Stat};
 use crate::{Error, ImportReport, PathIssue, Result};
 
-const DIR: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 
 pub(crate) struct Source {
     pub root: PathBuf,
@@ -38,12 +32,9 @@ pub(crate) struct FailedRoot {
 impl FailedRoot {
     fn capture(parent: &File, parent_path: &Path, name: &OsStr, error: io::Error) -> Result<Self> {
         let witness = || {
-            let pinned = parent.metadata().ok()?;
-            let same_parent = |path: &Path| {
-                path.metadata()
-                    .is_ok_and(|m| (m.dev(), m.ino()) == (pinned.dev(), pinned.ino()))
-            };
-            let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+            let pinned = sys::file_id(parent).ok()?;
+            let same_parent = |path: &Path| sys::path_id(path, false).is_ok_and(|id| id == pinned);
+            let stat = sys::statat(parent, name).ok()?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
                 return None;
             }
@@ -53,13 +44,13 @@ impl FailedRoot {
             if !same_parent(root.parent()?) {
                 return None;
             }
-            let leaf = statat(parent, root.file_name()?, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+            let leaf = sys::statat(parent, root.file_name()?).ok()?;
             let metadata = root.symlink_metadata().ok()?;
             (FileType::from_raw_mode(leaf.st_mode) == FileType::RegularFile
                 && (leaf.st_dev, leaf.st_ino) == (stat.st_dev, stat.st_ino)
                 && same_parent(parent_path)
                 && metadata.is_file()
-                && (metadata.dev(), metadata.ino()) == (stat.st_dev as u64, stat.st_ino))
+                && sys::path_id(&root, true).is_ok_and(|id| id == (stat.st_dev, stat.st_ino)))
                 .then_some((root, metadata))
         };
         match witness() {
@@ -78,7 +69,7 @@ impl FailedRoot {
         vault: ssync_format::Id,
         key: &ssync_format::LocalKey,
     ) -> Result<Source> {
-        let dir = Source::separate_root_state(dir, &self.path, &self.metadata)?;
+        let dir = Source::separate_root_state(dir, &self.path, sys::path_id(&self.path, true)?)?;
         match dir.join("writer.db").symlink_metadata() {
             Ok(_) => State::open(&dir, vault, key)?.record_change(Change::Tree(self.path))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -329,7 +320,7 @@ impl Tree {
             .execute(params![
                 idx as i64,
                 entry.parent as i64,
-                entry.base.as_bytes(),
+                sys::os_to_bytes(&entry.base),
                 &encode_stamp(entry.stamp)[..],
             ])?;
         self.dir_count += 1;
@@ -349,7 +340,7 @@ impl Tree {
             .execute(params![
                 idx as i64,
                 entry.parent as i64,
-                entry.base.as_bytes(),
+                sys::os_to_bytes(&entry.base),
                 &encode_stamp(entry.stamp)[..],
             ])?;
         self.file_count += 1;
@@ -373,7 +364,7 @@ impl Tree {
         db.prepare_cached("INSERT INTO stage(normalized,base,stamp,ty) VALUES(?1,?2,?3,?4)")?
             .execute(params![
                 normalized,
-                base.as_bytes(),
+                sys::os_to_bytes(base),
                 &encode_stamp(stamp)[..],
                 ty,
             ])?;
@@ -441,7 +432,7 @@ impl Tree {
                 TY_DIR => None,
                 _ => continue,
             };
-            chunk.push((parent.join(OsStr::from_bytes(&base)), obs));
+            chunk.push((parent.join(sys::os_from_bytes(&base)), obs));
             if chunk.len() == 256 {
                 state.observe_scan(chunk.drain(..))?;
             }
@@ -487,7 +478,7 @@ impl Tree {
                     report.issue(
                         parent_index,
                         PathIssue::new(
-                            rel.join(Path::new(OsStr::from_bytes(&base))),
+                            rel.join(Path::new(sys::os_from_bytes(&base))),
                             "source names collide after NFC normalization",
                         ),
                         false,
@@ -534,7 +525,7 @@ impl Tree {
                     };
                     report.issue(
                         parent_index,
-                        PathIssue::new(rel.join(Path::new(OsStr::from_bytes(&base))), reason),
+                        PathIssue::new(rel.join(Path::new(sys::os_from_bytes(&base))), reason),
                         true,
                     )?;
                 }
@@ -573,7 +564,7 @@ impl Tree {
                 let stamp: Vec<u8> = r.get(2)?;
                 Ok(Entry {
                     parent: parent as usize,
-                    base: OsStr::from_bytes(&base).into(),
+                    base: sys::os_from_bytes(&base).into(),
                     stamp: decode_stamp(&stamp),
                 })
             })?)
@@ -590,7 +581,7 @@ impl Tree {
                 let stamp: Vec<u8> = r.get(2)?;
                 Ok(Entry {
                     parent: parent as usize,
-                    base: OsStr::from_bytes(&base).into(),
+                    base: sys::os_from_bytes(&base).into(),
                     stamp: decode_stamp(&stamp),
                 })
             })?)
@@ -610,7 +601,7 @@ impl Tree {
             let stamp: Vec<u8> = r.get(2)?;
             out.push(Entry {
                 parent: parent as usize,
-                base: OsStr::from_bytes(&base).into(),
+                base: sys::os_from_bytes(&base).into(),
                 stamp: decode_stamp(&stamp),
             });
         }
@@ -642,7 +633,7 @@ impl Tree {
         Ok(components
             .into_iter()
             .rev()
-            .map(|b| Path::new(OsStr::from_bytes(&b)).to_owned())
+            .map(|b| Path::new(sys::os_from_bytes(&b)).to_owned())
             .collect())
     }
 
@@ -668,7 +659,7 @@ impl Tree {
             chain: source.identity.to_vec(),
         };
         for (base, stamp) in ancestors.into_iter().rev() {
-            loc.rel.push(Path::new(OsStr::from_bytes(&base)));
+            loc.rel.push(Path::new(sys::os_from_bytes(&base)));
             loc.chain.extend(dir_id(stamp.dev, stamp.ino));
         }
         Ok(loc)
@@ -698,34 +689,30 @@ impl Source {
         // to the actual leaf even if the argument ends in a directory-only suffix.
         let named: PathBuf = absolute.components().collect();
         let opened = match (named.parent(), named.file_name()) {
-            (Some(path), Some(name)) => match open(path, DIR - OFlags::NOFOLLOW, Mode::empty()) {
-                Ok(fd) => {
-                    let parent = File::from(fd);
-                    match openat(&parent, name, DIR, Mode::empty()) {
-                        Err(e @ rustix::io::Errno::NOTDIR) => {
-                            return FailedRoot::capture(&parent, path, name, e.into()).map(Err);
-                        }
-                        other => other,
+            (Some(path), Some(name)) => match sys::open_dir(path, false) {
+                Ok(parent) => match sys::open_dir_at(&parent, name) {
+                    Err(e) if e.kind() == io::ErrorKind::NotADirectory => {
+                        return FailedRoot::capture(&parent, path, name, e).map(Err);
                     }
-                }
+                    other => other,
+                },
                 // A searchable but unreadable parent can still admit a directory.
                 // Without a pinned parent, never infer a regular-file replacement.
-                Err(_) => open(&named, DIR, Mode::empty()),
+                Err(_) => sys::open_dir(&named, true),
             },
-            _ => open(&named, DIR, Mode::empty()),
+            _ => sys::open_dir(&named, true),
         };
-        let dir = File::from(opened.map_err(io::Error::from)?);
+        let dir = opened.map_err(io::Error::from)?;
         let root = named.canonicalize()?;
-        let stat = dir.metadata()?;
-        let canonical = root.metadata()?;
-        if (stat.dev(), stat.ino()) != (canonical.dev(), canonical.ino()) {
+        let id = sys::file_id(&dir)?;
+        if id != sys::path_id(&root, false)? {
             return Err(io::Error::other("source directory replaced").into());
         }
         Ok(Ok(Self {
             dir,
             named,
             root,
-            identity: dir_id(stat.dev(), stat.ino()),
+            identity: dir_id(id.0, id.1),
         }))
     }
 
@@ -763,20 +750,16 @@ impl Source {
             Ok(fd) => fd,
             Err(e) => return failed(tree, report, e),
         };
-        let listing = match Dir::read_from(&fd) {
+        let listing = match sys::read_dir(&fd) {
             Ok(list) => list,
-            Err(e) => return failed(tree, report, list_error(e.into())),
+            Err(e) => return failed(tree, report, list_error(e)),
         };
-        for entry in listing {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => return failed(tree, report, list_error(e.into())),
-            };
-            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        for name in &listing {
+            let name = name.as_os_str();
             if name == "." || name == ".." {
                 continue;
             }
-            match statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            match sys::statat(&fd, name) {
                 Ok(s) => Self::stage_entry(index, rel, name, s, tree, report)?,
                 Err(e) => report.issue(index, PathIssue::new(rel.join(name), e), false)?,
             }
@@ -871,12 +854,12 @@ impl Location {
         let mut ids = chain.iter();
         let fail = |depth, error| self.directory_failure(rel, depth, error);
         let mut fd =
-            File::from(open(&self.root, DIR, Mode::empty()).map_err(|e| fail(0, e.into()))?);
+            sys::open_dir(&self.root, true).map_err(|e| fail(0, e))?;
         // Both the argument and the canonical receipt key must still reach the
         // pinned directory. Once there, the same no-follow descent checks both.
         if self.root != self.canonical {
-            let st = self.canonical.metadata().map_err(|e| fail(0, e))?;
-            if chain.first() != Some(&dir_id(st.dev(), st.ino())) {
+            let st = sys::path_id(&self.canonical, false).map_err(|e| fail(0, e))?;
+            if chain.first() != Some(&dir_id(st.0, st.1)) {
                 return Err(fail(
                     0,
                     io::Error::other("source receipt directory replaced since scan"),
@@ -886,7 +869,7 @@ impl Location {
         let mut names = rel.components();
         let mut depth = 0;
         loop {
-            let st = fstat(&fd).map_err(|e| fail(depth, e.into()))?;
+            let st = sys::fstat(&fd).map_err(|e| fail(depth, e))?;
             if ids.next() != Some(&dir_id(st.st_dev as u64, st.st_ino)) {
                 return Err(fail(
                     depth,
@@ -897,9 +880,7 @@ impl Location {
                 None if ids.len() == 0 && remainder.is_empty() => return Ok(fd),
                 Some(Component::Normal(name)) => {
                     depth += 1;
-                    fd = openat(&fd, name, DIR, Mode::empty())
-                        .map_err(|e| fail(depth, e.into()))?
-                        .into();
+                    fd = sys::open_dir_at(&fd, name).map_err(|e| fail(depth, e))?;
                 }
                 _ => {
                     return Err(fail(
@@ -929,20 +910,13 @@ impl Location {
 
     pub fn file(&self) -> Check<OpenFile<'_>> {
         let (parent, name) = self.parent()?;
-        if FileType::from_raw_mode(
-            statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|e| self.leaf_failure(e.into()))?
-                .st_mode,
-        ) != FileType::RegularFile
+        if FileType::from_raw_mode(sys::statat(&parent, name).map_err(|e| self.leaf_failure(e))?.st_mode)
+            != FileType::RegularFile
         {
             return Err(self.leaf_failure(io::Error::other("source is no longer a regular file")));
         }
-        let flags =
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
-        let fd = File::from(
-            openat(&parent, name, flags, Mode::empty()).map_err(|e| self.leaf_failure(e.into()))?,
-        );
-        let before = fstat(&fd).map_err(|e| self.leaf_failure(e.into()))?;
+        let fd = sys::open_leaf_at(&parent, name).map_err(|e| self.leaf_failure(e))?;
+        let before = sys::fstat(&fd).map_err(|e| self.leaf_failure(e))?;
         if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
             return Err(self.leaf_failure(io::Error::other("source is not a regular file")));
         }
@@ -966,7 +940,7 @@ impl Location {
         name: &OsStr,
         stamp: Stamp,
     ) -> std::result::Result<(), Change> {
-        statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        sys::statat(parent, name)
             .ok()
             .filter(|st| {
                 FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
@@ -997,10 +971,10 @@ impl OpenFile<'_> {
 impl Source {
     /// Resolve even a not-yet-created state directory before making *any* writes.
     pub fn separate_state(&self, dir: &Path) -> Result<PathBuf> {
-        Self::separate_root_state(dir, &self.root, &self.dir.metadata()?)
+        Self::separate_root_state(dir, &self.root, sys::file_id(&self.dir)?)
     }
 
-    fn separate_root_state(dir: &Path, root: &Path, source: &std::fs::Metadata) -> Result<PathBuf> {
+    fn separate_root_state(dir: &Path, root: &Path, source_id: (u64, u64)) -> Result<PathBuf> {
         let absolute = std::path::absolute(dir)?;
         if absolute.components().any(|c| c == Component::ParentDir) {
             return Err(Error::Argument("use a state directory without '..'".into()));
@@ -1013,12 +987,8 @@ impl Source {
                     // volumes. Compare identities of the existing ancestors before mkdir.
                     let within_source =
                         real.ancestors()
-                            .map(std::fs::metadata)
-                            .try_fold(false, |seen, m| {
-                                let m = m?;
-                                Ok::<_, io::Error>(
-                                    seen || (m.dev(), m.ino()) == (source.dev(), source.ino()),
-                                )
+                            .try_fold(false, |seen, p| {
+                                Ok::<_, io::Error>(seen || sys::path_id(p, false)? == source_id)
                             })?;
                     if within_source || state.starts_with(root) || root.starts_with(&state) {
                         return Err(Error::Argument(
@@ -1070,8 +1040,8 @@ mod tests {
         // APFS cannot create both spellings. Feed the scanner the readdir/stat results
         // a byte-preserving Unix filesystem returns, with real directory/file metadata.
         let dir = tempfile::tempdir().unwrap();
-        let d = fstat(File::open(dir.path()).unwrap()).unwrap();
-        let f = fstat(File::create(dir.path().join("sample")).unwrap()).unwrap();
+        let d = sys::fstat(&File::open(dir.path()).unwrap()).unwrap();
+        let f = sys::fstat(&File::create(dir.path().join("sample")).unwrap()).unwrap();
         let mut tree = Tree::default();
         let mut report = ImportReport::default();
         let mut scan = ScanReport {
@@ -1110,7 +1080,7 @@ mod tests {
     #[test]
     fn bounded_encrypted_scan_semantics_and_cleanup() {
         use std::fs;
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{MetadataExt, symlink};
         use std::sync::Arc;
 
         let src_dir = tempfile::tempdir().unwrap();
@@ -1257,8 +1227,8 @@ mod tests {
             remembered: None,
             root: src_dir.path(),
         };
-        let d_stat = fstat(File::open(&a_dir).unwrap()).unwrap();
-        let f_stat = fstat(File::open(src_dir.path().join("a_file.txt")).unwrap()).unwrap();
+        let d_stat = sys::fstat(&File::open(&a_dir).unwrap()).unwrap();
+        let f_stat = sys::fstat(&File::open(src_dir.path().join("a_file.txt")).unwrap()).unwrap();
         for (raw_name, st) in [
             ("zeta", f_stat),
             ("café", d_stat),

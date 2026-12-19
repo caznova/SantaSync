@@ -1,0 +1,63 @@
+<Window x:Class="SsyncWinApp.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Ssync Settings" Width="520" Height="680">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24">
+      <TextBlock Text="{Binding ErrorMessage}" Foreground="#C42B1C" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
+      <TextBlock Text="{Binding InfoMessage}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+
+      <TextBlock Text="Drive &amp; folder mount" FontSize="16" FontWeight="SemiBold" Margin="0,8" />
+      <StackPanel Orientation="Horizontal">
+        <RadioButton x:Name="DriveMode" Content="Drive letter" GroupName="mode" Checked="Mode_Changed" Margin="0,0,16,0" />
+        <RadioButton x:Name="FolderMode" Content="Folder" GroupName="mode" Checked="Mode_Changed" />
+      </StackPanel>
+      <ComboBox x:Name="DriveBox" Width="100" HorizontalAlignment="Left" Margin="0,8" AutomationProperties.Name="Drive letter" />
+      <DockPanel x:Name="FolderRow" Margin="0,8">
+        <Button DockPanel.Dock="Right" Content="Choose…" Click="ChooseFolder_Click" Margin="8,0,0,0" />
+        <TextBox x:Name="FolderPath" IsReadOnly="True" AutomationProperties.Name="Mount folder" />
+      </DockPanel>
+      <CheckBox Content="Mount automatically after unlock" IsChecked="{Binding Preferences.AutoMount}" />
+      <Button Content="Apply Mount Settings (remounts)" Click="ApplyMount_Click" HorizontalAlignment="Left" Margin="0,8" />
+
+      <TextBlock Text="Security" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
+      <CheckBox x:Name="HelloBox" Content="Remember with Windows Hello" IsChecked="{Binding Preferences.RememberWithWindowsHello}" />
+      <CheckBox Content="Lock when the PC sleeps" IsChecked="{Binding Preferences.LockOnSleep}" />
+      <CheckBox Content="Lock when the screen locks" IsChecked="{Binding Preferences.LockOnScreenLock}" />
+      <CheckBox x:Name="ShieldBox" Content="Hide Ssync windows from screen capture and Recall" IsChecked="{Binding Preferences.ExcludeFromScreenCapture}" />
+      <StackPanel Orientation="Horizontal" Margin="0,8">
+        <TextBlock Text="Lock after idle:" VerticalAlignment="Center" Margin="0,0,8,0" />
+        <ComboBox x:Name="IdleBox" Width="120" AutomationProperties.Name="Idle timeout" />
+      </StackPanel>
+
+      <TextBlock Text="Appearance &amp; storage" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Text="Theme:" VerticalAlignment="Center" Margin="0,0,8,0" />
+        <ComboBox x:Name="ThemeBox" Width="120" AutomationProperties.Name="Theme" />
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,8">
+        <TextBlock Text="Keep free on disk (GB):" VerticalAlignment="Center" Margin="0,0,8,0" />
+        <TextBox x:Name="ReserveBox" Width="80" AutomationProperties.Name="Space reserve in gigabytes" />
+        <Button Content="Apply" Click="Reserve_Click" Margin="8,0,0,0" />
+      </StackPanel>
+      <Button Content="Save Settings" Click="Save_Click" Style="{DynamicResource AccentButtonStyle}" HorizontalAlignment="Left" Margin="0,8" />
+
+      <TextBlock Text="Password &amp; recovery" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
+      <Label Content="Current password" Target="{Binding ElementName=CurPw}" />
+      <PasswordBox x:Name="CurPw" />
+      <Label Content="…or recovery key" Target="{Binding ElementName=CurKey}" />
+      <PasswordBox x:Name="CurKey" />
+      <Label Content="New password" Target="{Binding ElementName=NewPw}" />
+      <PasswordBox x:Name="NewPw" />
+      <Label Content="Confirm new password" Target="{Binding ElementName=NewPw2}" />
+      <PasswordBox x:Name="NewPw2" />
+      <WrapPanel Margin="0,8">
+        <Button Content="Change Password" Click="ChangePw_Click" Margin="0,0,8,0" />
+        <Button Content="New Recovery Key" Click="Rotate_Click" />
+      </WrapPanel>
+
+      <TextBlock Text="Danger zone" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
+      <Button Content="Reset Ssync on this PC…" Click="Reset_Click" HorizontalAlignment="Left" />
+    </StackPanel>
+  </ScrollViewer>
+</Window>

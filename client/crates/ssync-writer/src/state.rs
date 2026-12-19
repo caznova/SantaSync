@@ -1,6 +1,5 @@
 //! Separate durable stages: prepared chunks, an exact encrypted append intent, then import memory.
-use std::fs::{DirBuilder, File};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::fs::File;
 use std::path::Path;
 
 mod append;
@@ -8,7 +7,7 @@ mod folder_paths;
 pub(crate) use append::{Folder, FolderWitness, Receipt};
 pub(crate) use folder_paths::{FolderPaths, Place};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use rustix::fs::{Mode, OFlags, open};
+use crate::sys;
 use ssync_format::{Hash, Id, LocalKey, random_id};
 use zeroize::Zeroizing;
 
@@ -141,11 +140,11 @@ pub(crate) fn open_scratch(
     // SQLITE_OPEN_NOFOLLOW also checks ancestor components (see State::open).
     let dir = state_dir.canonicalize()?;
     let work = dir.join(WORK_DIR);
-    match DirBuilder::new().mode(0o700).create(&work) {
+    match sys::create_private_dir(&work, false) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let meta = work.symlink_metadata()?;
-            if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+            if !sys::is_private_dir(&work, &meta) {
                 return Err(Error::Corrupt);
             }
         }
@@ -161,13 +160,8 @@ pub(crate) fn open_scratch(
             Err(e) => return Err(e.into()),
         }
     }
-    let meta = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?
-        .metadata()?;
-    let id = (path, meta.dev(), meta.ino());
+    let (dev, ino) = sys::file_id(&sys::open_private_file(&path, true)?)?;
+    let id = (path, dev, ino);
     match open_encrypted(&id.0, key).and_then(|db| Ok(db.execute_batch(init).map(|()| db)?)) {
         Ok(db) => Ok((db, id)),
         Err(e) => {
@@ -180,8 +174,8 @@ pub(crate) fn open_scratch(
 /// Unlinks the scratch only if the path still names the inode we created. Callers unlink
 /// before closing the connection so the inode cannot be reused in between.
 pub(crate) fn unlink_scratch((path, dev, ino): &(std::path::PathBuf, u64, u64)) {
-    if let Ok(meta) = path.symlink_metadata()
-        && (meta.dev(), meta.ino()) == (*dev, *ino)
+    if let Ok(id) = sys::path_id(path, true)
+        && id == (*dev, *ino)
     {
         let _ = std::fs::remove_file(path);
     }
@@ -259,7 +253,7 @@ pub(crate) struct State {
 
 impl State {
     pub fn open(dir: &Path, vault: Id, key: &LocalKey) -> Result<Self> {
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        sys::create_private_dir(dir, true)?;
         let dir = dir.canonicalize()?; // SQLITE_OPEN_NOFOLLOW also checks ancestor components.
         // Import memory of unencrypted pre-release builds. Never migrated, never deleted.
         for name in ["writer.sqlite", "index.sqlite"] {
@@ -273,14 +267,9 @@ impl State {
                 Err(e) => return Err(e.into()),
             }
         }
-        let private = |path, create| -> Result<File> {
-            let flags =
-                create | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-            let f = File::from(
-                open(path, flags, Mode::RUSR | Mode::WUSR).map_err(std::io::Error::from)?,
-            );
-            let meta = f.metadata()?;
-            if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+        let private = |path: &Path, create: bool| -> Result<File> {
+            let f = sys::open_private_file(path, create)?;
+            if !sys::is_private_file(path, &f) {
                 return Err(Error::State(
                     "expected a private regular state file with a single link (0600)".into(),
                 ));
@@ -294,7 +283,7 @@ impl State {
         let lock = ImportLock(lock);
         let work = dir.join(WORK_DIR);
         match work.symlink_metadata() {
-            Ok(m) if !m.is_dir() || m.mode() & 0o077 != 0 => return Err(Error::Corrupt),
+            Ok(m) if !sys::is_private_dir(&work, &m) => return Err(Error::Corrupt),
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
@@ -304,13 +293,13 @@ impl State {
         for name in ["writer.db-journal", "writer.db-wal", "writer.db-shm"] {
             let path = dir.join(name);
             match path.symlink_metadata() {
-                Ok(_) => drop(private(path, OFlags::empty())?),
+                Ok(_) => drop(private(&path, false)?),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e.into()),
             }
         }
         let path = dir.join("writer.db");
-        match private(path.clone(), OFlags::empty()) {
+        match private(&path, false) {
             Ok(f) if f.metadata()?.len() < 4096 || f.metadata()?.len() % 4096 != 0 => {
                 return Err(Error::Corrupt);
             }
@@ -323,7 +312,7 @@ impl State {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                     Err(e) => return Err(e.into()),
                 }
-                let file = private(tmp.clone(), OFlags::CREATE | OFlags::EXCL)?;
+                let file = private(&tmp, true)?;
                 let db = open_encrypted(&tmp, key)?;
                 db.execute_batch("PRAGMA journal_mode=MEMORY; BEGIN IMMEDIATE;")?;
                 db.execute_batch(SCHEMA)?;
@@ -337,7 +326,7 @@ impl State {
                 db.execute_batch("COMMIT;")?;
                 db.close().map_err(|(_, e)| e)?;
                 file.sync_all()?;
-                let dir_fd = File::open(&dir)?;
+                let dir_fd = sys::open_dir_handle(&dir)?;
                 // Even a non-cooperating creator must not lose an existing final DB.
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 rustix::fs::renameat_with(
@@ -364,11 +353,11 @@ impl State {
         )?;
         if marked != 0 {
             let snap_path = dir.join(SNAPSHOT_NAME);
-            private(snap_path.clone(), OFlags::empty())?;
+            private(&snap_path, false)?;
             for suffix in ["-wal", "-shm", "-journal"] {
                 match private(
-                    dir.join(format!("{SNAPSHOT_NAME}{suffix}")),
-                    OFlags::empty(),
+                    &dir.join(format!("{SNAPSHOT_NAME}{suffix}")),
+                    false,
                 ) {
                     Ok(_) => (),
                     Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -502,13 +491,9 @@ impl State {
     pub fn snapshot(&self, key: &LocalKey) -> Result<Snapshot> {
         let dir = self.path.parent().expect("writer directory");
         let work = dir.join(WORK_DIR);
-        DirBuilder::new().mode(0o700).create(&work)?;
+        sys::create_private_dir(&work, false)?;
         let path = dir.join(SNAPSHOT_NAME);
-        let file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
+        let file = sys::open_private_file(&path, true)?;
         let mut db = open_encrypted(&path, key)?;
         db.execute_batch("PRAGMA journal_mode=MEMORY;")?;
         Self::copy_database(&self.db, &mut db)?;

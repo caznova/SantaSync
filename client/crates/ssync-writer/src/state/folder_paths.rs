@@ -3,8 +3,7 @@
 use super::*;
 use crate::source::{Location, Source, Tree};
 use std::{
-    ffi::{OsStr, OsString},
-    os::unix::ffi::OsStringExt,
+    ffi::OsStr,
     path::PathBuf,
 };
 
@@ -112,7 +111,7 @@ pub(super) fn expand(db: &Connection, mut id: i64) -> rusqlite::Result<PathBuf> 
         if parent >= id || parent < 0 {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        parts.push(OsString::from_vec(name));
+        parts.push(crate::sys::os_from_vec(name));
         id = parent;
     }
     Ok(parts.into_iter().rev().collect())
