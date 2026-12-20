@@ -9,8 +9,12 @@ pub use remote::*;
 mod address;
 mod http;
 mod interrupt;
+pub mod mtls;
 pub use http::HttpRemote;
 pub use interrupt::TransportInterrupt;
+pub use mtls::{
+    MtlsClientIdentity, has_embedded_private_mtls, private_mtls_default_url, private_mtls_hosts,
+};
 mod id_list;
 pub use id_list::deserialize_id_list;
 mod memory;

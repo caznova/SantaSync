@@ -808,7 +808,7 @@ fn upload_overlay(
         content_hash: vec![],
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     let mut hasher = Zeroizing::new(blake3::Hasher::new());
     for i in 0..writer_chunk_count(size, CHUNK).map_err(|_| Error::Inval)? {
         if stop.is_interrupted() {

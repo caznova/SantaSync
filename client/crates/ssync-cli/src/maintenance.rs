@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use ssync_core::{
-    CancelToken, GcInspection, NodeKind, PublishOutcome,
+    CancelToken, GcInspection, GcSweepOutcome, NodeKind, PublishOutcome,
     folder_sync::{FolderSyncEngine, Selection},
 };
 use ssync_net::Remote;
@@ -102,6 +102,15 @@ pub fn checkpoint(state: &State) -> Result<()> {
     Ok(())
 }
 
+pub fn compact(state: &State) -> Result<()> {
+    let report = state.vault.compact_local_store()?;
+    println!(
+        "compact bytes_before={} bytes_after={} reclaimed_bytes={} pruned_frames={}",
+        report.bytes_before, report.bytes_after, report.reclaimed_bytes, report.pruned_frames
+    );
+    Ok(())
+}
+
 pub fn gc(state: &State, action: Option<GcAction>) -> Result<()> {
     let v = &state.vault;
     let report = match action.unwrap_or(GcAction::Preview) {
@@ -120,9 +129,67 @@ pub fn gc(state: &State, action: Option<GcAction>) -> Result<()> {
             }
             return Ok(());
         }
-        GcAction::Plan => {
+        GcAction::Plan { for_sweep } => {
             crate::sync(state)?;
-            v.gc_declare()?
+            if for_sweep {
+                v.gc_declare_for_sweep()?
+            } else {
+                v.gc_declare()?
+            }
+        }
+        GcAction::Sweep {
+            plan,
+            manifest_digest,
+        } => {
+            crate::sync(state)?;
+            let outcome = match (plan, manifest_digest) {
+                (Some(p), Some(m)) => v.gc_sweep_plan(&p, &m, None)?,
+                _ => v.gc_declare_and_sweep()?,
+            };
+            match outcome {
+                GcSweepOutcome::Swept(r) => {
+                    println!(
+                        "gc sweep plan={} manifest_digest={} request={} head={} declared_ids={} reclaimed_ids={} reclaimed_bytes={}",
+                        r.plan,
+                        r.manifest_digest,
+                        r.request_id,
+                        r.head,
+                        r.declared_ids,
+                        r.reclaimed_ids,
+                        r.reclaimed_bytes
+                    );
+                    return Ok(());
+                }
+                GcSweepOutcome::NotSweepable {
+                    plan,
+                    manifest_digest,
+                    reason,
+                    not_before,
+                    candidate_count,
+                    candidate_bytes,
+                } => {
+                    println!(
+                        "gc not_sweepable plan={} manifest_digest={} reason={} not_before={} candidates={} candidate_bytes={}",
+                        plan,
+                        manifest_digest.as_deref().unwrap_or("none"),
+                        reason.as_deref().unwrap_or("unknown"),
+                        not_before.map_or_else(|| "none".into(), |t| t.to_string()),
+                        candidate_count,
+                        candidate_bytes
+                    );
+                    bail!(
+                        "GC plan {} is not yet sweepable (reason: {})",
+                        plan,
+                        reason.as_deref().unwrap_or("unknown")
+                    );
+                }
+                GcSweepOutcome::Unsupported => {
+                    bail!("server does not support physical GC sweep (enable --enable-gc --enable-gc-sweep)")
+                }
+                GcSweepOutcome::NotCurrent => {
+                    bail!("local catalog is empty or not current; run sync first")
+                }
+            }
         }
         GcAction::Retry { manifest, request } => {
             let pending = v
@@ -138,9 +205,11 @@ pub fn gc(state: &State, action: Option<GcAction>) -> Result<()> {
     match report {
         GcInspection::Done(r) => {
             println!(
-                "gc plan={} manifest={} request={} head={} live_ids={} candidates={} candidate_bytes={}",
+                "gc plan={} manifest={} manifest_digest={} sweepable={} request={} head={} live_ids={} candidates={} candidate_bytes={}",
                 r.plan,
                 r.manifest,
+                r.status.manifest_digest.as_deref().unwrap_or("none"),
+                r.status.sweepable,
                 r.request_id,
                 r.head,
                 r.declared_ids,

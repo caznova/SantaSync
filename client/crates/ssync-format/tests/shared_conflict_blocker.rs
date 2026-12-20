@@ -18,7 +18,7 @@ fn put(id: Id, value: Option<u8>) -> Op {
         chunk_ids: vec![v; 32],
         thumb: None,
         media: None,
-    });
+     chunk_lengths: Vec::new() });
     Op::put(PutNode {
         id: id.into(),
         parent_id: ROOT_ID.into(),

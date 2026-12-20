@@ -22,6 +22,7 @@ fn info(hash: u8) -> FileInfo {
         format_version: 0,
         key_slots: Vec::new(),
         chunk_key_slots: Vec::new(),
+        chunk_lengths: Vec::new(),
     }
 }
 

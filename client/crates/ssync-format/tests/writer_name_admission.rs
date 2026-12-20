@@ -62,7 +62,7 @@ fn an_invalid_file_name_refuses_the_whole_batch() {
                 chunk_ids: vec![],
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         };
         let record = LogRecord {

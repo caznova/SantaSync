@@ -1236,6 +1236,7 @@ dependencies = [
  "rustix",
  "ssync-format",
  "ssync-net",
+ "ssync-win32",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1294,6 +1295,14 @@ dependencies = [
  "tokio-rustls",
  "ureq",
  "webpki-roots",
+]
+
+[[package]]
+name = "ssync-win32"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

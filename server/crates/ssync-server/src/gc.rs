@@ -244,6 +244,7 @@ pub(crate) struct CheckedSnapshot {
     pub(crate) head: u64,
     pub(crate) vault_etag: String,
     pub(crate) epoch: u64,
+    pub(crate) prefix: Option<[u8; 32]>,
 }
 
 #[derive(Debug)]
@@ -320,10 +321,9 @@ struct Plan {
     sweep_request_id: Option<String>,
     /// The original CAS of a committed sweep, required for receipt replay.
     sweep_etag: Option<String>,
-    /// Canonical prefix through the plan head. Requires the canonical-frame
-    /// digest (audit 3 MUST 4); absent until that exists, which keeps every
-    /// current deployment plan-only regardless of flags.
+    /// Canonical prefix through the plan head.
     prefix: Option<[u8; 32]>,
+    reclaimed: Option<(u64, u64)>,
 }
 
 struct Sealed {
@@ -349,6 +349,12 @@ pub(crate) struct PlanStatus {
     pub(crate) not_before: Option<u64>,
     pub(crate) expires_at: Option<u64>,
     pub(crate) manifest_digest: Option<String>,
+    pub(crate) reclaimed: Option<(u64, u64)>,
+}
+
+pub(crate) enum PhysicalSweepStage {
+    Replay(SweepReceipt),
+    Execute(PathBuf),
 }
 
 pub(crate) struct CandidatePage {
@@ -494,6 +500,7 @@ pub(crate) struct Gc {
     sweep_enabled: bool,
     managed: bool,
     grace: Duration,
+    grace_override: Mutex<Option<Duration>>,
     epoch: Arc<Epoch>,
     /// In-flight blob publish/damage writer bracket, shared with the blob
     /// store: capture/freeze/sweep refuse while a turn is in flight, and the
@@ -551,6 +558,7 @@ impl Gc {
             sweep_enabled,
             managed,
             grace: GRACE,
+            grace_override: Mutex::new(None),
             epoch,
             writers,
             plans: Mutex::new(BTreeMap::new()),
@@ -691,6 +699,18 @@ impl Gc {
         self.enabled
     }
 
+    pub(crate) fn sweep_capable(&self) -> bool {
+        self.enabled && self.sweep_enabled && self.managed
+    }
+
+    pub(crate) fn set_grace(&self, grace: Duration) {
+        *self.grace_override.lock().unwrap() = Some(grace);
+    }
+
+    fn effective_grace(&self) -> Duration {
+        self.grace_override.lock().unwrap().unwrap_or(self.grace)
+    }
+
     fn status_of(&self, plan: &Plan) -> PlanStatus {
         let (candidate_ids, candidate_bytes, marked, digest) = match &plan.sealed {
             Some(s) => (
@@ -721,6 +741,7 @@ impl Gc {
             not_before: plan.not_before_wall,
             expires_at: plan.expires_at,
             manifest_digest: digest,
+            reclaimed: plan.reclaimed,
         }
     }
 
@@ -883,7 +904,8 @@ impl Gc {
             expires_at: Some(wall_now() + COLLECT_EXPIRY.as_secs()),
             sweep_request_id: None,
             sweep_etag: None,
-            prefix: None,
+            prefix: checked.prefix,
+            reclaimed: None,
         };
         let status = self.status_of(&plan);
         plans.insert(id, plan);
@@ -1143,7 +1165,7 @@ impl Gc {
             mark_digest: intent.mark_digest,
         });
         plan.seal_time = Some(Instant::now());
-        plan.not_before_wall = Some(wall_now() + self.grace.as_secs());
+        plan.not_before_wall = Some(wall_now() + self.effective_grace().as_secs());
         plan.expires_at = Some(wall_now() + SEAL_EXPIRY.as_secs());
         plan.state = State::Ready;
         let status = self.status_of(plan);
@@ -1188,6 +1210,7 @@ impl Gc {
     /// Validate and (in the managed model) commit the sweep transition. For a
     /// v1/plan-only deployment this always refuses; no published blob is ever
     /// removed here.
+    #[cfg(test)]
     pub(crate) fn sweep(
         &self,
         id: &str,
@@ -1264,7 +1287,7 @@ impl Gc {
         let seal_time = plan
             .seal_time
             .ok_or(GcFault::Internal("ready plan without seal time"))?;
-        if seal_time.elapsed() < self.grace {
+        if seal_time.elapsed() < self.effective_grace() {
             return Err(GcFault::GracePending);
         }
         plan.sweep_request_id = Some(request_id.to_owned());
@@ -1277,6 +1300,153 @@ impl Gc {
             etag: self.status_etag(plan),
         })
     }
+
+    /// Validate all sweep preconditions and return either an idempotent replay
+    /// receipt or the verified candidate manifest path for physical execution.
+    pub(crate) fn authorize_physical_sweep(
+        &self,
+        id: &str,
+        if_match_etag: &str,
+        manifest_digest: &str,
+        request_id: &str,
+        active_uploads: u32,
+    ) -> Result<PhysicalSweepStage, GcFault> {
+        if !self.enabled {
+            return Err(GcFault::Disabled);
+        }
+        if !(self.sweep_enabled && self.managed) {
+            return Err(GcFault::SweepDisabled);
+        }
+        validate_lower_hex32(request_id, "request_id must be 32 lowercase hex")?;
+        let key = parse_plan_id(id)?;
+        let mut plans = self.plans.lock().unwrap();
+        let plan = plans.get_mut(&key).ok_or(GcFault::UnknownPlan)?;
+        if let Some(prev) = &plan.sweep_request_id {
+            if prev == request_id && plan.sweep_etag.as_deref() == Some(if_match_etag) {
+                return Ok(PhysicalSweepStage::Replay(SweepReceipt {
+                    status: self.status_of(plan),
+                    etag: self.status_etag(plan),
+                }));
+            }
+            return Err(GcFault::RequestConflict);
+        }
+        let etag = self.status_etag(plan);
+        if etag != if_match_etag {
+            return Err(GcFault::StaleCas);
+        }
+        if plan.state != State::Ready {
+            return Err(match plan.state {
+                State::Collecting => GcFault::Incomplete,
+                State::Expired => GcFault::Expired,
+                State::Stale | State::Done => GcFault::Stale,
+                State::Ready => unreachable!(),
+            });
+        }
+        let sealed = plan
+            .sealed
+            .as_ref()
+            .ok_or(GcFault::Internal("ready plan without report"))?;
+        if hex::encode(sealed.manifest_digest) != manifest_digest {
+            return Err(GcFault::Stale);
+        }
+        if plan.coverage != Coverage::HistoryAndReservations || plan.prefix.is_none() {
+            return Err(GcFault::UnsafeCoverage);
+        }
+        if active_uploads != 0 {
+            return Err(GcFault::Stale);
+        }
+        if plan.epoch != self.epoch.get() {
+            return Err(GcFault::Stale);
+        }
+        if self.writers.in_flight() != 0 || self.writers.turns() != plan.turns {
+            return Err(GcFault::Stale);
+        }
+        let seal_time = plan
+            .seal_time
+            .ok_or(GcFault::Internal("ready plan without seal time"))?;
+        if seal_time.elapsed() < self.effective_grace() {
+            return Err(GcFault::GracePending);
+        }
+        let manifest_path = self.plan_dir(&key)?.join("manifest");
+        Ok(PhysicalSweepStage::Execute(manifest_path))
+    }
+
+    pub(crate) fn commit_physical_sweep(
+        &self,
+        id: &str,
+        if_match_etag: &str,
+        request_id: &str,
+        reclaimed: (u64, u64),
+    ) -> Result<SweepReceipt, GcFault> {
+        let key = parse_plan_id(id)?;
+        let mut plans = self.plans.lock().unwrap();
+        let plan = plans.get_mut(&key).ok_or(GcFault::UnknownPlan)?;
+        plan.sweep_request_id = Some(request_id.to_owned());
+        plan.sweep_etag = Some(if_match_etag.to_owned());
+        plan.reclaimed = Some(reclaimed);
+        plan.state = State::Done;
+        Ok(SweepReceipt {
+            status: self.status_of(plan),
+            etag: self.status_etag(plan),
+        })
+    }
+}
+
+const SWEEP_MARKER_FILE: &str = "sweep_v2";
+const SWEEP_MARKER_HEADER: &str = "ssync-gc-sweep 2";
+
+pub(crate) fn write_upgraded_sweep_marker(
+    data_root: &Path,
+    head: u64,
+    prefix: &[u8; 32],
+) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let gc_dir = data_root.join("gc");
+    fs::create_dir_all(&gc_dir).context("cannot create gc directory")?;
+    fs::set_permissions(&gc_dir, fs::Permissions::from_mode(0o700))?;
+    let body = format!(
+        "{SWEEP_MARKER_HEADER}\nhead {head}\nprefix {}\n",
+        hex::encode(prefix)
+    );
+    let checksum = blake3::hash(body.as_bytes()).to_hex();
+    let full = format!("{body}checksum {checksum}\n");
+    let tmp = gc_dir.join(".sweep_v2.tmp");
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        f.write_all(full.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, gc_dir.join(SWEEP_MARKER_FILE))?;
+    sync_dir(&gc_dir)?;
+    sync_dir(data_root)?;
+    Ok(())
+}
+
+pub(crate) fn has_upgraded_sweep_marker(data_root: &Path) -> anyhow::Result<bool> {
+    let path = data_root.join("gc").join(SWEEP_MARKER_FILE);
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let text = std::str::from_utf8(&bytes).context("corrupt gc sweep marker encoding")?;
+    let (body, footer) = text
+        .rsplit_once("checksum ")
+        .context("missing gc sweep marker checksum")?;
+    let digest = footer
+        .strip_suffix('\n')
+        .context("invalid gc sweep marker footer")?;
+    anyhow::ensure!(
+        digest.len() == 64 && blake3::hash(body.as_bytes()).to_hex().as_str() == digest,
+        "gc sweep marker checksum mismatch"
+    );
+    let mut lines = body.lines();
+    anyhow::ensure!(
+        lines.next() == Some(SWEEP_MARKER_HEADER),
+        "unsupported gc sweep marker header"
+    );
+    Ok(true)
 }
 
 /// Blocking seal stage: verify the declared mark digest against the durable
@@ -1616,6 +1786,7 @@ mod tests {
             head,
             vault_etag: etag.to_owned(),
             epoch: g.epoch.get(),
+            prefix: None,
         }
     }
 

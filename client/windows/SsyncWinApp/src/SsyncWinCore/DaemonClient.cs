@@ -178,6 +178,7 @@ public sealed class DaemonClient : IAsyncDisposable
         return key;
     }
     public Task<JsonElement> MountAsync(string mountPath, MountMode mode) => RawAsync("mount", new() { ["mount_path"] = mountPath, ["mount_mode"] = WireNames.Of(mode) });
+    public Task<JsonElement> MountCloudFilesAsync(string syncRootPath) => MountAsync(syncRootPath, MountMode.CloudFiles);
     public Task<JsonElement> UnmountAsync() => RawAsync("unmount");
     public Task<JsonElement> SyncNowAsync() => RawAsync("sync_now");
     public Task<JsonElement> ImportFolderAsync(string localPath, string remoteDir, bool thumbnails, uint jobs) =>

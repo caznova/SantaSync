@@ -84,6 +84,7 @@ struct File {
     chunk_size: u32,
     content_hash: Hash,
     chunk_ids: Vec<Hash>,
+    chunk_lengths: Vec<u32>,
     fingerprints: Vec<Hash>,
     delta: Option<DeltaReuse>,
     thumb: Option<Thumb>,
@@ -478,17 +479,26 @@ impl Vault {
         let (version, chunk_size, compression) =
             self.query_for(request, |db, _| queue::encoding(db, job.id))?;
         let vault_id = *self.resume(request)?.header()?.vault_id();
-        let count = if version == 2 {
+        let count = if matches!(version, 2 | 3) {
             fmt::blob::writer_chunk_count_v2(job.size, chunk_size, g.framed)
                 .map_err(|e| Fail::Job(SsyncError::InvalidArgument(e.to_string())))?
         } else {
             fmt::blob::writer_chunk_count(job.size, chunk_size)?
         };
+        let cdc_params = if version == 3 && job.size > 0 {
+            Some(
+                fmt::cdc::CdcParams::for_max_chunk(job.size, chunk_size, g.framed)
+                    .map_err(|e| Fail::Job(SsyncError::InvalidArgument(e.to_string())))?,
+            )
+        } else {
+            None
+        };
         if source.len().map_err(Fail::Job)? != job.size {
             return Err(Fail::Job(source_changed()));
         }
-        let keep_fingerprints =
-            g.delta && version == 2 && job.size >= fmt::delta::MIN_DELTA_FILE_SIZE;
+        let keep_fingerprints = g.delta
+            && matches!(version, 2 | 3)
+            && job.size >= fmt::delta::MIN_DELTA_FILE_SIZE;
         let candidate = if keep_fingerprints
             && job.thumb.is_none()
             && job.conflict == ConflictPolicy::Overwrite
@@ -502,6 +512,7 @@ impl Vault {
                     browse::parse(&node.id)?,
                     job.size,
                     chunk_size,
+                    cdc_params.is_some(),
                 )?,
                 None => None,
             }
@@ -511,26 +522,62 @@ impl Vault {
         let pre_scanned = candidate.is_some();
         let mut fingerprints =
             Vec::with_capacity(if keep_fingerprints { count as usize } else { 0 });
+        let mut chunk_lengths = Vec::new();
         let delta = if let Some(candidate) = candidate {
             let mut hash = Zeroizing::new(blake3::Hasher::new());
-            for i in 0..count {
-                if i.is_multiple_of(WORKERS as u64) {
-                    self.admit_transfer(request)?;
-                    if self.focus_moved(g)? {
-                        return Ok(Control::Yield);
+            if let Some(cdc) = cdc_params {
+                let mut buf = Zeroizing::new(Vec::with_capacity(cdc.max_size as usize));
+                let mut read_pos = 0u64;
+                let mut idx = 0u64;
+                while read_pos < job.size || !buf.is_empty() {
+                    if idx.is_multiple_of(WORKERS as u64) {
+                        self.admit_transfer(request)?;
+                        if self.focus_moved(g)? {
+                            return Ok(Control::Yield);
+                        }
                     }
+                    let want = (cdc.max_size as usize)
+                        .saturating_sub(buf.len())
+                        .min((job.size - read_pos) as usize);
+                    if want > 0 {
+                        let part = self.read_chunk(g, source, read_pos, want)?;
+                        read_pos += part.len() as u64;
+                        buf.extend_from_slice(&part);
+                    }
+                    let cut = cdc.cut_chunk(&buf, read_pos == job.size);
+                    hash.update(&buf[..cut]);
+                    chunk_lengths.push(cut as u32);
+                    fingerprints.push(fmt::delta::chunk_fingerprint(&buf[..cut]));
+                    buf.drain(..cut);
+                    idx += 1;
                 }
-                let len = fmt::blob::chunk_len_for_version(job.size, chunk_size, i, version)?;
-                let bytes = self.read_chunk(g, source, i * u64::from(chunk_size), len)?;
-                hash.update(&bytes);
-                fingerprints.push(fmt::delta::chunk_fingerprint(&bytes));
+                candidate.plan_cdc(
+                    job.size,
+                    chunk_size,
+                    *hash.finalize().as_bytes(),
+                    &chunk_lengths,
+                    &fingerprints,
+                )
+            } else {
+                for i in 0..count {
+                    if i.is_multiple_of(WORKERS as u64) {
+                        self.admit_transfer(request)?;
+                        if self.focus_moved(g)? {
+                            return Ok(Control::Yield);
+                        }
+                    }
+                    let len = fmt::blob::chunk_len_for_version(job.size, chunk_size, i, version)?;
+                    let bytes = self.read_chunk(g, source, i * u64::from(chunk_size), len)?;
+                    hash.update(&bytes);
+                    fingerprints.push(fmt::delta::chunk_fingerprint(&bytes));
+                }
+                candidate.plan(
+                    job.size,
+                    chunk_size,
+                    *hash.finalize().as_bytes(),
+                    &fingerprints,
+                )
             }
-            candidate.plan(
-                job.size,
-                chunk_size,
-                *hash.finalize().as_bytes(),
-                &fingerprints,
-            )
         } else {
             None
         };
@@ -563,7 +610,7 @@ impl Vault {
                 }
             }
         }
-        let single = count == 1;
+        let single = cdc_params.is_none() && count == 1;
         let mut auto = single && job.thumb.is_none();
         let mut hasher = blake3::Hasher::new();
         let mut chunk_ids: Vec<Hash> = Vec::with_capacity(count as usize);
@@ -572,21 +619,68 @@ impl Vault {
         let mut credited = 0;
         let mut start = 0u64;
         let mut offset: u64 = 0;
+        let mut cdc_buf = Zeroizing::new(Vec::with_capacity(
+            cdc_params.map_or(0, |c| c.max_size as usize),
+        ));
+        let mut cdc_read_pos = 0u64;
         let window = (16 * 1024 * 1024 / u64::from(chunk_size)).clamp(1, WORKERS as u64);
-        'windows: while start < count {
-            let end = (start + window).min(count);
+        'windows: while if cdc_params.is_some() {
+            cdc_read_pos < job.size || !cdc_buf.is_empty()
+        } else {
+            start < count
+        } {
             let mut pieces: Vec<Piece> = Vec::new();
             let mut restart = false;
-            for i in start..end {
+            let mut step_count = 0u64;
+            while step_count < window
+                && if cdc_params.is_some() {
+                    cdc_read_pos < job.size || !cdc_buf.is_empty()
+                } else {
+                    start + step_count < count
+                }
+            {
+                let i = start + step_count;
                 g.cancel.check()?;
-                let len = fmt::blob::chunk_len_for_version(job.size, chunk_size, i, version)
-                    .map_err(|e| SsyncError::InvalidArgument(e.to_string()))?;
-                let bytes = self.read_chunk(g, source, offset, len)?;
+                let (len, bytes) = if let Some(cdc) = cdc_params {
+                    let want = (cdc.max_size as usize)
+                        .saturating_sub(cdc_buf.len())
+                        .min((job.size - cdc_read_pos) as usize);
+                    if want > 0 {
+                        let part = self.read_chunk(g, source, cdc_read_pos, want)?;
+                        cdc_read_pos += part.len() as u64;
+                        cdc_buf.extend_from_slice(&part);
+                    }
+                    let len = if pre_scanned {
+                        let Some(&expected_len) = chunk_lengths.get(i as usize) else {
+                            return Err(Fail::Job(SsyncError::InvalidArgument(
+                                "upload source content changed".into(),
+                            )));
+                        };
+                        if cdc_buf.len() < expected_len as usize {
+                            return Err(Fail::Job(SsyncError::InvalidArgument(
+                                "upload source content changed".into(),
+                            )));
+                        }
+                        expected_len as usize
+                    } else {
+                        let cut = cdc.cut_chunk(&cdc_buf, cdc_read_pos == job.size);
+                        chunk_lengths.push(cut as u32);
+                        cut
+                    };
+                    let bytes = Zeroizing::new(cdc_buf[..len].to_vec());
+                    cdc_buf.drain(..len);
+                    (len, bytes)
+                } else {
+                    let len = fmt::blob::chunk_len_for_version(job.size, chunk_size, i, version)
+                        .map_err(|e| SsyncError::InvalidArgument(e.to_string()))?;
+                    let bytes = self.read_chunk(g, source, offset, len)?;
+                    (len, bytes)
+                };
                 hasher.update(&bytes);
                 let digest = fmt::delta::chunk_fingerprint(&bytes);
                 if keep_fingerprints {
                     if pre_scanned {
-                        if fingerprints[i as usize] != digest {
+                        if fingerprints.get(i as usize) != Some(&digest) {
                             return Err(Fail::Job(SsyncError::InvalidArgument(
                                 "upload source content changed".into(),
                             )));
@@ -599,7 +693,7 @@ impl Vault {
                     .binary_search_by_key(&i, |c| c.idx)
                     .ok()
                     .map(|j| journal[j]);
-                if recorded.is_some_and(|c| c.digest != digest) {
+                if recorded.is_some_and(|c| c.digest != digest || c.plain_len != len as u64) {
                     // Retain the source identity check even if the remote lost the blob.
                     self.queue_write(request, move |db| queue::restart(db, job.id))?;
                     job.thumb = None;
@@ -607,14 +701,17 @@ impl Vault {
                     restart = true;
                     break;
                 }
-                if let Some(id) = delta.as_ref().and_then(|plan| plan.ids[i as usize]) {
+                if let Some(id) = delta
+                    .as_ref()
+                    .and_then(|plan| plan.ids.get(i as usize).copied().flatten())
+                {
                     chunk_ids.push(id);
                 } else if let Some(c) = recorded.filter(|c| !missing.contains(&c.blob)) {
                     chunk_ids.push(c.blob);
                 } else {
                     let sealed = self.query_for(request, |db, _| {
                         let key = queue::file_key(db, job.id)?;
-                        let sealed = if version == 2 {
+                        let sealed = if matches!(version, 2 | 3) {
                             fmt::blob::seal_chunk_v2(
                                 &key,
                                 &vault_id,
@@ -650,13 +747,18 @@ impl Vault {
                     preview = thumbnail(&bytes);
                 }
                 offset += len as u64;
+                step_count += 1;
             }
+            let end = start + step_count;
             if restart {
                 journal.clear();
                 chunk_ids.clear();
                 if !pre_scanned {
                     fingerprints.clear();
+                    chunk_lengths.clear();
                 }
+                cdc_buf.clear();
+                cdc_read_pos = 0;
                 hasher = blake3::Hasher::new();
                 preview = None;
                 offset = 0;
@@ -690,9 +792,19 @@ impl Vault {
                 g.progress.on_progress(*lane.reported, lane.total);
             }
             // Cooperative focus preemption between windows, never inside one.
-            if end < count && self.focus_moved(g)? {
+            let more = if cdc_params.is_some() {
+                cdc_read_pos < job.size || !cdc_buf.is_empty()
+            } else {
+                end < count
+            };
+            if more && self.focus_moved(g)? {
                 return Ok(Control::Yield);
             }
+        }
+        if cdc_params.is_some() && pre_scanned && start as usize != chunk_lengths.len() {
+            return Err(Fail::Job(SsyncError::InvalidArgument(
+                "upload source content changed".into(),
+            )));
         }
         // Honor focus before dispatching a separate preview PUT, including for
         // empty files whose data-window loop executes zero times.
@@ -751,6 +863,7 @@ impl Vault {
             chunk_size,
             content_hash: *hasher.finalize().as_bytes(),
             chunk_ids,
+            chunk_lengths,
             fingerprints,
             delta,
             thumb,
@@ -1082,6 +1195,7 @@ impl Vault {
                 duration_ms: job.duration_ms,
                 taken_at_ms: job.taken_at_ms,
             }),
+            chunk_lengths: file.chunk_lengths.clone(),
         };
         if let Some(delta) = &file.delta {
             if base_seq == 0 {
@@ -1099,7 +1213,7 @@ impl Vault {
             file: Some(info),
         });
         let len = prost::encoding::message::encoded_len(5, &op);
-        let v2 = budget.v2 || file.version == 2;
+        let v2 = budget.v2 || matches!(file.version, 2 | 3);
         let limit = if v2 { p.op_budget_v2() } else { p.op_budget() };
         if len > limit.saturating_sub(budget.used) {
             if ops.is_empty() {

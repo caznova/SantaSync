@@ -13,7 +13,9 @@ struct SetupView: View {
         var id: String { rawValue }
     }
 
-    @State private var serverURL = ""
+    @State private var serverURL = (Bundle.main.object(forInfoDictionaryKey: "SSYNCDefaultServerURL") as? String)
+        ?? ProcessInfo.processInfo.environment["SSYNC_DEFAULT_SERVER_URL"]
+        ?? ""
     @State private var token = ""
     @State private var deviceName = Host.current().localizedName ?? "Mac"
     @State private var password = ""
@@ -127,6 +129,46 @@ struct SetupView: View {
                 FastBootstrapToggle(isOn: $trustCheckpoint)
             }
 
+            if showInsecureAlert {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Unencrypted connection", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text(InsecureCopy.message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Cancel") {
+                            showInsecureAlert = false
+                            pendingAction = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Spacer()
+                        Button(role: .destructive) {
+                            showInsecureAlert = false
+                            insecureConfirmed = true
+                            serverURL = ServerAddress.normalize(serverURL)
+                            let act = pendingAction
+                            pendingAction = nil
+                            act?()
+                        } label: {
+                            Text("Use HTTP Anyway").fontWeight(.semibold)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                )
+            }
+
             Button {
                 guarded { submit() }
             } label: {
@@ -141,17 +183,6 @@ struct SetupView: View {
             token = ""
             password = ""
             passwordConfirm = ""
-        }
-        .alert("Unencrypted connection", isPresented: $showInsecureAlert) {
-            Button("Use HTTP Anyway", role: .destructive) {
-                insecureConfirmed = true
-                serverURL = ServerAddress.normalize(serverURL)
-                pendingAction?()
-                pendingAction = nil
-            }
-            Button("Cancel", role: .cancel) { pendingAction = nil }
-        } message: {
-            Text(InsecureCopy.message)
         }
     }
 

@@ -27,7 +27,7 @@ fn manifest(size: u64, chunks: usize) -> LogRecord {
                 file_key: vec![5; 32],
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         })],
         ..Default::default()

@@ -114,7 +114,7 @@ fn thousand_file_creates_under_distinct_parents_at_depth_30() {
                         chunk_ids: vec![],
                         thumb: None,
                         media: None,
-                    }),
+                     chunk_lengths: Vec::new() }),
                     ..Default::default()
                 })
             })
@@ -184,7 +184,7 @@ fn creates_under_existing_folders_reuse_their_common_path() {
                 chunk_ids: vec![i; 32],
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         }));
     }

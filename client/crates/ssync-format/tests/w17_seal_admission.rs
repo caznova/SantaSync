@@ -21,7 +21,7 @@ fn sealing_refuses_a_file_without_a_complete_key() {
             chunk_ids: vec![4; 32],
             thumb: None,
             media: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     });
     let record = LogRecord {

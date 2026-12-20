@@ -113,13 +113,31 @@ pub(crate) struct RecordLocation {
     pub len: u32,
 }
 
-#[derive(Default)]
+pub const PREFIX_DOMAIN: &[u8] = b"ssync/checkpoint-prefix/1";
+pub fn initial_prefix() -> [u8; 32] {
+    *blake3::hash(PREFIX_DOMAIN).as_bytes()
+}
+
 pub(crate) struct Index {
     pub records: Vec<RecordLocation>,
     ids: [HashMap<Id, u64>; 32],
     pub log_bytes: u64,
     pub vault: Option<(Location, [u8; 32])>,
     pub versions: u64,
+    /// Canonical journal log-frame prefix digest (`ssync/checkpoint-prefix/1`).
+    pub prefix: [u8; 32],
+}
+impl Default for Index {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+            ids: Default::default(),
+            log_bytes: 0,
+            vault: None,
+            versions: 0,
+            prefix: initial_prefix(),
+        }
+    }
 }
 impl Index {
     // Grow small maps independently instead of retaining a second vault-sized
@@ -235,6 +253,13 @@ impl Index {
                     std::collections::hash_map::Entry::Vacant(entry) => entry.insert(seq),
                 };
                 self.log_bytes += body.len() as u64;
+                let mut h = blake3::Hasher::new();
+                h.update(&self.prefix);
+                h.update(&seq.to_be_bytes());
+                h.update(&(body.len() as u32).to_be_bytes());
+                h.update(&id);
+                h.update(body);
+                self.prefix = *h.finalize().as_bytes();
                 self.records.push(RecordLocation {
                     offset: f.off,
                     body_len: body_len as u32,

@@ -865,3 +865,236 @@ async fn gc_marks_seal_candidates_and_retries_over_http() {
     assert_eq!(std::fs::read(&pack_path).unwrap(), pack_before);
     reopened.stop().await;
 }
+
+#[tokio::test]
+async fn upgraded_directory_physically_sweeps_loose_and_packed_candidates_and_verifies() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let user_auth = "user-token-aaaaaaaaaaaaaaaaaaaaa";
+    let gc_auth = "gc-token-aaaaaaaaaaaaaaaaaaaaaaa";
+    let tokens = Tokens::new([user_auth, gc_auth]).unwrap();
+
+    // 1. Seed an ordinary v1 vault with 2 micro-blobs (packed) and 2 loose blobs (>= 64 KiB).
+    let srv = TestServer::start(dir.path(), tokens.clone(), StorageConfig::default()).await;
+    let client = reqwest::Client::new();
+
+    let vault_body = br#"{"format":1,"vault_id":"0123456789abcdef0123456789abcdef"}"#;
+    let r = client
+        .put(srv.url("/v1/vault"))
+        .bearer_auth(user_auth)
+        .header("if-none-match", "*")
+        .header("content-type", "application/json")
+        .body(vault_body.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let vault_etag = r
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned();
+
+    let keep_micro = b"keep-packed-micro-blob-bytes".to_vec();
+    let drop_micro = b"drop-packed-micro-blob-bytes".to_vec();
+    let keep_loose = vec![0x41u8; 70_000];
+    let drop_loose = vec![0x5Au8; 80_000];
+
+    let mut ids = Vec::new();
+    for body in [&keep_micro, &drop_micro, &keep_loose, &drop_loose] {
+        let id = *blake3::hash(body).as_bytes();
+        let res = client
+            .put(srv.url(&format!("/v1/blobs/{}", hex::encode(id))))
+            .bearer_auth(user_auth)
+            .header("content-type", "application/octet-stream")
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+        ids.push(id);
+    }
+    let (id_keep_micro, id_drop_micro, id_keep_loose, id_drop_loose) =
+        (ids[0], ids[1], ids[2], ids[3]);
+
+    srv.stop().await;
+
+    // 2. Offline `upgrade_gc` verifies and stamps `gc/sweep_v2`.
+    ssync_server::upgrade_gc(dir.path()).unwrap();
+
+    // 3. Start with `enable_gc` + `enable_gc_sweep` and zero grace for test execution.
+    let (tx, rx) = oneshot::channel::<()>();
+    let cfg = StorageConfig {
+        enable_gc: true,
+        enable_gc_sweep: true,
+        gc_operators: Some(Tokens::new([gc_auth]).unwrap()),
+        ..Default::default()
+    };
+    let server = Server::bind_with_config(
+        dir.path(),
+        "127.0.0.1:0".parse().unwrap(),
+        tokens.clone(),
+        cfg,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap()
+    .with_gc_grace(std::time::Duration::ZERO);
+    let addr = server.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        server
+            .serve(async move {
+                let _ = rx.await;
+            })
+            .await
+    });
+    let base_url = format!("http://{addr}");
+
+    // Health advertises `gc_sweep`.
+    let health: Value = client
+        .get(format!("{base_url}/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        health["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "gc_sweep")
+    );
+
+    // Create plan with `history-and-reservations` coverage.
+    let created = client
+        .post(format!("{base_url}/v2/gc/plans"))
+        .bearer_auth(gc_auth)
+        .json(&json!({
+            "request_id": "1".repeat(32),
+            "head": 0,
+            "vault_etag": vault_etag,
+            "coverage": "history-and-reservations"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 201);
+    let plan_json: Value = created.json().await.unwrap();
+    let plan_id = plan_json["plan"].as_str().unwrap().to_owned();
+
+    // Mark only `id_keep_micro` and `id_keep_loose` (sorted lexicographically).
+    let mut retained = vec![id_keep_micro, id_keep_loose];
+    retained.sort();
+    let mut mark_page = Vec::with_capacity(64);
+    for id in &retained {
+        mark_page.extend_from_slice(id);
+    }
+    let mark_digest = blake3::hash(&mark_page).to_hex().to_string();
+
+    let put_mark = client
+        .put(format!("{base_url}/v2/gc/plans/{plan_id}/marks/0"))
+        .bearer_auth(gc_auth)
+        .header("content-type", "application/octet-stream")
+        .body(mark_page)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_mark.status(), 201);
+
+    // Seal plan.
+    let sealed = client
+        .post(format!("{base_url}/v2/gc/plans/{plan_id}/seal"))
+        .bearer_auth(gc_auth)
+        .json(&json!({
+            "pages": 1,
+            "ids": 2,
+            "digest": mark_digest
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sealed.status(), 200);
+    let seal_etag = sealed
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let seal_body: Value = sealed.json().await.unwrap();
+    assert_eq!(seal_body["sweepable"], true);
+    assert_eq!(seal_body["candidate_ids"], 2);
+    assert_eq!(
+        seal_body["candidate_bytes"],
+        (drop_micro.len() + drop_loose.len()) as u64
+    );
+
+    // Execute physical sweep!
+    let swept = client
+        .post(format!("{base_url}/v2/gc/plans/{plan_id}/sweep"))
+        .bearer_auth(gc_auth)
+        .header("if-match", &seal_etag)
+        .json(&json!({
+            "manifest_digest": seal_body["manifest_digest"],
+            "request_id": "2".repeat(32)
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(swept.status(), 200);
+    let swept_body: Value = swept.json().await.unwrap();
+    assert_eq!(swept_body["state"], "done");
+    assert_eq!(swept_body["reclaimed_ids"], 2);
+    assert_eq!(
+        swept_body["reclaimed_bytes"],
+        (drop_micro.len() + drop_loose.len()) as u64
+    );
+
+    // Dropped loose + packed blobs return 404; retained loose + packed blobs return 200 exact bytes.
+    for dropped in [id_drop_micro, id_drop_loose] {
+        let r = client
+            .get(format!("{base_url}/v1/blobs/{}", hex::encode(dropped)))
+            .bearer_auth(user_auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 404);
+    }
+    for (kept, expected) in [(id_keep_micro, &keep_micro), (id_keep_loose, &keep_loose)] {
+        let r = client
+            .get(format!("{base_url}/v1/blobs/{}", hex::encode(kept)))
+            .bearer_auth(user_auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.bytes().await.unwrap().as_ref(), expected.as_slice());
+    }
+
+    let stats: Value = client
+        .get(format!("{base_url}/v1/stats"))
+        .bearer_auth(user_auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stats["blob_count"], 2);
+    assert_eq!(
+        stats["blob_bytes"],
+        (keep_micro.len() + keep_loose.len()) as u64
+    );
+
+    let _ = tx.send(());
+    task.await.unwrap().unwrap();
+
+    // Offline verify passes with 0 problems after physical loose + pack reclamation!
+    assert!(ssync_server::verify_with_options(dir.path(), true));
+}

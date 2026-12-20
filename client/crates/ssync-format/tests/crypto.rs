@@ -440,7 +440,7 @@ fn sample_record() -> LogRecord {
                     chunk_ids: vec![4; 32],
                     thumb: None,
                     media: None,
-                }),
+                 chunk_lengths: Vec::new() }),
             }),
             Op::remove([1; 16], 3),
         ],

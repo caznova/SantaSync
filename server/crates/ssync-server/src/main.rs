@@ -2,7 +2,9 @@
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use ssync_server::{NamedPolicy, OpsConfig, Policy, Server, StorageConfig, Tokens};
+use ssync_server::{
+    NamedPolicy, OpsConfig, Policy, Server, StorageConfig, TlsClientAuth, TlsConfig, Tokens,
+};
 use std::{
     env,
     io::{self, Write},
@@ -37,6 +39,9 @@ struct Options {
     enable_gc: bool,
     #[arg(long, env = "SSYNC_ENABLE_GC_SWEEP")]
     enable_gc_sweep: bool,
+    /// Optional override (in seconds) for the post-seal GC sweep grace period (default: 1209600 = 14 days).
+    #[arg(long, env = "SSYNC_GC_GRACE_SECONDS")]
+    gc_grace_seconds: Option<u64>,
     #[arg(long, env = "SSYNC_MANAGED_STORE")]
     managed_store: bool,
     /// Serve a managed-format store (created with `init-managed`): mounts
@@ -59,6 +64,18 @@ struct Options {
     enable_scrub: bool,
     #[arg(long, env = "SSYNC_OPS_CONFIG")]
     ops_config_file: Option<PathBuf>,
+    /// Optional PEM certificate chain for built-in TLS (`rustls` + ALPN `h2`/`http/1.1`).
+    #[arg(long, env = "SSYNC_TLS_CERT")]
+    tls_cert: Option<PathBuf>,
+    /// Optional PEM private key for built-in TLS (required with `--tls-cert`).
+    #[arg(long, env = "SSYNC_TLS_KEY")]
+    tls_key: Option<PathBuf>,
+    /// Optional PEM CA bundle for client-certificate (mTLS) verification.
+    #[arg(long, env = "SSYNC_TLS_CLIENT_CA")]
+    tls_client_ca: Option<PathBuf>,
+    /// Client certificate requirement when `--tls-client-ca` is set (`required` or `optional`).
+    #[arg(long, env = "SSYNC_TLS_CLIENT_AUTH", value_enum, default_value_t = TlsClientAuth::Required)]
+    tls_client_auth: TlsClientAuth,
 }
 
 #[derive(Subcommand, Debug, PartialEq)]
@@ -93,6 +110,12 @@ enum Command {
         #[arg(long, env = "SSYNC_DATA_DIR")]
         data_dir: PathBuf,
     },
+    /// Verify an offline data directory and stamp its canonical journal prefix
+    /// marker (`gc/sweep_v2`) so `--enable-gc-sweep` can reclaim unreferenced blobs.
+    UpgradeGc {
+        #[arg(long, env = "SSYNC_DATA_DIR")]
+        data_dir: PathBuf,
+    },
 }
 
 fn auth_startup_policy(
@@ -119,10 +142,16 @@ async fn main() -> anyhow::Result<ExitCode> {
     // managed serving and no sweep capability: these flags stay rejected, and
     // a managed directory exists only as the explicit `init-managed` marker
     // slice (created from a previously absent path, never converted).
-    if opts.enable_gc_sweep || opts.managed_store {
+    if opts.managed_store {
         bail!(
             "--enable-gc-sweep/--managed-store are rejected: a v1 directory is \
              permanently excluded from sweep; no managed format exists on this server"
+        );
+    }
+    if opts.enable_gc_sweep && !opts.enable_gc {
+        bail!(
+            "--enable-gc-sweep/--managed-store are rejected: a v1 directory is \
+             permanently excluded from sweep (--enable-gc-sweep requires --enable-gc)"
         );
     }
     // The opt-in managed serving mode serves only a managed store and only
@@ -160,6 +189,10 @@ async fn main() -> anyhow::Result<ExitCode> {
         ssync_server::recover(&data_dir)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Some(Command::UpgradeGc { data_dir }) = opts.command {
+        ssync_server::upgrade_gc(&data_dir)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(Command::Verify {
         data_dir,
         source_stopped,
@@ -177,6 +210,24 @@ async fn main() -> anyhow::Result<ExitCode> {
         Ok(value) => Some(value),
         Err(env::VarError::NotPresent) => None,
         Err(_) => bail!("invalid SSYNC_TOKENS encoding"),
+    };
+    let tls_acceptor = match (&opts.tls_cert, &opts.tls_key) {
+        (Some(cert), Some(key)) => {
+            let tls_cfg = TlsConfig {
+                cert_file: cert.clone(),
+                key_file: key.clone(),
+                client_ca_file: opts.tls_client_ca.clone(),
+                client_auth: opts.tls_client_auth,
+            };
+            Some(tls_cfg.build_acceptor()?)
+        }
+        (None, None) => {
+            if opts.tls_client_ca.is_some() {
+                bail!("--tls-client-ca requires --tls-cert and --tls-key");
+            }
+            None
+        }
+        _ => bail!("--tls-cert and --tls-key must be specified together"),
     };
     let policy = auth_startup_policy(
         opts.named_tokens_file.as_deref(),
@@ -241,6 +292,14 @@ async fn main() -> anyhow::Result<ExitCode> {
             out.flush()
         })
         .await?
+    };
+    let server = match tls_acceptor {
+        Some(acceptor) => server.with_tls_acceptor(acceptor),
+        None => server,
+    };
+    let server = match opts.gc_grace_seconds {
+        Some(secs) => server.with_gc_grace(std::time::Duration::from_secs(secs)),
+        None => server,
     };
     // SIGHUP hot-reloads the named credential registry: staged files must be
     // published by rename before the signal. A refused reload leaves the last

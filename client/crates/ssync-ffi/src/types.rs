@@ -3,7 +3,9 @@
 pub use ssync_core::{
     CheckpointPublishError, ConflictKind, ConflictPolicy, DeletedNode, FolderStats, GcCandidate,
     GcInspection, GcLivePreview, GcMismatchedRecord, GcMode, GcPendingSnapshot, GcReport, GcStatus,
-    LocalState, ManagedConfirm, ManagedPending, ManagedPreview, ManagedReceiptEntry,
+    GcSweepOutcome, GcSweepReport, LocalCompactionReport, LocalState, ManagedConfirm,
+    ManagedPending, ManagedPreview,
+    ManagedReceiptEntry,
     ManagedReconciled, ManagedReconciliation, ManagedStageOutcome, ManagedSweepEntry,
     ManagedSweepManifest, ManagedSweepOutcome, ManagedSweepPending, ManagedSweepReceipt,
     ManagedValue, Node, NodeKind, NodeLifecycle, NodeVersion, PinInfo, PinProgress, PinState,
@@ -46,6 +48,13 @@ struct GcCandidate {
 struct GcLivePreview {
     live_ids: u64,
     cursor: u64,
+}
+#[uniffi::remote(Record)]
+struct LocalCompactionReport {
+    bytes_before: u64,
+    bytes_after: u64,
+    reclaimed_bytes: u64,
+    pruned_frames: u64,
 }
 #[uniffi::remote(Record)]
 struct GcPendingSnapshot {
@@ -107,6 +116,33 @@ enum GcInspection {
     Unsupported,
     NotCurrent,
     Done(GcReport),
+}
+
+#[uniffi::remote(Record)]
+struct GcSweepReport {
+    plan: String,
+    manifest_digest: String,
+    request_id: String,
+    etag: String,
+    head: u64,
+    declared_ids: u64,
+    reclaimed_ids: u64,
+    reclaimed_bytes: u64,
+}
+
+#[uniffi::remote(Enum)]
+enum GcSweepOutcome {
+    Unsupported,
+    NotCurrent,
+    NotSweepable {
+        plan: String,
+        manifest_digest: Option<String>,
+        reason: Option<String>,
+        not_before: Option<u64>,
+        candidate_count: u64,
+        candidate_bytes: u64,
+    },
+    Swept(GcSweepReport),
 }
 
 #[uniffi::remote(Enum)]

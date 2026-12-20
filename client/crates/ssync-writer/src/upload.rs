@@ -437,7 +437,7 @@ impl Upload<'_> {
         let seal = |i: i64, data: &[u8]| {
             if i < 0 {
                 seal_thumb(&self.key, data)
-            } else if self.version == 2 {
+            } else if matches!(self.version, 2 | 3) {
                 ssync_format::blob::seal_chunk_v2(
                     &self.key,
                     &self.vault,
@@ -506,7 +506,7 @@ impl Upload<'_> {
         jobs: usize,
         tracking: &mut FileProgress,
     ) -> FileResult<(FileInfo, bool)> {
-        let count = if self.version == 2 {
+        let count = if matches!(self.version, 2 | 3) {
             ssync_format::blob::writer_chunk_count_v2(self.size, self.chunk_size, files.framed)
         } else {
             ssync_format::blob::writer_chunk_count(self.size, self.chunk_size)
@@ -515,40 +515,92 @@ impl Upload<'_> {
         let jobs = jobs.min((16 << 20) / self.chunk_size as usize).max(1);
         let mut hasher = blake3::Hasher::new();
         let mut chunk_ids = Vec::with_capacity(count as usize * 32);
+        let mut chunk_lengths = Vec::new();
         let mut read = 0;
-        for start in (0..count).step_by(jobs) {
-            let bytes = (self.size - read).min(jobs as u64 * u64::from(self.chunk_size));
-            let _window = files
-                .buffers
-                .take(bytes)
-                .ok_or_else(|| Error::State("chunk window exceeds memory budget".into()))?;
-            let mut parts = Vec::new();
-            for i in start..count.min(start + jobs as u64) {
-                let len = ssync_format::blob::chunk_len_for_version(
-                    self.size,
-                    self.chunk_size,
-                    i,
-                    self.version,
-                )
-                .map_err(Error::from)?;
-                let mut data = vec![0; len];
-                if !self.attempted_read {
-                    // Both the stage lookup and the first buffer permit can wait.
-                    // An observable replacement before this point isn't an unstable read.
-                    if let Err(change) = file.still_named() {
-                        self.state.record_change(change)?;
-                        return Err(Problem::Changed);
+        if self.version == 3 && self.size > 0 {
+            let cdc = ssync_format::cdc::CdcParams::for_max_chunk(
+                self.size,
+                self.chunk_size,
+                files.framed,
+            )
+            .map_err(Error::from)?;
+            let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(cdc.max_size as usize));
+            let mut idx = 0i64;
+            while read < self.size || !buf.is_empty() {
+                let budget_bytes = (self.size - read + buf.len() as u64)
+                    .min(jobs as u64 * u64::from(self.chunk_size))
+                    .max(1);
+                let _window = files
+                    .buffers
+                    .take(budget_bytes)
+                    .ok_or_else(|| Error::State("chunk window exceeds memory budget".into()))?;
+                let mut parts = Vec::new();
+                while parts.len() < jobs && (read < self.size || !buf.is_empty()) {
+                    let want = (cdc.max_size as usize)
+                        .saturating_sub(buf.len())
+                        .min((self.size - read) as usize);
+                    if want > 0 {
+                        if !self.attempted_read {
+                            if let Err(change) = file.still_named() {
+                                self.state.record_change(change)?;
+                                return Err(Problem::Changed);
+                            }
+                            self.attempted_read = true;
+                        }
+                        let prev = buf.len();
+                        buf.resize(prev + want, 0);
+                        file.fd.read_exact(&mut buf[prev..])?;
+                        read += want as u64;
                     }
-                    self.attempted_read = true;
+                    let cut = cdc.cut_chunk(&buf, read == self.size);
+                    let data = buf[..cut].to_vec();
+                    buf.drain(..cut);
+                    hasher.update(&data);
+                    chunk_lengths.push(cut as u32);
+                    let done = self.size - ((self.size - read) + buf.len() as u64);
+                    tracking.read(cut as u64, done);
+                    parts.push(self.part(idx, data, file.location)?);
+                    idx += 1;
                 }
-                file.fd.read_exact(&mut data)?;
-                hasher.update(&data);
-                read += len as u64;
-                tracking.read(len as u64, read);
-                parts.push(self.part(i as i64, data, file.location)?);
+                for id in self.window(parts, &files.uploads, false)? {
+                    chunk_ids.extend_from_slice(&id);
+                }
             }
-            for id in self.window(parts, &files.uploads, count == 1)? {
-                chunk_ids.extend_from_slice(&id);
+        } else {
+            for start in (0..count).step_by(jobs) {
+                let bytes = (self.size - read).min(jobs as u64 * u64::from(self.chunk_size));
+                let _window = files
+                    .buffers
+                    .take(bytes)
+                    .ok_or_else(|| Error::State("chunk window exceeds memory budget".into()))?;
+                let mut parts = Vec::new();
+                for i in start..count.min(start + jobs as u64) {
+                    let len = ssync_format::blob::chunk_len_for_version(
+                        self.size,
+                        self.chunk_size,
+                        i,
+                        self.version,
+                    )
+                    .map_err(Error::from)?;
+                    let mut data = vec![0; len];
+                    if !self.attempted_read {
+                        // Both the stage lookup and the first buffer permit can wait.
+                        // An observable replacement before this point isn't an unstable read.
+                        if let Err(change) = file.still_named() {
+                            self.state.record_change(change)?;
+                            return Err(Problem::Changed);
+                        }
+                        self.attempted_read = true;
+                    }
+                    file.fd.read_exact(&mut data)?;
+                    hasher.update(&data);
+                    read += len as u64;
+                    tracking.read(len as u64, read);
+                    parts.push(self.part(i as i64, data, file.location)?);
+                }
+                for id in self.window(parts, &files.uploads, count == 1)? {
+                    chunk_ids.extend_from_slice(&id);
+                }
             }
         }
         let hash = *hasher.finalize().as_bytes();
@@ -621,6 +673,7 @@ impl Upload<'_> {
                 chunk_ids,
                 thumb,
                 media: details.media,
+                chunk_lengths,
             },
             thumb_failed,
         ))

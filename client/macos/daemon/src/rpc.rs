@@ -80,6 +80,39 @@ fn storage(s: &State) -> Result<Value> {
         json!({"pinned_bytes":t.pinned_bytes,"cache_bytes":t.cache_bytes,"thumb_bytes":t.thumb_bytes,"index_bytes":t.index_bytes}),
     )
 }
+fn gc_sweep_outcome_json(outcome: ssync_core::GcSweepOutcome) -> Value {
+    match outcome {
+        ssync_core::GcSweepOutcome::Unsupported => json!({"outcome":"unsupported"}),
+        ssync_core::GcSweepOutcome::NotCurrent => json!({"outcome":"not_current"}),
+        ssync_core::GcSweepOutcome::NotSweepable {
+            plan,
+            manifest_digest,
+            reason,
+            not_before,
+            candidate_count,
+            candidate_bytes,
+        } => json!({
+            "outcome":"not_sweepable",
+            "plan":plan,
+            "manifest_digest":manifest_digest,
+            "reason":reason,
+            "not_before":not_before,
+            "candidate_count":candidate_count,
+            "candidate_bytes":candidate_bytes,
+        }),
+        ssync_core::GcSweepOutcome::Swept(r) => json!({
+            "outcome":"swept",
+            "plan":r.plan,
+            "manifest_digest":r.manifest_digest,
+            "request_id":r.request_id,
+            "etag":r.etag,
+            "head":r.head,
+            "declared_ids":r.declared_ids,
+            "reclaimed_ids":r.reclaimed_ids,
+            "reclaimed_bytes":r.reclaimed_bytes,
+        }),
+    }
+}
 /// The `gc_declare` / `gc_declare_retry` reply. Identical for a fresh declaration and an
 /// exact retry of a frozen one.
 fn gc_inspection(inspection: ssync_core::GcInspection) -> Result<Value> {
@@ -1127,7 +1160,38 @@ impl Daemon {
                 "exact_discard": true,
                 "cancellable_declare": true,
                 "mismatch_recovery_version": GC_MISMATCH_RECOVERY_VERSION,
+                "physical_sweep": true,
+                "local_compaction": true,
             })),
+            "compact_local_store" => {
+                self.unlocked()?;
+                let r = v.compact_local_store()?;
+                Ok(json!({
+                    "bytes_before": r.bytes_before,
+                    "bytes_after": r.bytes_after,
+                    "reclaimed_bytes": r.reclaimed_bytes,
+                    "pruned_frames": r.pruned_frames,
+                }))
+            }
+            "gc_declare_for_sweep" => {
+                self.unlocked()?;
+                gc_inspection(v.gc_declare_for_sweep()?)
+            }
+            "gc_sweep_plan" => {
+                self.unlocked()?;
+                let plan_id = explorer::required(p, "plan")?;
+                let manifest_digest = explorer::required(p, "manifest_digest")?;
+                let request_id = p.get("request_id").and_then(Value::as_str);
+                Ok(gc_sweep_outcome_json(v.gc_sweep_plan(
+                    plan_id,
+                    manifest_digest,
+                    request_id,
+                )?))
+            }
+            "gc_declare_and_sweep" => {
+                self.unlocked()?;
+                Ok(gc_sweep_outcome_json(v.gc_declare_and_sweep()?))
+            }
             // A fresh declaration only, through Core's cancellable declare under the session's
             // maintenance token. It stays a FIFO barrier, but lock cancels the token before it
             // waits on the barrier, which aborts the declaration (and closes its connection

@@ -132,7 +132,7 @@ mod tests {
                         width: 1,
                         height: 1,
                     }),
-                }),
+                 chunk_lengths: Vec::new() }),
                 ..Default::default()
             })],
             ..Default::default()
@@ -285,7 +285,7 @@ mod tests {
                         width: 1,
                         height: 1,
                     }),
-                }),
+                 chunk_lengths: Vec::new() }),
                 ..Default::default()
             });
             (op, stored_len)

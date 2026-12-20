@@ -285,11 +285,24 @@ impl Vault {
         let name = preflight::normalize(&req.name)?;
         preflight::check_not_reserved(parent, &name)?;
         let options = self.upload_writer_options(request)?;
+        let cdc_pref = self.upload_cdc_enabled(request)?;
         self.admit_transfer(request)?;
         let (chunk_size, count) = self.upload_geometry(request, req.size, || {
             cancel.check()?;
             self.admit_transfer(request)
         })?;
+        let framed = chunk_size > fmt::blob::WRITER_CHUNK_SIZE_8M;
+        let use_cdc = options.delta
+            && cdc_pref
+            && req.size >= fmt::delta::MIN_DELTA_FILE_SIZE;
+        let cdc_params = if use_cdc {
+            Some(
+                fmt::cdc::CdcParams::for_max_chunk(req.size, chunk_size, framed)
+                    .map_err(|e| SsyncError::InvalidArgument(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         let vault_id = *self.resume(request)?.header()?.vault_id();
         self.sync_checked(request, &|| cancel.check())?;
         cancel.check()?;
@@ -319,7 +332,13 @@ impl Vault {
                     && req.thumb.is_none()
                     && req.conflict_policy == ConflictPolicy::Overwrite =>
             {
-                self.upload_delta_candidate(request, browse::parse(&n.id)?, req.size, chunk_size)?
+                self.upload_delta_candidate(
+                    request,
+                    browse::parse(&n.id)?,
+                    req.size,
+                    chunk_size,
+                    cdc_params.is_some(),
+                )?
             }
             _ => None,
         };
@@ -347,20 +366,48 @@ impl Vault {
         let pre_scanned = candidate.is_some();
         let mut fingerprints =
             Vec::with_capacity(if keep_fingerprints { count as usize } else { 0 });
+        let mut chunk_lengths = Vec::new();
         let delta = if let Some(candidate) = candidate {
             let mut hash = Zeroizing::new(blake3::Hasher::new());
-            for i in 0..count {
-                let len = fmt::blob::chunk_len_for_version(req.size, chunk_size, i, 2)?;
-                let bytes = upload.chunk(source, i * u64::from(chunk_size), len)?;
-                hash.update(&bytes);
-                fingerprints.push(fmt::delta::chunk_fingerprint(&bytes));
+            if let Some(cdc) = cdc_params {
+                let mut buf = Zeroizing::new(Vec::with_capacity(cdc.max_size as usize));
+                let mut read_pos = 0u64;
+                while read_pos < req.size || !buf.is_empty() {
+                    let want = (cdc.max_size as usize)
+                        .saturating_sub(buf.len())
+                        .min((req.size - read_pos) as usize);
+                    if want > 0 {
+                        let part = upload.chunk(source, read_pos, want)?;
+                        read_pos += part.len() as u64;
+                        buf.extend_from_slice(&part);
+                    }
+                    let cut = cdc.cut_chunk(&buf, read_pos == req.size);
+                    hash.update(&buf[..cut]);
+                    chunk_lengths.push(cut as u32);
+                    fingerprints.push(fmt::delta::chunk_fingerprint(&buf[..cut]));
+                    buf.drain(..cut);
+                }
+                candidate.plan_cdc(
+                    req.size,
+                    chunk_size,
+                    *hash.finalize().as_bytes(),
+                    &chunk_lengths,
+                    &fingerprints,
+                )
+            } else {
+                for i in 0..count {
+                    let len = fmt::blob::chunk_len_for_version(req.size, chunk_size, i, 2)?;
+                    let bytes = upload.chunk(source, i * u64::from(chunk_size), len)?;
+                    hash.update(&bytes);
+                    fingerprints.push(fmt::delta::chunk_fingerprint(&bytes));
+                }
+                candidate.plan(
+                    req.size,
+                    chunk_size,
+                    *hash.finalize().as_bytes(),
+                    &fingerprints,
+                )
             }
-            candidate.plan(
-                req.size,
-                chunk_size,
-                *hash.finalize().as_bytes(),
-                &fingerprints,
-            )
         } else {
             None
         };
@@ -368,47 +415,120 @@ impl Vault {
         let mut chunk_ids = Vec::with_capacity(count as usize * 32);
         let provided = req.thumb.take();
         let mut preview = provided.as_deref().and_then(thumbnail);
-        let auto = provided.is_none() && count == 1;
+        let auto = provided.is_none() && cdc_params.is_none() && count == 1;
         drop(provided);
-        let mut offset = 0;
-        for i in 0..count {
-            let len = fmt::blob::chunk_len_for_version(req.size, chunk_size, i, 2)?;
-            let bytes = upload.chunk(source, offset, len)?;
-            hash.update(&bytes);
-            if auto {
-                preview = thumbnail(&bytes);
-            }
-            if keep_fingerprints {
-                let fingerprint = fmt::delta::chunk_fingerprint(&bytes);
-                if pre_scanned {
-                    if fingerprint != fingerprints[i as usize] {
+        let mut offset = 0u64;
+        if let Some(cdc) = cdc_params {
+            let mut buf = Zeroizing::new(Vec::with_capacity(cdc.max_size as usize));
+            let mut read_pos = 0u64;
+            let mut i = 0usize;
+            while read_pos < req.size || !buf.is_empty() {
+                let want = (cdc.max_size as usize)
+                    .saturating_sub(buf.len())
+                    .min((req.size - read_pos) as usize);
+                if want > 0 {
+                    let part = upload.chunk(source, read_pos, want)?;
+                    read_pos += part.len() as u64;
+                    buf.extend_from_slice(&part);
+                }
+                let len = if pre_scanned {
+                    let Some(&expected_len) = chunk_lengths.get(i) else {
+                        return Err(SsyncError::InvalidArgument(
+                            "upload source content changed".into(),
+                        ));
+                    };
+                    if buf.len() < expected_len as usize {
                         return Err(SsyncError::InvalidArgument(
                             "upload source content changed".into(),
                         ));
                     }
+                    expected_len as usize
                 } else {
-                    fingerprints.push(fingerprint);
+                    let cut = cdc.cut_chunk(&buf, read_pos == req.size);
+                    chunk_lengths.push(cut as u32);
+                    cut
+                };
+                let bytes = Zeroizing::new(buf[..len].to_vec());
+                buf.drain(..len);
+                hash.update(&bytes);
+                if keep_fingerprints {
+                    let fingerprint = fmt::delta::chunk_fingerprint(&bytes);
+                    if pre_scanned {
+                        if fingerprint != fingerprints[i] {
+                            return Err(SsyncError::InvalidArgument(
+                                "upload source content changed".into(),
+                            ));
+                        }
+                    } else {
+                        fingerprints.push(fingerprint);
+                    }
                 }
+                if let Some(id) = delta.as_ref().and_then(|p| p.ids.get(i).copied().flatten()) {
+                    chunk_ids.extend_from_slice(&id);
+                } else {
+                    let compress = options.compression
+                        && fmt::blob::is_likely_compressible(Some(&name), Some(&req.mime), &bytes);
+                    let sealed = fmt::blob::seal_chunk_v2(
+                        &*upload.key()?,
+                        &vault_id,
+                        chunk_size,
+                        &bytes,
+                        compress,
+                    )?;
+                    drop(bytes);
+                    let id = upload.put(sealed)?;
+                    chunk_ids.extend_from_slice(&id);
+                }
+                offset += len as u64;
+                i += 1;
+                progress.on_progress(offset, req.size);
+                upload.check()?;
             }
-            if let Some(id) = delta.as_ref().and_then(|p| p.ids[i as usize]) {
-                chunk_ids.extend_from_slice(&id);
-            } else {
-                let compress = options.compression
-                    && fmt::blob::is_likely_compressible(Some(&name), Some(&req.mime), &bytes);
-                let sealed = fmt::blob::seal_chunk_v2(
-                    &*upload.key()?,
-                    &vault_id,
-                    chunk_size,
-                    &bytes,
-                    compress,
-                )?;
-                drop(bytes);
-                let id = upload.put(sealed)?;
-                chunk_ids.extend_from_slice(&id);
+            if pre_scanned && i != chunk_lengths.len() {
+                return Err(SsyncError::InvalidArgument(
+                    "upload source content changed".into(),
+                ));
             }
-            offset += len as u64;
-            progress.on_progress(offset, req.size);
-            upload.check()?;
+        } else {
+            for i in 0..count {
+                let len = fmt::blob::chunk_len_for_version(req.size, chunk_size, i, 2)?;
+                let bytes = upload.chunk(source, offset, len)?;
+                hash.update(&bytes);
+                if auto {
+                    preview = thumbnail(&bytes);
+                }
+                if keep_fingerprints {
+                    let fingerprint = fmt::delta::chunk_fingerprint(&bytes);
+                    if pre_scanned {
+                        if fingerprint != fingerprints[i as usize] {
+                            return Err(SsyncError::InvalidArgument(
+                                "upload source content changed".into(),
+                            ));
+                        }
+                    } else {
+                        fingerprints.push(fingerprint);
+                    }
+                }
+                if let Some(id) = delta.as_ref().and_then(|p| p.ids[i as usize]) {
+                    chunk_ids.extend_from_slice(&id);
+                } else {
+                    let compress = options.compression
+                        && fmt::blob::is_likely_compressible(Some(&name), Some(&req.mime), &bytes);
+                    let sealed = fmt::blob::seal_chunk_v2(
+                        &*upload.key()?,
+                        &vault_id,
+                        chunk_size,
+                        &bytes,
+                        compress,
+                    )?;
+                    drop(bytes);
+                    let id = upload.put(sealed)?;
+                    chunk_ids.extend_from_slice(&id);
+                }
+                offset += len as u64;
+                progress.on_progress(offset, req.size);
+                upload.check()?;
+            }
         }
         // Delta slot zero is the old key, not the fresh chunk/preview key.
         let thumb = if let Some((jpeg, width, height)) = preview.filter(|_| delta.is_none()) {
@@ -425,7 +545,7 @@ impl Vault {
             return Err(source_changed());
         }
         let mut info = FileInfo {
-            format_version: 2,
+            format_version: if cdc_params.is_some() { 3 } else { 2 },
             key_slots: Vec::new(),
             chunk_key_slots: Vec::new(),
             size: req.size,
@@ -441,6 +561,7 @@ impl Vault {
                 duration_ms: req.duration_ms,
                 taken_at_ms: req.taken_at_ms,
             }),
+            chunk_lengths,
         };
         if base.as_ref().is_some_and(|b| info.content_hash != b.hash) {
             return Err(source_changed());

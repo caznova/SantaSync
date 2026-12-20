@@ -841,7 +841,7 @@ impl<'a, 'r> Batch<'a, 'r> {
             self.flush()?;
         }
         let limit = if matches!(&op.kind, Some(ssync_format::record::op::Kind::Put(p))
-            if p.file.as_ref().is_some_and(|f| f.is_v2()))
+            if p.file.as_ref().is_some_and(|f| f.uses_v2_envelope()))
         {
             // A manifest beyond the v1 budget is published by itself. Source
             // fencing may remove it, but cannot strand an oversized v1 suffix.

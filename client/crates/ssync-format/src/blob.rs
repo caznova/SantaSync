@@ -55,6 +55,41 @@ pub fn writer_chunk_count_v2(size: u64, chunk_size: u32, blob_16m_framed: bool) 
     Ok(count)
 }
 
+/// Check a v3 FastCDC writer's manifest bounds before sealing a record.
+pub fn writer_check_v3(
+    size: u64,
+    chunk_size: u32,
+    chunk_lengths: &[u32],
+    blob_16m_framed: bool,
+) -> Result<u64> {
+    check_chunk_size_for_version(chunk_size, 3)?;
+    adaptive_chunk_size(size, blob_16m_framed)?;
+    if chunk_lengths.len() > MAX_FILE_CHUNKS_V2 {
+        return Err(Error::FileTooLarge);
+    }
+    if (size == 0) != chunk_lengths.is_empty() {
+        return Err(Error::Invalid("chunk lengths"));
+    }
+    let mut sum = 0u64;
+    for &len in chunk_lengths {
+        if !(1..=chunk_size).contains(&len) {
+            return Err(Error::Invalid("chunk length"));
+        }
+        if !blob_16m_framed
+            && u64::from(len) + CHUNK_V2_OVERHEAD as u64 > LEGACY_MAX_BLOB_BYTES
+        {
+            return Err(Error::FileTooLarge);
+        }
+        sum = sum
+            .checked_add(u64::from(len))
+            .ok_or(Error::FileTooLarge)?;
+    }
+    if sum != size {
+        return Err(Error::Invalid("chunk lengths"));
+    }
+    Ok(chunk_lengths.len() as u64)
+}
+
 mod v2;
 pub use v2::*;
 /// Largest thumbnail plaintext (1 MiB).
@@ -72,7 +107,7 @@ pub fn max_chunk_blob_len_for_version(
     format_version: u32,
 ) -> Result<u64> {
     let len = chunk_len_for_version(size, chunk_size, index, format_version)? as u64;
-    let overhead = if format_version == 2 {
+    let overhead = if matches!(format_version, 2 | 3) {
         CHUNK_V2_OVERHEAD
     } else {
         ENVELOPE_OVERHEAD
@@ -122,7 +157,7 @@ pub fn check_chunk_size(chunk_size: u32) -> Result<()> {
 pub fn check_chunk_size_for_version(chunk_size: u32, format_version: u32) -> Result<()> {
     let max = if format_version < 2 {
         MAX_CHUNK_SIZE_V1
-    } else if format_version == 2 {
+    } else if matches!(format_version, 2 | 3) {
         MAX_CHUNK_SIZE_V2
     } else {
         return Err(Error::Invalid("format version"));
@@ -291,6 +326,18 @@ pub fn open_file_chunk(
     let key = file
         .key_for_chunk(index)
         .ok_or(Error::Invalid("chunk key slot"))?;
+    if file.format_version == 3 {
+        if blob.first() != Some(&CHUNK_V2_VERSION) {
+            return Err(Error::Invalid("chunk format version"));
+        }
+        return open_chunk_v2(
+            &key,
+            vault_id,
+            file.chunk_len(index)?,
+            file.chunk_size,
+            blob,
+        );
+    }
     open_chunk_for_version(
         &key,
         vault_id,

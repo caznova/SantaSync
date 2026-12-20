@@ -256,6 +256,43 @@ pub fn recover(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Offline upgrade enabling physical v2 GC sweep on an existing data directory.
+/// Requires an exclusive offline lock and a clean `verify` pass before stamping
+/// the verified canonical journal prefix marker in `gc/sweep_v2`.
+pub fn upgrade_gc(root: &Path) -> Result<()> {
+    ensure!(
+        crate::verify_with_options(root, true),
+        "refusing to enable GC sweep: offline verify failed on {}",
+        root.display()
+    );
+    let _guard = crate::directory::offline_lock(
+        root,
+        crate::directory::OfflineMode::Verify {
+            source_stopped: true,
+        },
+    )?;
+    directory::check_shape(root)?;
+    let (head, prefix) = match File::open(root.join("journal")) {
+        Ok(file) => {
+            let scan = journal::scan(&file).context("read journal")?;
+            ensure!(
+                matches!(scan.end, End::Clean),
+                "journal has unrecovered tail or damage; run recover first"
+            );
+            (scan.index.head(), scan.index.prefix)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, journal::initial_prefix()),
+        Err(e) => return Err(e.into()),
+    };
+    crate::gc::write_upgraded_sweep_marker(root, head, &prefix)?;
+    writeln!(
+        io::stdout().lock(),
+        "upgraded gc sweep v2 log_head={head} prefix={}",
+        hex::encode(prefix)
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

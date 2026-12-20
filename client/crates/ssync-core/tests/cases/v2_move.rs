@@ -262,7 +262,7 @@ fn v2_reseal_refuses_without_framed_support_and_leaves_nothing_behind() {
         chunk_ids: ids,
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     f.remote.set_framed_blob_reads(true);
     let published = append_v2(&f, vec![file(1, 0, "big", big.clone())]);
     v.sync_now().unwrap();
@@ -562,7 +562,7 @@ fn move_batches_take_the_v2_budget_only_from_a_v2_entry_on() {
         chunk_ids: ids,
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     let small = f.info(b"small", None);
     let (wide_op, small_op) = (put(1, "wide", wide.clone()), put(2, "small", small.clone()));
     // The pair fits one record only under the v2 writer budget.

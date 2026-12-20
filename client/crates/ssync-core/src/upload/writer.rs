@@ -2,7 +2,9 @@
 //! only in the SQLCipher store. Cache misses (including a crash after publication)
 //! safely cause a full rekey; no remote fingerprint discovery is attempted.
 use super::*;
-use fmt::delta::{DeltaBase, DeltaTarget, FingerprintKey, MIN_DELTA_FILE_SIZE};
+use fmt::delta::{
+    CdcDeltaTarget, DeltaBase, DeltaTarget, FingerprintKey, MIN_DELTA_FILE_SIZE,
+};
 use zeroize::Zeroize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,8 @@ impl Default for WriterOptions {
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS upload_writer_options(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), compression INTEGER NOT NULL, delta INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS upload_cdc_options(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), cdc INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS upload_fingerprints(
  node BLOB PRIMARY KEY, seq INTEGER NOT NULL, hashes BLOB NOT NULL) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS discard_upload_fingerprints AFTER UPDATE OF seq ON nodes BEGIN
@@ -42,6 +46,7 @@ pub(crate) struct DeltaCandidate {
 pub(crate) struct DeltaReuse {
     key: FingerprintKey,
     cached: Vec<fmt::Hash>,
+    cdc: bool,
     pub ids: Vec<Option<fmt::Hash>>,
 }
 
@@ -74,6 +79,42 @@ impl DeltaCandidate {
         Some(DeltaReuse {
             key: self.key,
             cached: self.cached,
+            cdc: false,
+            ids,
+        })
+    }
+
+    pub fn plan_cdc(
+        self,
+        size: u64,
+        chunk_size: u32,
+        content_hash: fmt::Hash,
+        chunk_lengths: &[u32],
+        fingerprints: &[fmt::Hash],
+    ) -> Option<DeltaReuse> {
+        let target = CdcDeltaTarget {
+            node_id: self.key.node_id,
+            size,
+            chunk_size,
+            content_hash,
+            chunk_lengths,
+            fingerprints,
+        };
+        let base = DeltaBase {
+            key: self.key,
+            file: &self.file,
+        };
+        let plan =
+            fmt::delta::plan_delta_cdc(true, target, Some(base), (self.key, &self.cached)).ok()?;
+        let ids = plan
+            .reuse()
+            .iter()
+            .map(|i| i.and_then(|i| self.file.chunk_id(i)))
+            .collect();
+        Some(DeltaReuse {
+            key: self.key,
+            cached: self.cached,
+            cdc: true,
             ids,
         })
     }
@@ -96,27 +137,11 @@ impl DeltaReuse {
             key: self.key,
             file: original,
         };
-        let target = DeltaTarget {
-            node_id: self.key.node_id,
-            size: info.size,
-            chunk_size: info.chunk_size,
-            content_hash: info
-                .content_hash
-                .as_slice()
-                .try_into()
-                .map_err(|_| source_changed())?,
-            fingerprints,
-        };
-        let plan = fmt::delta::plan_delta(true, target, Some(base), (self.key, &self.cached))
-            .map_err(|_| changed())?;
-        if !plan
-            .reuse()
-            .iter()
-            .map(|i| i.and_then(|i| original.chunk_id(i)))
-            .eq(self.ids.iter().copied())
-        {
-            return Err(changed());
-        }
+        let content_hash = info
+            .content_hash
+            .as_slice()
+            .try_into()
+            .map_err(|_| source_changed())?;
         let fresh: Vec<_> = self
             .ids
             .iter()
@@ -129,7 +154,47 @@ impl DeltaReuse {
                 }
             })
             .collect();
-        let mut file = fmt::delta::build_delta_entry(base, target, &plan, &fresh, fresh_key)?;
+        let mut file = if self.cdc {
+            let target = CdcDeltaTarget {
+                node_id: self.key.node_id,
+                size: info.size,
+                chunk_size: info.chunk_size,
+                content_hash,
+                chunk_lengths: &info.chunk_lengths,
+                fingerprints,
+            };
+            let plan =
+                fmt::delta::plan_delta_cdc(true, target, Some(base), (self.key, &self.cached))
+                    .map_err(|_| changed())?;
+            if !plan
+                .reuse()
+                .iter()
+                .map(|i| i.and_then(|i| original.chunk_id(i)))
+                .eq(self.ids.iter().copied())
+            {
+                return Err(changed());
+            }
+            fmt::delta::build_delta_entry_cdc(base, target, &plan, &fresh, fresh_key)?
+        } else {
+            let target = DeltaTarget {
+                node_id: self.key.node_id,
+                size: info.size,
+                chunk_size: info.chunk_size,
+                content_hash,
+                fingerprints,
+            };
+            let plan = fmt::delta::plan_delta(true, target, Some(base), (self.key, &self.cached))
+                .map_err(|_| changed())?;
+            if !plan
+                .reuse()
+                .iter()
+                .map(|i| i.and_then(|i| original.chunk_id(i)))
+                .eq(self.ids.iter().copied())
+            {
+                return Err(changed());
+            }
+            fmt::delta::build_delta_entry(base, target, &plan, &fresh, fresh_key)?
+        };
         file.media = info.media.clone();
         Ok(file)
     }
@@ -194,12 +259,54 @@ impl Vault {
                 .unwrap_or_default())
         })
     }
+    /// Toggle Content-Defined Chunking (`FileInfo` `format_version = 3` FastCDC) for delta-eligible
+    /// files (`>= 8 MiB` when `WriterOptions.delta` is enabled). Enabled by default (`true`).
+    pub fn set_cdc_chunking(&self, enabled: bool) -> Result<()> {
+        let request = self.unlocked()?.request()?;
+        self.queue_write(&request, move |db| {
+            db.execute_batch(SCHEMA)?;
+            db.execute(
+                "INSERT OR REPLACE INTO upload_cdc_options(singleton,cdc) VALUES(1,?)",
+                params![enabled],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether FastCDC variable chunking (`format_version = 3`) is enabled for delta-eligible uploads.
+    pub fn cdc_chunking(&self) -> Result<bool> {
+        let request = self.unlocked()?.request()?;
+        self.upload_cdc_enabled(&request)
+    }
+
+    pub(crate) fn upload_cdc_enabled(&self, request: &Request) -> Result<bool> {
+        self.query_for(request, |db, _| {
+            let has_table: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='upload_cdc_options')",
+                [],
+                |r| r.get(0),
+            )?;
+            if !has_table {
+                return Ok(true);
+            }
+            Ok(db
+                .query_row(
+                    "SELECT cdc FROM upload_cdc_options WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(true))
+        })
+    }
+
     pub(crate) fn upload_delta_candidate(
         &self,
         request: &Request,
         node: Id,
         size: u64,
         chunk_size: u32,
+        cdc: bool,
     ) -> Result<Option<DeltaCandidate>> {
         if size < MIN_DELTA_FILE_SIZE {
             return Ok(None);
@@ -229,8 +336,11 @@ impl Vault {
             };
             let Some(mut file) = source.file.filter(|file| {
                 source.seq == seq
-                    && file.is_v2()
-                    && file.chunk_size == chunk_size
+                    && if cdc {
+                        file.uses_v2_envelope() && file.chunk_size <= chunk_size
+                    } else {
+                        file.is_v2() && file.chunk_size == chunk_size
+                    }
                     && file.key_slots.len() < FileInfo::MAX_KEY_SLOTS
                     && file.chunk_id_count() == bytes.len() / 32
             }) else {

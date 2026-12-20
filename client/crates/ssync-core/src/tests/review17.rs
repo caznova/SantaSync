@@ -118,7 +118,7 @@ impl Library {
                     content_hash: ssync_format::content_hash(b"ok").to_vec(),
                     media: None,
                     thumb: None,
-                }),
+                 chunk_lengths: Vec::new() }),
                 ..Default::default()
             }));
         }

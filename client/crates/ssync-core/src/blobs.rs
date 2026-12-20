@@ -190,6 +190,18 @@ impl Part {
                 let key = f
                     .key_for_chunk(i)
                     .ok_or_else(|| corrupt("chunk key slot"))?;
+                if f.format_version == 3 {
+                    if bytes.first() != Some(&fmt::blob::CHUNK_V2_VERSION) {
+                        return Err(fmt::Error::Invalid("chunk format version").into());
+                    }
+                    return Ok(fmt::blob::open_chunk_v2(
+                        &key,
+                        vault,
+                        f.chunk_len(i)?,
+                        f.chunk_size,
+                        bytes,
+                    )?);
+                }
                 Ok(fmt::blob::open_chunk_for_version(
                     &key,
                     vault,
@@ -211,12 +223,7 @@ impl Part {
     /// format; a thumbnail has no recorded size and uses the format ceiling.
     fn stored_len(self, f: &FileInfo) -> Result<u64> {
         match self {
-            Self::Chunk(i) => Ok(fmt::blob::max_chunk_blob_len_for_version(
-                f.size,
-                f.chunk_size,
-                i,
-                f.format_version,
-            )?),
+            Self::Chunk(i) => Ok(f.max_chunk_blob_len(i)?),
             Self::Thumb => Ok(crate::focus::THUMB_STORED),
         }
     }
@@ -761,8 +768,10 @@ impl FileReader {
         fetched: &mut u64,
         width: usize,
     ) -> FetchResult<()> {
-        let (size, cs, version) = self.dimensions(request)?;
-        let count = fmt::blob::chunk_count_for_version(size, cs, version)?;
+        let count = {
+            let g = self.vault.resume(request)?;
+            self.snapshot(&g)?.file.chunk_count()?
+        };
         let width = width.max(1);
         let mut hash = blake3::Hasher::new();
         let mut start = 0u64;
@@ -804,13 +813,6 @@ impl FileReader {
         )?;
         Ok(())
     }
-    /// Size, chunk size and format version of the captured entry; chunk geometry follows
-    /// the version (v2 admits chunk sizes up to 16 MiB that the v1-only helpers refuse).
-    fn dimensions(&self, request: &Request) -> Result<(u64, u32, u32)> {
-        let g = self.vault.resume(request)?;
-        let f = &self.snapshot(&g)?.file;
-        Ok((f.size, f.chunk_size, f.format_version))
-    }
     pub fn read_interruptible(
         &self,
         offset: u64,
@@ -841,15 +843,18 @@ impl FileReader {
         len: u32,
         verify_whole: bool,
     ) -> Result<Vec<u8>> {
-        let (size, cs, version) = self.dimensions(request)?;
         check_len(len)?;
         let len = u64::from(len);
+        let (size, ranges) = {
+            let g = self.vault.resume(request)?;
+            let f = &self.snapshot(&g)?.file;
+            (f.size, f.chunks_with_ranges(offset, len)?)
+        };
         let end = offset.saturating_add(len).min(size);
         let mut out = Vec::new();
         out.try_reserve_exact(end.saturating_sub(offset) as usize)
             .map_err(|_| SsyncError::Io("cannot allocate read buffer".into()))?;
-        for i in fmt::blob::chunks_for_range_for_version(size, cs, offset, len, version)? {
-            let r = fmt::blob::chunk_byte_range_for_version(size, cs, i, version)?;
+        for (i, r) in ranges {
             let plain = self.blob(request, Part::Chunk(i), &mut 0)?;
             out.extend_from_slice(
                 &plain
@@ -979,6 +984,201 @@ impl Vault {
         let mut request = self.unlocked()?.request()?;
         request.scope = crate::RequestScope::FixedReader;
         self.reader(&request, &parse(&id)?)
+    }
+
+    /// Batch-read and authenticate up to 256 small single-chunk files (`< 64 KiB`
+    /// stored ciphertext or empty) in memory using `POST /v1/blobs/fetch-batch`
+    /// (with local blob-cache short-circuiting and zero SQLCipher write-lock churn).
+    /// Entries that are larger, multi-chunk, or require single-blob fallback (e.g.
+    /// when the server lacks `fetch_batch` or truncates a batch reply) return `None`
+    /// at their corresponding index so the caller can stream them via `open_file`.
+    pub fn read_small_files_batch(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Option<zeroize::Zeroizing<Vec<u8>>>>> {
+        const MICRO_CAP: u64 = 64 * 1024;
+        const BATCH_BYTE_CAP: u64 = 4 * 1024 * 1024;
+
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut request = self.unlocked()?.request()?;
+        request.scope = crate::RequestScope::FixedReader;
+
+        let (keys, cache_fd, batch_supported) = {
+            let g = self.resume(&request)?;
+            let supported = g.focus.fetch_batch != Some(false);
+            let cache_fd = g.cache_fd.try_clone()?;
+            let keys = g.queries.track((g.master()?.log_key(), *g.header()?.vault_id()));
+            (keys, cache_fd, supported)
+        };
+        let vault_id = keys.1;
+
+        let parsed_ids: Vec<Id> = ids.iter().map(|s| parse(s)).collect::<Result<_>>()?;
+        let metas: Vec<Option<(FileInfo, Hash, u64)>> = self.point_query(|db, _| {
+            let mut frames: HashMap<u64, Arc<fmt::LogRecord>> = HashMap::new();
+            let mut out = Vec::with_capacity(parsed_ids.len());
+            for node_id in &parsed_ids {
+                require(db, node_id, NodeKind::File)?;
+                let (seq, op): (u64, usize) = db
+                    .prepare_cached("SELECT src,op FROM nodes WHERE id=?")?
+                    .query_row([node_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let frame = match frames.get(&seq) {
+                    Some(f) => f.clone(),
+                    None => {
+                        let (rid, bytes): (Id, Vec<u8>) = db
+                            .prepare_cached("SELECT rid,payload FROM seen WHERE seq=?")?
+                            .query_row([seq], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                        let opened = Arc::new(fmt::open_record(&keys.0, &keys.1, &rid, &bytes)?);
+                        frames.insert(seq, opened.clone());
+                        opened
+                    }
+                };
+                let file = record_file(&frame, op)?.clone();
+                if file.size == 0 {
+                    out.push(Some((file, [0u8; 32], 0)));
+                    continue;
+                }
+                let chunks = file.chunk_count().unwrap_or(2);
+                if chunks != 1 {
+                    out.push(None);
+                    continue;
+                }
+                let stored_max = Part::Chunk(0).stored_len(&file)?;
+                if stored_max >= MICRO_CAP {
+                    out.push(None);
+                    continue;
+                }
+                let blob_id = Part::Chunk(0).id(&file)?;
+                out.push(Some((file, blob_id, stored_max)));
+            }
+            Ok(out)
+        })?;
+        drop(keys);
+
+        let mut results: Vec<Option<zeroize::Zeroizing<Vec<u8>>>> =
+            (0..ids.len()).map(|_| None).collect();
+        let mut need_remote: Vec<(usize, FileInfo, Hash, u64)> = Vec::new();
+
+        let local_blobs_dir = blobdir::dir(&cache_fd, "blobs", false)?;
+        for (idx, meta) in metas.into_iter().enumerate() {
+            let Some((file, blob_id, stored_max)) = meta else {
+                continue;
+            };
+            if file.size == 0 {
+                if blake3::hash(&[]).as_bytes().as_slice() != file.content_hash.as_slice() {
+                    return Err(corrupt("whole-file hash mismatch"));
+                }
+                results[idx] = Some(zeroize::Zeroizing::new(Vec::new()));
+                continue;
+            }
+            // Check local encrypted cache directly without taking SQLite write locks.
+            let mut opened_cached = None;
+            if let Some(base) = &local_blobs_dir {
+                let hex_name = hex::encode(blob_id);
+                if let Some(shard) = blobdir::dir(base, &hex_name[..2], false)?
+                    && let Some(mut f) = blobdir::open(&shard, &hex_name)?
+                {
+                    let mut raw = Vec::new();
+                    if f.read_to_end(&mut raw).is_ok()
+                        && (raw.len() as u64) <= stored_max
+                        && fmt::verify_blob_id(&raw, &blob_id).is_ok()
+                        && let Ok(plain) = Part::Chunk(0).open(&file, &vault_id, &raw)
+                        && plain.len() as u64 == file.size
+                        && blake3::hash(&plain).as_bytes().as_slice()
+                            == file.content_hash.as_slice()
+                    {
+                        opened_cached = Some(zeroize::Zeroizing::new(plain));
+                    }
+                }
+            }
+            if let Some(plain) = opened_cached {
+                results[idx] = Some(plain);
+            } else if batch_supported {
+                need_remote.push((idx, file, blob_id, stored_max));
+            }
+        }
+
+        if need_remote.is_empty() {
+            return Ok(results);
+        }
+
+        let mut cursor = 0usize;
+        while cursor < need_remote.len() {
+            let mut unique_ids: Vec<Hash> = Vec::new();
+            let mut unique_set: std::collections::HashSet<Hash> = std::collections::HashSet::new();
+            let mut claimed_bytes = 0u64;
+            let batch_start = cursor;
+            while cursor < need_remote.len() {
+                let (_, _, blob_id, stored_max) = &need_remote[cursor];
+                let is_new = !unique_set.contains(blob_id);
+                if is_new {
+                    if unique_ids.len() >= ssync_net::MAX_BATCH_FETCH_IDS {
+                        break;
+                    }
+                    if !unique_ids.is_empty() && claimed_bytes + *stored_max > BATCH_BYTE_CAP {
+                        break;
+                    }
+                    unique_set.insert(*blob_id);
+                    unique_ids.push(*blob_id);
+                    claimed_bytes += *stored_max;
+                }
+                cursor += 1;
+            }
+            let slice = &need_remote[batch_start..cursor];
+            let reply = self.remote_read_checked(
+                || self.resume(&request).map(|_| ()),
+                || {
+                    self.admit_transfer(&request)?;
+                    let (reply, bytes) =
+                        ssync_net::fetch_blobs_batch_counted(&*request.remote, &unique_ids);
+                    self.limits
+                        .download
+                        .charge(bytes, || self.resume(&request).map(|_| ()))?;
+                    Ok(reply)
+                },
+            )?;
+            let reply = match reply {
+                Ok(r) => r,
+                Err(ssync_net::RemoteError::NotFound) => {
+                    self.resume(&request)?.focus.fetch_batch = Some(false);
+                    return Ok(results);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            self.resume(&request)?.focus.fetch_batch = Some(true);
+
+            let mut wire_map: HashMap<Hash, Vec<u8>> = HashMap::with_capacity(reply.items.len());
+            for item in reply.items {
+                if !unique_set.contains(&item.id) {
+                    return Err(corrupt("unsolicited batch item"));
+                }
+                if let Some(bytes) = item.bytes {
+                    fmt::verify_blob_id(&bytes, &item.id)?;
+                    wire_map.insert(item.id, bytes);
+                }
+            }
+
+            for (idx, file, blob_id, stored_max) in slice {
+                let Some(cipher) = wire_map.get(blob_id) else {
+                    // Missing or truncated by server response ceiling: leave `None`
+                    // so the caller's single-file path handles or reports it cleanly.
+                    continue;
+                };
+                if cipher.len() as u64 > *stored_max {
+                    return Err(corrupt("oversized batch chunk"));
+                }
+                let plain = Part::Chunk(0).open(file, &vault_id, cipher)?;
+                if plain.len() as u64 != file.size
+                    || blake3::hash(&plain).as_bytes().as_slice() != file.content_hash.as_slice()
+                {
+                    return Err(corrupt("whole-file hash mismatch"));
+                }
+                results[*idx] = Some(zeroize::Zeroizing::new(plain));
+            }
+        }
+
+        Ok(results)
     }
     pub(super) fn reader_from_version(
         &self,

@@ -13,7 +13,7 @@ fn seal_file(size: u64, chunk_size: u32, ids: usize) -> ssync_format::Result<Vec
         chunk_ids: vec![3; 32 * ids],
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     let record = LogRecord {
         device_id: vec![4; 16],
         ops: vec![Op::put(PutNode {

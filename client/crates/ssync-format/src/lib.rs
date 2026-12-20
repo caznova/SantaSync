@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod blob;
+pub mod cdc;
 pub mod checkpoint;
 mod crypto;
 pub mod delta;
@@ -21,8 +22,10 @@ pub use blob::{
     verify_content_hash,
 };
 pub use checkpoint::{
-    CheckpointChunk, CheckpointCounter, CheckpointNode, CheckpointSeen, CheckpointState,
-    decode_state, encode_state, envelope_aad, frame_bytes, open, prefix_initial, prefix_next, seal,
+    CheckpointChunk, CheckpointCounter, CheckpointHeader, CheckpointNode, CheckpointSeen,
+    CheckpointState, CheckpointStreamDecoder, CheckpointStreamEncoder, decode_state, encode_state,
+    envelope_aad, frame_bytes, inspect_checkpoint_stream, open, prefix_initial, prefix_next, seal,
+    unwrap_bootstrap_plaintext,
 };
 pub use header::VaultHeader;
 pub use index::{MemoryStore, Node, NodeStore, ROOT_ID, apply_op, apply_record, is_visible};

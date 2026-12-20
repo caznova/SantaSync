@@ -307,14 +307,19 @@ impl Journal {
                 stamp.identity(),
                 key.as_bytes(),parent
             ])?;
+        let version: u32 = if stamp.size >= ssync_format::delta::MIN_DELTA_FILE_SIZE {
+            3
+        } else {
+            2
+        };
         // Both callers already own a transaction: a new key and its encoding commit together.
-        db.prepare_cached("INSERT INTO stage_encoding VALUES(?,?,2,?)")?
-            .execute(params![src, key.as_bytes(), chunk_size])?;
+        db.prepare_cached("INSERT INTO stage_encoding VALUES(?,?,?,?)")?
+            .execute(params![src, key.as_bytes(), version, chunk_size])?;
         Ok(Decision::Upload(Stage {
             src,
             key,
             resumed: false,
-            version: 2,
+            version,
             chunk_size,
         }))
     }

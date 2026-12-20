@@ -313,6 +313,7 @@ mod tests {
             chunk_ids: vec![33; 32],
             thumb: None,
             media: None,
+            chunk_lengths: Vec::new(),
         }
     }
 

@@ -96,7 +96,8 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
     LaunchedEffect(state) { if (!editing) vm.start() }
     // Navigation belongs to the editor, not to the durable configure command.
     LaunchedEffect(editing, ui.step) { if (editing && ui.step == SetupStep.Unlock) onConnected?.invoke() }
-    var url by remember { mutableStateOf("") }
+    val defaultServerUrl = stringResource(R.string.private_default_server_url)
+    var url by remember { mutableStateOf(defaultServerUrl) }
     var token by remember { mutableStateOf("") }
     var device by remember { mutableStateOf(android.os.Build.MODEL ?: "") }
     var secret by remember { mutableStateOf("") }

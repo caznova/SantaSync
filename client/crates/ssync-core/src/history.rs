@@ -975,6 +975,59 @@ fn cleanup_backfill_staging(vault: &Vault, request: &Request) {
     );
 }
 
+/// Ensure `version_blobs` and `node_versions` are seeded and fully backfilled from `seq = 1`
+/// before authorizing a `history-and-reservations` GC sweep declaration. Fails closed if the
+/// store has `cursor > 0` and remote history backfill could not complete.
+pub(crate) fn ensure_history_complete_for_sweep(vault: &Vault, request: &Request) -> Result<()> {
+    vault.work(
+        request,
+        |_| Ok(()),
+        |disk, (), _| {
+            disk.db.execute_batch(SCHEMA)?;
+            Ok(())
+        },
+        |_, ()| Ok(()),
+    )?;
+    backfill_history_from_remote(vault, request)?;
+    vault.query_for(request, |db, _| {
+        let cursor: u64 = db.query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
+        if cursor == 0 {
+            return Ok(());
+        }
+        let state: Option<(i32, u64)> = db
+            .query_row(
+                "SELECT seeded, backfilled_from_seq FROM version_index_state WHERE singleton=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if state != Some((1, 1)) {
+            return Err(SsyncError::Conflict(
+                "version history backfill incomplete; sync online before GC sweep".into(),
+            ));
+        }
+        let unindexed_versions: bool = db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM node_versions nv
+                WHERE nv.kind = 2
+                  AND (nv.size > 0 OR nv.has_thumb != 0)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM version_blobs vb
+                      WHERE vb.node = nv.node AND vb.ver_seq = nv.ver_seq
+                  )
+             )",
+            [],
+            |r| r.get(0),
+        )?;
+        if unindexed_versions {
+            return Err(SsyncError::Conflict(
+                "version history blob inventory incomplete; cannot authorize GC sweep".into(),
+            ));
+        }
+        Ok(())
+    })
+}
+
 /// Replay a clean history pass over `1..=cursor` from the remote log when earlier frames
 /// were not observed locally (e.g. after `--trust-checkpoint` bootstrap or pre-upgrade sync).
 /// Processes one page at a time into encrypted SQLCipher staging tables so memory usage stays
@@ -1677,13 +1730,13 @@ fn nearest_removed_ancestor_meta(
 }
 
 fn check_file_writer_limits(p: &mutations::Plan<'_>, file: &FileInfo) -> Result<()> {
-    if file.is_v2() {
+    if file.uses_v2_envelope() {
         if p.framed.is_none() {
             p.needs_capability.set(true);
         }
-        fmt::blob::writer_chunk_count_v2(file.size, file.chunk_size, p.framed.unwrap_or(true))
+        file.check_writer_limits(Some(p.framed.unwrap_or(true)))
     } else {
-        fmt::blob::writer_chunk_count(file.size, file.chunk_size)
+        file.check_writer_limits(None)
     }
     .map_err(mutations::writer_error)?;
     Ok(())
@@ -1814,7 +1867,7 @@ impl Vault {
                             }
                         }
 
-                        let is_v2 = src.file.as_ref().is_some_and(FileInfo::is_v2);
+                        let is_v2 = src.file.as_ref().is_some_and(FileInfo::uses_v2_envelope);
                         let item_op = Op::put(PutNode {
                             parent_id: bucket_id.to_vec(),
                             ..src.into()
@@ -2047,7 +2100,7 @@ impl Vault {
                         } else {
                             None
                         };
-                        let is_v2 = file.as_ref().is_some_and(FileInfo::is_v2);
+                        let is_v2 = file.as_ref().is_some_and(FileInfo::uses_v2_envelope);
                         let put_op = Op::put(PutNode {
                             id: id.to_vec(),
                             parent_id: dest_parent.to_vec(),
@@ -2902,7 +2955,7 @@ impl Vault {
                         };
                         let taken = reserved_names.entry(parent).or_default();
                         let safe_name = unique_live_name(p.db, &parent, &cid, &name, taken)?;
-                        let is_v2 = file.as_ref().is_some_and(FileInfo::is_v2);
+                        let is_v2 = file.as_ref().is_some_and(FileInfo::uses_v2_envelope);
                         let put_op = Op::put(PutNode {
                             id: cid.to_vec(),
                             parent_id: parent.to_vec(),

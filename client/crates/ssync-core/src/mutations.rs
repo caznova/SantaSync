@@ -145,24 +145,20 @@ impl Plan<'_> {
             // loop to roll back its reservation, probe outside the write job, then replan.
             // Use the writer's own checks, including the raw (not compressed) blob ceiling.
             if let Some(file) = &src.file {
-                if file.is_v2() {
+                if file.uses_v2_envelope() {
                     if self.framed.is_none() {
                         self.needs_capability.set(true);
                     }
-                    fmt::blob::writer_chunk_count_v2(
-                        file.size,
-                        file.chunk_size,
-                        self.framed.unwrap_or(true),
-                    )
+                    file.check_writer_limits(Some(self.framed.unwrap_or(true)))
                 } else {
-                    fmt::blob::writer_chunk_count(file.size, file.chunk_size)
+                    file.check_writer_limits(None)
                 }
                 .map_err(writer_error)?;
             }
             if full {
                 continue;
             }
-            let is_v2 = src.file.as_ref().is_some_and(|f| f.is_v2());
+            let is_v2 = src.file.as_ref().is_some_and(|f| f.uses_v2_envelope());
             let op = Op::put(PutNode {
                 parent_id: parent.to_vec(),
                 ..src.into()

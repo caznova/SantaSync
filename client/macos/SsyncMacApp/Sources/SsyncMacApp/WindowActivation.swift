@@ -194,13 +194,18 @@ final class WindowActivationCoordinator {
         return nil
     }
 
-    /// Deminiaturizes when needed, activates the app, and makes the window front and key.
+    /// Deminiaturizes when needed, activates the app, and makes the window (or its attached sheet) front and key.
     private func focusWindow(_ window: NSWindow) {
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
         activateApp()
-        window.makeKeyAndOrderFront(nil)
+        if let sheet = window.attachedSheet {
+            window.orderFront(nil)
+            sheet.makeKey()
+        } else {
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     // MARK: - Menu bar popover
@@ -230,15 +235,26 @@ final class WindowActivationCoordinator {
     }
 
     /// Makes the menu bar popover key so the text fields in `SetupView` / `LockedView` accept
-    /// typing immediately.
+    /// typing immediately, without stealing key focus away from an attached sheet/dialog.
     func activateMenuBarPopover(_ window: NSWindow) {
         if let panel = window as? NSPanel {
             panel.becomesKeyOnlyIfNeeded = false
         }
         activateApp()
+        if let sheet = window.attachedSheet {
+            window.orderFront(nil)
+            sheet.makeKey()
+            return
+        }
         window.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak window] in
-            guard let window, window.isVisible, !window.isKeyWindow else { return }
+            guard let window, window.isVisible else { return }
+            if let sheet = window.attachedSheet {
+                WindowActivationCoordinator.shared.activateApp()
+                sheet.makeKey()
+                return
+            }
+            guard !window.isKeyWindow else { return }
             WindowActivationCoordinator.shared.activateApp()
             window.makeKey()
         }

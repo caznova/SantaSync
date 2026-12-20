@@ -72,7 +72,7 @@ pub fn upload_chunks(
         content_hash: vec![],
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     let mut hasher = Zeroizing::new(blake3::Hasher::new());
     let start = Instant::now();
     let mut p = Progress {

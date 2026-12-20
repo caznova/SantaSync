@@ -32,6 +32,7 @@ prop_compose! {
             chunk_ids: vec![hash; 32 * n],
             thumb: None,
             media: None,
+            chunk_lengths: Vec::new(),
         };
         match bad {
             0 => f.content_hash.pop().map(|_| ()).unwrap_or(()),
@@ -85,7 +86,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                         chunk_ids: vec![2; 32],
                         thumb: None,
                         media: None,
-                    });
+                     chunk_lengths: Vec::new() });
                 } else if kind != 2 {
                     put.file = None;
                 }
@@ -171,7 +172,7 @@ proptest! {
                 chunk_key_slots: Vec::new(),
                 size: 0, content_hash: vec![1; 32], file_key: vec![2; 32],
                 chunk_size: CS, chunk_ids: vec![], thumb: None, media: None,
-            }), ..Default::default()
+             chunk_lengths: Vec::new() }), ..Default::default()
         });
         let prefix = vec![
             dir(1, 0), dir(2, 0), dir(8, 1), dir(8, 2),
@@ -229,7 +230,7 @@ proptest! {
             size, chunk_size: CS, content_hash: vec![hash; 32], file_key: key.to_vec(),
             chunk_ids: vec![hash; 32 * size.div_ceil(u64::from(CS)) as usize],
             thumb: None, media: None,
-        };
+         chunk_lengths: Vec::new() };
         let a = version(first, key_a);
         let b = version(first.wrapping_add(delta), key_b);
         let mut store = MemoryStore::new();
@@ -323,7 +324,7 @@ fn concurrent_writes_both_reachable() {
                 chunk_ids: vec![0; 32],
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
         })
     };
     let (s, _) = run(&[vec![mk(1, 0)], vec![mk(2, 1)], vec![mk(3, 1)]]);

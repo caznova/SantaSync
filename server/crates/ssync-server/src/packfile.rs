@@ -83,6 +83,7 @@ struct State {
     active: u32,
     end: u64,
     dirty: bool,
+    dir_dirty: bool,
     committed: BTreeMap<u32, u64>,
     ends: BTreeMap<u32, u64>,
     /// Durable damage ledger: committed records found bad. Never served,
@@ -478,6 +479,109 @@ fn write_index_row(out: &mut String, id: &Id, loc: &Location) -> std::fmt::Resul
     )
 }
 
+struct CachedV2Index {
+    by_segment: BTreeMap<u32, Vec<(Id, Location)>>,
+    verified_bytes: u64,
+    verified_blocks: u64,
+    clean_eof: bool,
+}
+
+fn load_cached_v2_index(file: File) -> Option<CachedV2Index> {
+    let file_len = file.metadata().ok()?.len();
+    let mut scan = index::IndexScan::new(file).ok()?;
+    let mut by_segment: BTreeMap<u32, Vec<(Id, Location)>> = BTreeMap::new();
+    let mut prev: Option<(u32, u64)> = None;
+    let clean_eof = loop {
+        match scan.next() {
+            Ok(Some((id, loc))) => {
+                if let Some(p) = prev
+                    && (loc.segment, loc.offset) <= p
+                {
+                    return None;
+                }
+                prev = Some((loc.segment, loc.offset));
+                by_segment.entry(loc.segment).or_default().push((id, loc));
+            }
+            Ok(None) => break true,
+            Err(_) => break false,
+        }
+    };
+    let (verified_bytes, verified_blocks) = scan.verified_progress();
+    let clean_eof = clean_eof && verified_bytes == file_len;
+    Some(CachedV2Index {
+        by_segment,
+        verified_bytes,
+        verified_blocks,
+        clean_eof,
+    })
+}
+
+fn verify_anchor_record(file: &mut File, expected_id: &Id, loc: &Location) -> anyhow::Result<()> {
+    let record_start = loc
+        .offset
+        .checked_sub(HEADER as u64)
+        .context("invalid record offset")?;
+    file.seek(SeekFrom::Start(record_start))?;
+    let mut header = [0u8; HEADER];
+    file.read_exact(&mut header)?;
+    anyhow::ensure!(&header[..4] == MAGIC, "corrupt anchor record magic");
+    let id: Id = header[4..36].try_into().unwrap();
+    let len = u32::from_be_bytes(header[36..40].try_into().unwrap()) as u64;
+    anyhow::ensure!(
+        &id == expected_id && len == loc.length && (1..MICRO_BLOB).contains(&len),
+        "anchor record header mismatch"
+    );
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&header);
+    let mut blob_hash = blake3::Hasher::new();
+    let mut left = len;
+    let mut buf = [0u8; 64 * 1024];
+    while left != 0 {
+        let n = left.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        hasher.update(&buf[..n]);
+        blob_hash.update(&buf[..n]);
+        left -= n as u64;
+    }
+    let mut checksum = [0u8; TRAILER];
+    file.read_exact(&mut checksum)?;
+    anyhow::ensure!(
+        hasher.finalize().as_bytes() == &checksum
+            && blob_hash.finalize().as_bytes() == expected_id,
+        "anchor record digest mismatch"
+    );
+    Ok(())
+}
+
+fn verify_sealed_segment_index(
+    file: &mut File,
+    segment: u32,
+    boundary: u64,
+    rows: &[(Id, Location)],
+) -> anyhow::Result<()> {
+    anyhow::ensure!(!rows.is_empty(), "empty sealed segment rows");
+    let mut cursor = 0u64;
+    for (_, loc) in rows {
+        anyhow::ensure!(
+            loc.segment == segment
+                && (1..MICRO_BLOB).contains(&loc.length)
+                && loc.offset == cursor + HEADER as u64,
+            "non-contiguous sealed segment index row"
+        );
+        cursor = cursor
+            .checked_add(HEADER as u64 + loc.length + TRAILER as u64)
+            .context("segment offset overflow")?;
+    }
+    anyhow::ensure!(cursor == boundary, "sealed segment index end mismatch");
+    let (first_id, first_loc) = &rows[0];
+    verify_anchor_record(file, first_id, first_loc)?;
+    if rows.len() > 1 {
+        let (last_id, last_loc) = &rows[rows.len() - 1];
+        verify_anchor_record(file, last_id, last_loc)?;
+    }
+    Ok(())
+}
+
 impl PackStore {
     pub(crate) fn scrub_scan(self: &std::sync::Arc<Self>) -> anyhow::Result<scan::Scan> {
         {
@@ -615,14 +719,47 @@ impl PackStore {
                 );
             }
         }
+        let cached_index = if damaged.is_empty() {
+            index_file
+                .as_ref()
+                .and_then(|f| f.try_clone().ok())
+                .and_then(load_cached_v2_index)
+        } else {
+            None
+        };
         let mut locations = BTreeMap::new();
         let ids: Vec<u32> = files.keys().copied().collect();
         let mut ends = BTreeMap::new();
         let mut truncations = Vec::new();
+        let mut all_segments_matched_cache = cached_index
+            .as_ref()
+            .is_some_and(|c| c.clean_eof && c.by_segment.keys().all(|k| files.contains_key(k)));
         for number in ids {
             let file = files.get_mut(&number).expect("pinned pack descriptor");
             let size = file.metadata()?.len();
             let boundary = committed.get(&number).copied().unwrap_or(0);
+            // Closed, immutable segments strictly below `last` with a complete,
+            // gapless verified v2 index block sequence and valid anchor records
+            // skip full O(segment_bytes) payload hashing at startup (`verify` and
+            // `scrub` still perform full cryptographic record scans).
+            if number < last
+                && boundary > 0
+                && size == boundary
+                && damaged.is_empty()
+                && let Some(cache) = cached_index.as_ref()
+                && let Some(seg_rows) = cache.by_segment.get(&number)
+                && verify_sealed_segment_index(file, number, boundary, seg_rows).is_ok()
+            {
+                for &(id, loc) in seg_rows {
+                    anyhow::ensure!(
+                        locations.insert(id, loc).is_none(),
+                        "duplicate id in packfiles"
+                    );
+                }
+                ends.insert(number, boundary);
+                continue;
+            }
+            let mut seg_scanned = Vec::new();
             let mut offset = 0u64;
             while offset < boundary {
                 // A record the server durably recorded as damaged (and has
@@ -682,17 +819,33 @@ impl PackStore {
                     locations.insert(id, loc).is_none(),
                     "duplicate id in packfiles"
                 );
+                seg_scanned.push((id, loc));
                 offset += record_len;
             }
             anyhow::ensure!(
                 offset == boundary,
                 "committed pack boundary is not a record boundary"
             );
+            if let Some(cache) = cached_index.as_ref() {
+                let cached_rows = cache.by_segment.get(&number).map_or(&[][..], Vec::as_slice);
+                if cached_rows != seg_scanned.as_slice() {
+                    all_segments_matched_cache = false;
+                }
+            } else {
+                all_segments_matched_cache = false;
+            }
             if size != boundary {
                 truncations.push((number, boundary));
             }
             ends.insert(number, boundary);
         }
+        let (initial_index_rebuild, initial_index_len, initial_index_blocks) =
+            match cached_index.as_ref() {
+                Some(c) if all_segments_matched_cache && !locations.is_empty() => {
+                    (false, c.verified_bytes, c.verified_blocks)
+                }
+                _ => (true, 0, 0),
+            };
         anyhow::ensure!(
             unmatched_damage == 0,
             "pack damage ledger does not match committed record boundaries"
@@ -716,6 +869,7 @@ impl PackStore {
                 active,
                 end,
                 dirty: false,
+                dir_dirty: false,
                 committed: committed.clone(),
                 ends,
                 damaged,
@@ -723,9 +877,9 @@ impl PackStore {
                 damaged_len,
                 damaged_rebuild,
                 pending_rows: Vec::new(),
-                index_rebuild: true,
-                index_len: 0,
-                index_blocks: 0,
+                index_rebuild: initial_index_rebuild,
+                index_len: initial_index_len,
+                index_blocks: initial_index_blocks,
                 pending_reservations: Vec::new(),
                 unvalidated: 0,
                 reclaiming: None,
@@ -989,11 +1143,13 @@ impl PackStore {
         let prev_segment_end = state.ends.get(&number).copied();
         if state.committed_file.is_none() {
             self.write_committed_locked(&BTreeMap::new(), &mut state.committed_file)?;
+            state.dir_dirty = true;
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = state.files.entry(number) {
             match self.namespace.create_segment(&segment_name(number)) {
                 Ok(file) => {
                     entry.insert(file);
+                    state.dir_dirty = true;
                 }
                 Err(error) => {
                     state.poisoned = true;
@@ -1159,7 +1315,15 @@ impl PackStore {
     }
 
     pub fn sync_directory(&self) -> io::Result<()> {
-        self.namespace.sync_directory()
+        self.namespace.sync_directory()?;
+        if let Ok(mut state) = self.state.lock() {
+            state.dir_dirty = false;
+        }
+        Ok(())
+    }
+
+    pub fn needs_directory_sync(&self) -> bool {
+        self.state.lock().map(|s| s.dir_dirty).unwrap_or(true)
     }
 
     pub fn has_pending(&self) -> io::Result<bool> {

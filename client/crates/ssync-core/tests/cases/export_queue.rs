@@ -100,6 +100,7 @@ fn info_w(f: &Fixture, plain: &[u8]) -> FileInfo {
         chunk_ids: ids,
         thumb: None,
         media: None,
+        chunk_lengths: Vec::new(),
     }
 }
 fn at_rest_contains(f: &Fixture, needle: &[u8]) -> bool {

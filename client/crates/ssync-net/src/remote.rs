@@ -447,6 +447,15 @@ pub struct GcPlanStarted {
     pub expires_at: u64,
 }
 
+/// Completion receipt of an authorized physical GC sweep (`POST /v2/gc/plans/{id}/sweep`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GcSweepReceipt {
+    pub status: GcStatus,
+    pub etag: String,
+    pub reclaimed_ids: u64,
+    pub reclaimed_bytes: u64,
+}
+
 /// One frozen candidates page, ascending by id, from a sealed report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcCandidatesPage {
@@ -760,6 +769,28 @@ pub trait Remote: Send + Sync {
         let _ = plan;
         Err(RemoteError::Protocol(
             "gc not supported by this remote".into(),
+        ))
+    }
+
+    /// Current status of one plan paired with its quoted-ETag payload (`If-Match` CAS token).
+    fn gc_plan_status_with_etag(&self, plan: &str) -> RemoteResult<(GcStatus, String)> {
+        let _ = plan;
+        Err(RemoteError::Protocol(
+            "gc sweep not supported by this remote".into(),
+        ))
+    }
+
+    /// Execute an authorized physical GC sweep on a sealed `history-and-reservations` plan.
+    fn gc_sweep_plan(
+        &self,
+        plan: &str,
+        if_match_etag: &str,
+        manifest_digest: &str,
+        request_id: &str,
+    ) -> RemoteResult<GcSweepReceipt> {
+        let _ = (plan, if_match_etag, manifest_digest, request_id);
+        Err(RemoteError::Protocol(
+            "gc sweep not supported by this remote".into(),
         ))
     }
 

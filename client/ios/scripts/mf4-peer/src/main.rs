@@ -37,6 +37,7 @@ impl Peer {
             chunk_key_slots: vec![],
             thumb: None,
             media: None,
+            chunk_lengths: Vec::new(),
         };
         // A smaller v2 chunk is legal without the framed-read capability.
         let cs = fmt::blob::MAX_CHUNK_SIZE_V2;
@@ -63,6 +64,7 @@ impl Peer {
             content_hash: fmt::content_hash(&bytes).to_vec(),
             thumb: None,
             media: None,
+            chunk_lengths: Vec::new(),
         };
         for (batch, range) in [(1u64, 1u128..=1000), (2, 1001..=1002)] {
             let ops = range

@@ -748,6 +748,379 @@ impl PackStore {
         }
         removed
     }
+
+    /// Physically reclaim a verified GC candidate set from committed pack
+    /// segments. Rewrites every non-retired segment holding at least one ID in
+    /// `candidates` using the same crash-safe reservation + boundary switch as
+    /// internal reclaim, dropping those candidate records and unlinking the
+    /// retired segment files. Returns `(reclaimed_ids, reclaimed_payload_bytes)`.
+    pub(crate) fn sweep_reclaim_candidates(
+        &self,
+        dir: &Directory,
+        candidates: &std::collections::BTreeSet<Id>,
+    ) -> io::Result<(Vec<(Id, u64)>, u64)> {
+        if candidates.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let segments_to_rewrite: Vec<u32> = {
+            let _gate = self.append_gate.lock().map_err(|_| io::ErrorKind::Other)?;
+            self.fence_locked()?;
+            let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+            if state.poisoned || state.reclaiming.is_some() {
+                return Err(io::Error::other("pack store busy or poisoned during sweep"));
+            }
+            let mut segs = std::collections::BTreeSet::new();
+            for id in candidates {
+                if let Some(loc) = state.locations.get(id) {
+                    segs.insert(loc.segment);
+                }
+            }
+            segs.into_iter().collect()
+        };
+        let mut removed_items = Vec::new();
+        let mut reclaimed_frame_bytes = 0u64;
+        for segment in segments_to_rewrite {
+            let (items, frames) = self.sweep_rewrite_one_segment(dir, segment, candidates)?;
+            removed_items.extend(items);
+            reclaimed_frame_bytes += frames;
+        }
+        Ok((removed_items, reclaimed_frame_bytes))
+    }
+
+    fn sweep_rewrite_one_segment(
+        &self,
+        dir: &Directory,
+        segment: u32,
+        candidates: &std::collections::BTreeSet<Id>,
+    ) -> io::Result<(Vec<(Id, u64)>, u64)> {
+        let gate = self.append_gate.lock().map_err(|_| io::ErrorKind::Other)?;
+        self.fence_locked()?;
+        let (target, live_estimate, counts) = {
+            let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+            self.validate_write_namespace(&state)?;
+            if state.poisoned || state.reclaiming.is_some() || state.dirty {
+                return Err(io::Error::other("pack store not ready for sweep rewrite"));
+            }
+            let Some(account) = survey(&state).account(segment) else {
+                return Ok((Vec::new(), 0));
+            };
+            if account.unrepaired_records != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "segment holds damage waiting for repair",
+                ));
+            }
+            let has_candidate = candidates
+                .iter()
+                .any(|id| state.locations.get(id).is_some_and(|l| l.segment == segment));
+            if !has_candidate {
+                return Ok((Vec::new(), 0));
+            }
+            let rowless: Vec<u32> = state
+                .files
+                .keys()
+                .copied()
+                .filter(|number| !state.committed.contains_key(number))
+                .collect();
+            for &number in &rowless {
+                if state.ends.contains_key(&number) || state.files[&number].metadata()?.len() != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "uncommitted pack segment holds bytes; refusing sweep reclaim",
+                    ));
+                }
+            }
+            for number in rowless {
+                let file = state.files[&number].try_clone()?;
+                if let Err(error) = self.namespace.remove_segment(&segment_name(number), &file) {
+                    state.poisoned = true;
+                    return Err(error);
+                }
+                state.files.remove(&number);
+            }
+            let target = state
+                .files
+                .keys()
+                .next_back()
+                .and_then(|last| last.checked_add(1))
+                .ok_or(io::ErrorKind::FileTooLarge)?;
+            self.namespace.check_named(&segment_name(target), None)?;
+            let counts = (
+                state.locations.len() as u64 + state.damaged.len() as u64,
+                state.files.len() as u64 + 1,
+            );
+            (target, account.live_bytes, counts)
+        };
+        let _room = dir
+            .bodies
+            .reserve_reclaim(live_estimate, counts, &dir.root)?;
+        let active = target.checked_add(1).ok_or(io::ErrorKind::FileTooLarge)?;
+        self.reserve(target, active)?;
+        let (source, boundary, damaged) = {
+            let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+            let source = state.files[&segment].try_clone()?;
+            let created = self.namespace.create_segment(&segment_name(target))?;
+            state.files.insert(target, created);
+            state.reclaiming = Some(target);
+            (source, state.committed[&segment], state.damaged.clone())
+        };
+        drop(gate);
+
+        let copy_res = self.copy_segment_for_sweep(
+            &source,
+            boundary,
+            segment,
+            &damaged,
+            candidates,
+            target,
+        );
+        let outcome = (|| -> io::Result<(Vec<(Id, u64)>, u64)> {
+            let (plan, swept) = match copy_res {
+                Ok(v) => v,
+                Err(e) => return Err(self.abandon(target, e)),
+            };
+            let _gate = self.append_gate.lock().map_err(|_| io::ErrorKind::Other)?;
+            {
+                let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                let refused = if state.poisoned {
+                    Some(io::ErrorKind::Other.into())
+                } else {
+                    self.validate_write_namespace(&state).err()
+                };
+                let dirty = state.dirty;
+                drop(state);
+                if let Some(e) = refused {
+                    return Err(self.abandon(target, e));
+                }
+                if dirty && let Err(e) = self.fence_locked() {
+                    return Err(self.abandon(target, e));
+                }
+            }
+            let (mut committed, mut committed_file) = {
+                let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                if state.committed.get(&segment) != Some(&boundary)
+                    || plan
+                        .records
+                        .iter()
+                        .any(|r| state.locations.get(&r.id) != Some(&r.from))
+                    || swept.iter().any(|(id, from_loc)| {
+                        state.locations.get(id) != Some(from_loc)
+                    })
+                {
+                    drop(state);
+                    return Err(self.abandon(
+                        target,
+                        io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "source changed during sweep reclaim",
+                        ),
+                    ));
+                }
+                (
+                    state.committed.clone(),
+                    state
+                        .committed_file
+                        .as_ref()
+                        .map(File::try_clone)
+                        .transpose()?,
+                )
+            };
+            committed.insert(segment, 0);
+            committed.insert(target, plan.end);
+            if let Err(e) = self.write_committed_locked(&committed, &mut committed_file) {
+                self.state
+                    .lock()
+                    .map_err(|_| io::ErrorKind::Other)?
+                    .poisoned = true;
+                return Err(e);
+            }
+            let mut removed_items = Vec::with_capacity(swept.len());
+            {
+                let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                state.committed = committed;
+                state.committed_file = committed_file;
+                for (id, loc) in &swept {
+                    state.locations.remove(id);
+                    removed_items.push((*id, loc.length));
+                }
+                for rel in &plan.records {
+                    state.locations.insert(rel.id, rel.to);
+                }
+                state.ends.insert(segment, 0);
+                state.ends.insert(target, plan.end);
+                let past = target.saturating_add(1);
+                if state.active == past && !state.files.contains_key(&past) {
+                    state.active = target;
+                    state.end = plan.end;
+                }
+                state.damaged.retain(|(s, _), _| *s != segment);
+                state.index_rebuild = true;
+            }
+            if {
+                let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                state.damaged_file.is_some() || !state.damaged.is_empty()
+            } {
+                let (ledger, mut damaged_file) = {
+                    let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                    (
+                        state.damaged.clone(),
+                        state
+                            .damaged_file
+                            .as_ref()
+                            .map(File::try_clone)
+                            .transpose()?,
+                    )
+                };
+                let bytes = damaged_bytes(&ledger);
+                if let Ok(()) = self.namespace.publish(c"damaged", &mut damaged_file, &bytes)
+                    && let Ok(mut state) = self.state.lock()
+                {
+                    state.damaged_file = damaged_file;
+                    state.damaged_len = bytes.len() as u64;
+                    state.damaged_rebuild = false;
+                }
+            }
+            let (mut rows, mut index_file) = {
+                let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                let rows: Vec<(Location, Id)> = state
+                    .locations
+                    .iter()
+                    .map(|(id, loc)| (*loc, *id))
+                    .collect();
+                let index_file = state.index_file.as_ref().map(File::try_clone).transpose()?;
+                (rows, index_file)
+            };
+            if let Ok(len) = self.rewrite_index(&mut rows, &mut index_file)
+                && let Ok(mut state) = self.state.lock()
+            {
+                state.index_len = len;
+                state.index_blocks = (rows.len() as u64).div_ceil(index::BLOCK_ROWS as u64);
+                state.index_rebuild = false;
+                state.index_file = index_file;
+            }
+            {
+                let mut state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
+                if let Some(file) = state.files.get(&segment).and_then(|f| f.try_clone().ok())
+                    && self
+                        .namespace
+                        .remove_segment(&segment_name(segment), &file)
+                        .is_ok()
+                {
+                    state.files.remove(&segment);
+                }
+                // If every record in the segment was swept (`plan.end == 0`),
+                // `target` is also retired at 0 bytes and can be unlinked now.
+                if plan.end == 0
+                    && let Some(file) = state.files.get(&target).and_then(|f| f.try_clone().ok())
+                    && self
+                        .namespace
+                        .remove_segment(&segment_name(target), &file)
+                        .is_ok()
+                {
+                    state.files.remove(&target);
+                }
+            }
+            Ok((removed_items, plan.superseded_bytes))
+        })();
+
+        if let Ok(mut state) = self.state.lock()
+            && state.reclaiming == Some(target)
+        {
+            state.reclaiming = None;
+        }
+        outcome
+    }
+
+    fn copy_segment_for_sweep(
+        &self,
+        source: &File,
+        boundary: u64,
+        segment: u32,
+        damaged: &Damaged,
+        candidates: &std::collections::BTreeSet<Id>,
+        target: u32,
+    ) -> io::Result<(CopyPlan, Vec<(Id, Location)>)> {
+        let writer =
+            self.state.lock().map_err(|_| io::ErrorKind::Other)?.files[&target].try_clone()?;
+        let mut plan = CopyPlan {
+            segment: target,
+            records: Vec::new(),
+            end: 0,
+            superseded_bytes: 0,
+        };
+        let mut swept = Vec::new();
+        let mut rest = vec![0u8; MICRO_BLOB as usize + TRAILER];
+        let mut offset = 0u64;
+        let mut out = 0u64;
+        while offset < boundary {
+            if let Some(&(length, _)) = damaged.get(&(segment, offset + HEADER as u64)) {
+                let (_, len) = damaged_record(offset + HEADER as u64, length);
+                plan.superseded_bytes += len;
+                offset += len;
+                continue;
+            }
+            let mut header = [0u8; HEADER];
+            source.read_exact_at(&mut header, offset)?;
+            if &header[..4] != MAGIC {
+                return Err(corrupt(format!("{segment}:{offset}")));
+            }
+            let id: Id = header[4..36].try_into().unwrap();
+            let len = u32::from_be_bytes(header[36..40].try_into().unwrap()) as u64;
+            let record_len = HEADER as u64 + len + TRAILER as u64;
+            if !(1..MICRO_BLOB).contains(&len)
+                || offset
+                    .checked_add(record_len)
+                    .is_none_or(|end| end > boundary)
+            {
+                return Err(corrupt(format!("{segment}:{offset}")));
+            }
+            source.read_exact_at(&mut rest[..len as usize + TRAILER], offset + HEADER as u64)?;
+            let mut record_hash = blake3::Hasher::new();
+            record_hash.update(&header);
+            record_hash.update(&rest[..len as usize]);
+            if record_hash.finalize().as_bytes() != &rest[len as usize..len as usize + TRAILER]
+                || blake3::hash(&rest[..len as usize]).as_bytes() != &id
+            {
+                return Err(corrupt(format!("{segment}:{offset}")));
+            }
+            let from = Location {
+                segment,
+                offset: offset + HEADER as u64,
+                length: len,
+            };
+            if candidates.contains(&id) {
+                swept.push((id, from));
+                plan.superseded_bytes += record_len;
+                offset += record_len;
+                continue;
+            }
+            writer.write_all_at(&header, out)?;
+            writer.write_all_at(&rest[..len as usize + TRAILER], out + HEADER as u64)?;
+            plan.records.push(Relocation {
+                id,
+                from,
+                to: Location {
+                    segment: target,
+                    offset: out + HEADER as u64,
+                    length: len,
+                },
+            });
+            out += record_len;
+            offset += record_len;
+        }
+        if offset != boundary {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "committed pack boundary is not a record boundary",
+            ));
+        }
+        plan.end = out;
+        writer.sync_all()?;
+        if plan.end > 0 {
+            verify_copied(&writer, &plan)?;
+        }
+        Ok((plan, swept))
+    }
 }
 
 /// Read the synced copy back whole and hold it to the plan: the same framing,

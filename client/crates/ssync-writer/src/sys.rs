@@ -98,9 +98,9 @@ mod imp {
             st_dev: s.st_dev as u64,
             st_ino: s.st_ino,
             st_ctime: s.st_ctime,
-            st_ctime_nsec: s.st_ctime_nsec,
+            st_ctime_nsec: s.st_ctime_nsec as i64,
             st_mtime: s.st_mtime,
-            st_mtime_nsec: s.st_mtime_nsec,
+            st_mtime_nsec: s.st_mtime_nsec as i64,
         }
     }
 

@@ -3,6 +3,7 @@ mod browse;
 mod cli;
 mod import;
 mod maintenance;
+mod mount;
 mod restore;
 mod state;
 mod ui;
@@ -39,7 +40,11 @@ fn setup(
     );
     let token = state::token(&endpoint.token_file)?;
     ui.remember(&token);
-    let remote = ImportRetries::new(import::import_http(&endpoint.server, &token, strict_h2c)?);
+    let remote = ImportRetries::new(import::import_http(
+        endpoint.resolved_server(),
+        &token,
+        strict_h2c,
+    )?);
     let pw = ui.password(
         "SSYNC_PASSWORD",
         if create {
@@ -101,8 +106,11 @@ fn setup_with_remote<R: WriterTransport>(
         None
     };
     // Settings stay in memory until this unlock creates the encrypted store and the header.
-    s.vault
-        .configure(endpoint.server, token.to_string(), endpoint.device_name)?;
+    s.vault.configure(
+        endpoint.resolved_server().to_owned(),
+        token.to_string(),
+        endpoint.device_name,
+    )?;
     if let Some((id, key)) = recovery {
         if let Err(e) = s.vault.unlock_with_recovery_key(key.to_text().to_string()) {
             if let Ok(Some(wire)) = remote.requests().get_vault()
@@ -188,9 +196,9 @@ fn status_with_remote(
 fn run(args: Cli, ui: &mut Ui) -> Result<()> {
     let strict_h2c = args.strict_h2c;
     match &args.command {
-        Command::Init(e) => import::validate_strict_h2c_origin(&e.server, strict_h2c)?,
+        Command::Init(e) => import::validate_strict_h2c_origin(e.resolved_server(), strict_h2c)?,
         Command::Join { endpoint, .. } => {
-            import::validate_strict_h2c_origin(&endpoint.server, strict_h2c)?;
+            import::validate_strict_h2c_origin(endpoint.resolved_server(), strict_h2c)?;
         }
         _ => (),
     }
@@ -325,7 +333,13 @@ fn run(args: Cli, ui: &mut Ui) -> Result<()> {
             Ok(())
         }
         Command::Checkpoint => maintenance::checkpoint(&s),
+        Command::Compact => maintenance::compact(&s),
         Command::Gc { action } => maintenance::gc(&s, action),
+        Command::Mount {
+            remote_path,
+            mountpoint,
+            read_only,
+        } => mount::run(&s, &remote_path, &mountpoint, read_only),
         Command::Scrub { status: true } => maintenance::scrub_status(&cfg),
         Command::Scrub { status: false } => verify::verify(&s, &db, &cfg, true, ui),
         Command::SyncFolder(folder) => maintenance::folder(&s, folder, None),

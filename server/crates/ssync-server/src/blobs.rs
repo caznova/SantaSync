@@ -548,6 +548,82 @@ impl Blobs {
         }
         Ok((count, bytes))
     }
+
+    /// Physically reclaim every unreferenced blob recorded in a sealed GC
+    /// candidate manifest (`40`-byte records `id[32] || len_be[8]`). Unlinks
+    /// loose blobs, syncs touched leaf directories, and rewrites/unlinks pack
+    /// segments holding swept micro-blobs. Returns `(reclaimed_ids, reclaimed_bytes)`.
+    pub fn reclaim_gc_manifest(&self, manifest_path: &std::path::Path) -> Result<(u64, u64)> {
+        use std::io::Read as _;
+        let _bracket = self.writers.enter();
+        self.db.bump_epoch();
+        let mut file = File::open(manifest_path)?;
+        let len = file.metadata()?.len();
+        if !len.is_multiple_of(40) {
+            return Err(Error::Internal);
+        }
+        let records = len / 40;
+        let mut buf = [0u8; 40];
+        let mut reclaimed_ids = 0u64;
+        let mut reclaimed_bytes = 0u64;
+        let mut touched_leaves = std::collections::BTreeSet::new();
+        let mut packed_candidates = std::collections::BTreeSet::new();
+
+        for _ in 0..records {
+            file.read_exact(&mut buf)?;
+            let id: Id = buf[..32].try_into().expect("32-byte id");
+            let shard = &self.shards[usize::from(id[0])];
+            let mut index = shard.index.write().map_err(|_| Error::Internal)?;
+            let path = self.path(&id);
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    if let Some(removed_len) = index.lengths.remove(&id) {
+                        index.bytes = index.bytes.saturating_sub(removed_len);
+                        reclaimed_ids += 1;
+                        reclaimed_bytes += removed_len;
+                    }
+                    let _ = fs::remove_file(path.with_extension("bad"));
+                    if let Some(leaf) = path.parent() {
+                        touched_leaves.insert(leaf.to_path_buf());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if index.lengths.contains_key(&id) {
+                        packed_candidates.insert(id);
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        for leaf in touched_leaves {
+            match sync_dir(&leaf) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        if !packed_candidates.is_empty() {
+            let (removed_packed, _) = self
+                .packs
+                .sweep_reclaim_candidates(&self.dir, &packed_candidates)?;
+            for (id, removed_len) in removed_packed {
+                let shard = &self.shards[usize::from(id[0])];
+                let mut index = shard.index.write().map_err(|_| Error::Internal)?;
+                if let Some(idx_len) = index.lengths.remove(&id) {
+                    index.bytes = index.bytes.saturating_sub(idx_len);
+                    reclaimed_ids += 1;
+                    reclaimed_bytes += idx_len;
+                } else {
+                    reclaimed_ids += 1;
+                    reclaimed_bytes += removed_len;
+                }
+            }
+        }
+
+        Ok((reclaimed_ids, reclaimed_bytes))
+    }
     pub fn missing(&self, ids: Vec<Id>) -> Result<Vec<String>> {
         let mut missing = Vec::new();
         let mut observations = HashMap::new();
@@ -1190,7 +1266,13 @@ impl Blobs {
     /// while another publication fence is in flight.
     fn fence_pack_locked(&self) -> io::Result<()> {
         if self.packs.has_pending().unwrap_or(true) {
-            sync_dir_for_publish(self.packs.directory(), || self.packs.sync_directory())?;
+            #[cfg(test)]
+            let hook_installed = SYNC_DIR_HOOK.with(|hook| hook.borrow().is_some());
+            #[cfg(not(test))]
+            let hook_installed = false;
+            if hook_installed || self.packs.needs_directory_sync() {
+                sync_dir_for_publish(self.packs.directory(), || self.packs.sync_directory())?;
+            }
         }
         // Always called: a poisoned store refuses even when nothing is
         // dirty, so an uncommitted record can never be indexed.
@@ -2814,6 +2896,7 @@ mod tests {
             head: 0,
             vault_etag: "cd".repeat(32),
             epoch: stack.epoch.get(),
+            prefix: None,
         }
     }
 

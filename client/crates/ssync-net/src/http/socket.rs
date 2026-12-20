@@ -204,6 +204,7 @@ pub(super) struct Pool {
     pub stop: Option<Arc<crate::TransportInterrupt>>,
     h2: Mutex<Option<Arc<h2::Session>>>,
     tls: Arc<ClientConfig>,
+    mtls: Option<(crate::MtlsClientIdentity, Arc<ClientConfig>)>,
     idle: Mutex<Vec<(Duration, Io)>>,
     idle_now: fn() -> Option<Duration>,
 }
@@ -233,6 +234,14 @@ fn clean(io: &mut Io) -> bool {
 
 impl Pool {
     pub fn new(config: Config) -> Self {
+        Self::with_mtls(config, crate::MtlsClientIdentity::embedded())
+            .expect("valid embedded mTLS client identity")
+    }
+
+    pub fn with_mtls(
+        config: Config,
+        mtls_identity: Option<crate::MtlsClientIdentity>,
+    ) -> crate::RemoteResult<Self> {
         let mut roots = RootCertStore::empty();
         match config.tls_config().root_certs() {
             ureq::tls::RootCerts::Specific(certs) => {
@@ -243,18 +252,99 @@ impl Pool {
             }
             _ => {}
         }
+        if let Some(id) = &mtls_identity
+            && !id.extra_roots.is_empty()
+        {
+            roots.add_parsable_certificates(id.extra_roots.iter().cloned());
+        }
         let mut tls = ClientConfig::builder()
-            .with_root_certificates(roots)
+            .with_root_certificates(roots.clone())
             .with_no_client_auth();
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Self {
+
+        let mtls = match mtls_identity {
+            Some(id) => {
+                let mut client_cfg = ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_client_auth_cert(id.certs.clone(), id.key.clone_key())
+                    .map_err(|_| {
+                        crate::RemoteError::BadRequest(
+                            "mTLS client certificate does not match private key".into(),
+                        )
+                    })?;
+                client_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+                Some((id, Arc::new(client_cfg)))
+            }
+            None => None,
+        };
+
+        Ok(Self {
             config,
             stop: None,
             tls: Arc::new(tls),
+            mtls,
             h2: Mutex::default(),
             idle: Mutex::default(),
             idle_now: idle_time,
+        })
+    }
+
+    pub fn mtls_identity(&self) -> Option<crate::MtlsClientIdentity> {
+        self.mtls.as_ref().map(|(id, _)| id.clone())
+    }
+
+    fn tls_for_uri(&self, uri: &Uri) -> (Arc<ClientConfig>, Option<Arc<ClientConfig>>) {
+        if let Some((id, mtls_cfg)) = &self.mtls
+            && id.matches_uri(uri)
+        {
+            let fallback = id.is_unrestricted().then(|| self.tls.clone());
+            return (mtls_cfg.clone(), fallback);
         }
+        (self.tls.clone(), None)
+    }
+
+    fn dial_tcp(&self, uri: &Uri, deadline: Instant) -> Result<(TcpStream, Instant), ureq::Error> {
+        let (tcp, connect_deadline) = if let Some(stop) = &self.stop {
+            dial::connect(self, uri, deadline, stop.clone())?
+        } else {
+            let stage = |limit: Option<Duration>, reason| NextTimeout {
+                after: limit
+                    .unwrap_or(Duration::MAX)
+                    .min(deadline.saturating_duration_since(Instant::now()))
+                    .into(),
+                reason,
+                ..Default::default()
+            };
+            let addrs = DefaultResolver::default().resolve(
+                uri,
+                &self.config,
+                stage(self.config.timeouts().resolve, ureq::Timeout::Resolve),
+            )?;
+            let connect_deadline = deadline.min(
+                Instant::now()
+                    + self
+                        .config
+                        .timeouts()
+                        .connect
+                        .unwrap_or(Duration::from_secs(30)),
+            );
+            let tcp = addrs
+                .iter()
+                .find_map(|a| {
+                    TcpStream::connect_timeout(
+                        a,
+                        connect_deadline.saturating_duration_since(Instant::now()),
+                    )
+                    .ok()
+                })
+                .ok_or(ureq::Error::ConnectionFailed)?;
+            (tcp, connect_deadline)
+        };
+        tcp.set_nodelay(true)?;
+        let sock = socket2::SockRef::from(&tcp);
+        sock.set_recv_buffer_size(BUFFER)?;
+        sock.set_send_buffer_size(BUFFER)?;
+        Ok((tcp, connect_deadline))
     }
 
     fn fresh(&self, since: Duration) -> bool {
@@ -308,51 +398,12 @@ impl Pool {
                 true,
             ))));
         }
-        let (tcp, connect_deadline) = if let Some(stop) = &self.stop {
-            dial::connect(self, uri, deadline, stop.clone())?
-        } else {
-            let stage = |limit: Option<Duration>, reason| NextTimeout {
-                after: limit
-                    .unwrap_or(Duration::MAX)
-                    .min(deadline.saturating_duration_since(Instant::now()))
-                    .into(),
-                reason,
-                ..Default::default()
-            };
-            let addrs = DefaultResolver::default().resolve(
-                uri,
-                &self.config,
-                stage(self.config.timeouts().resolve, ureq::Timeout::Resolve),
-            )?;
-            let connect_deadline = deadline.min(
-                Instant::now()
-                    + self
-                        .config
-                        .timeouts()
-                        .connect
-                        .unwrap_or(Duration::from_secs(30)),
-            );
-            let tcp = addrs
-                .iter()
-                .find_map(|a| {
-                    TcpStream::connect_timeout(
-                        a,
-                        connect_deadline.saturating_duration_since(Instant::now()),
-                    )
-                    .ok()
-                })
-                .ok_or(ureq::Error::ConnectionFailed)?;
-            (tcp, connect_deadline)
-        };
-        let registration = self
+        let (tcp, connect_deadline) = self.dial_tcp(uri, deadline)?;
+        let mut registration = self
             .stop
             .as_ref()
             .map(|stop| stop.register(&tcp))
             .transpose()?;
-        tcp.set_nodelay(true)?;
-        let sock = socket2::SockRef::from(&tcp);
-        sock.set_recv_buffer_size(BUFFER)?;
-        sock.set_send_buffer_size(BUFFER)?;
         let stream = if multiplex {
             tcp.set_nonblocking(true)?;
             let name = if uri.scheme_str() == Some("https") {
@@ -365,33 +416,53 @@ impl Pool {
             } else {
                 None
             };
-            let tls = self.tls.clone();
+            let (primary_tls, fallback_tls) = self.tls_for_uri(uri);
             let idle = self.config.max_idle_age().min(super::MAX_IDLE_AGE);
-            let next = h2::wait(
-                connect_deadline.saturating_duration_since(Instant::now()),
-                async move {
-                    let tcp = tokio::net::TcpStream::from_std(tcp)?;
-                    if let Some(name) = name {
-                        let mut stream = tokio_rustls::TlsConnector::from(tls)
-                            .connect(name, RecordIo::new(tcp))
-                            .await?;
-                        if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
-                            let (tcp, conn) = stream.into_inner();
-                            let tcp = tcp.try_map(tokio::net::TcpStream::into_std)?;
-                            tcp.inner.set_nonblocking(false)?;
-                            return Ok(Ok(Stream::Tls(Box::new(StreamOwned::new(conn, tcp)))));
+            let handshake = |tcp: TcpStream,
+                             conn_deadline: Instant,
+                             tls_cfg: Arc<ClientConfig>,
+                             server_name: Option<rustls::pki_types::ServerName<'static>>| {
+                h2::wait(
+                    conn_deadline.saturating_duration_since(Instant::now()),
+                    async move {
+                        let tcp = tokio::net::TcpStream::from_std(tcp)?;
+                        if let Some(name) = server_name {
+                            let mut stream = tokio_rustls::TlsConnector::from(tls_cfg)
+                                .connect(name, RecordIo::new(tcp))
+                                .await?;
+                            if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
+                                let (tcp, conn) = stream.into_inner();
+                                let tcp = tcp.try_map(tokio::net::TcpStream::into_std)?;
+                                tcp.inner.set_nonblocking(false)?;
+                                return Ok(Ok(Stream::Tls(Box::new(StreamOwned::new(conn, tcp)))));
+                            }
+                            stream.get_mut().0.unrestricted = true;
+                            let gate = h2::TlsGate::default();
+                            stream.get_mut().0.tls_gate = Some(gate.clone());
+                            Ok(Err(
+                                h2::Session::start_transport(stream, idle, Some(gate)).await?
+                            ))
+                        } else {
+                            Ok(Err(h2::Session::start(tcp, idle).await?))
                         }
-                        stream.get_mut().0.unrestricted = true;
-                        let gate = h2::TlsGate::default();
-                        stream.get_mut().0.tls_gate = Some(gate.clone());
-                        Ok(Err(
-                            h2::Session::start_transport(stream, idle, Some(gate)).await?
-                        ))
-                    } else {
-                        Ok(Err(h2::Session::start(tcp, idle).await?))
-                    }
-                },
-            )?;
+                    },
+                )
+            };
+            let next = match handshake(tcp, connect_deadline, primary_tls, name.clone()) {
+                Ok(ok) => ok,
+                Err(_err) if fallback_tls.is_some() && name.is_some() => {
+                    let fallback = fallback_tls.expect("checked fallback_tls");
+                    let (tcp2, connect_deadline2) = self.dial_tcp(uri, deadline)?;
+                    registration = self
+                        .stop
+                        .as_ref()
+                        .map(|stop| stop.register(&tcp2))
+                        .transpose()?;
+                    tcp2.set_nonblocking(true)?;
+                    handshake(tcp2, connect_deadline2, fallback, name)?
+                }
+                Err(err) => return Err(err.into()),
+            };
             match next {
                 Ok(stream) => stream,
                 Err(s) => {

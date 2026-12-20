@@ -44,6 +44,7 @@ enum Operation<'a> {
     GcSeal,
     GcStatus,
     GcCandidates,
+    GcSweep,
     // Managed store (wire contract §11): staging reservations, the explicit
     // abort, the history log's append and bounded replay, the verified
     // retained read and the sealed sweep. The client never releases a
@@ -223,10 +224,26 @@ impl HttpRemote {
         })
     }
     pub fn with_interrupt(mut self, stop: Arc<crate::TransportInterrupt>) -> Self {
-        let mut pool = socket::Pool::new(self.pool.config.clone());
+        let existing_mtls = self.pool.mtls_identity();
+        let mut pool = socket::Pool::with_mtls(self.pool.config.clone(), existing_mtls)
+            .expect("previously validated mTLS identity");
         pool.stop = Some(stop);
         self.pool = Arc::new(pool);
         self
+    }
+
+    /// Attach or clear an explicit mTLS client identity on this client pool.
+    /// Hosts outside `identity`'s host pattern list (or all non-mTLS / cleartext
+    /// HTTP hosts) remain completely accessible via standard no-client-auth transport.
+    pub fn with_mtls_identity(
+        mut self,
+        identity: Option<crate::MtlsClientIdentity>,
+    ) -> RemoteResult<Self> {
+        let stop = self.pool.stop.clone();
+        let mut pool = socket::Pool::with_mtls(self.pool.config.clone(), identity)?;
+        pool.stop = stop;
+        self.pool = Arc::new(pool);
+        Ok(self)
     }
     /// Canonical base (including `/v1`) used to build requests. Persist and display
     /// this validated address rather than the caller's original spelling.
@@ -368,7 +385,7 @@ impl HttpRemote {
             | (PutBlob(_) | Append(_), 200 | 201)
             | (BatchPut | BatchFetch, 200)
             | (ReplaceVault(_) | Missing | GetBlob(_) | HeadBlob | Read, 200)
-            | (Features | GetCheckpoint | GcStatus | GcCandidates | GcSeal, 200)
+            | (Features | GetCheckpoint | GcStatus | GcCandidates | GcSeal | GcSweep, 200)
             | (PutCheckpoint(_) | GcCreate | GcMarks, 200 | 201)
             | (ManagedStatus | ManagedRenew | ManagedAbort | ManagedSweepSeal, 200)
             | (
@@ -410,13 +427,13 @@ impl HttpRemote {
             | (_, 429)
             | (
                 PutBlob(_) | Append(_) | CreateVault(_) | ReplaceVault(_) | PutCheckpoint(_)
-                | GcCreate | GcMarks,
+                | GcCreate | GcMarks | GcSweep,
                 408,
             )
             | (Append(_), 409)
             | (PutBlob(_) | Missing | Append(_) | CreateVault(_) | ReplaceVault(_), 411 | 413)
-            | (CreateVault(_) | ReplaceVault(_) | PutCheckpoint(_) | GcCreate, 412)
-            | (PutCheckpoint(_) | GcCreate | GcMarks | GcSeal, 409 | 411 | 413)
+            | (CreateVault(_) | ReplaceVault(_) | PutCheckpoint(_) | GcCreate | GcSweep, 412)
+            | (PutCheckpoint(_) | GcCreate | GcMarks | GcSeal | GcSweep, 409 | 411 | 413)
             | (PutBlob(_), 422)
             // Every managed write carries a body, so all of them can time out
             // receiving it and hit the upload framing errors; the sweep routes
@@ -933,6 +950,7 @@ fn refusal(resp: &mut Reply, op: Operation) -> RemoteResult<RemoteError> {
                     | Operation::GcCreate
                     | Operation::GcMarks
                     | Operation::GcSeal
+                    | Operation::GcSweep
                     | Operation::ManagedReserve
                     | Operation::ManagedStage
                     | Operation::ManagedRenew
@@ -945,7 +963,7 @@ fn refusal(resp: &mut Reply, op: Operation) -> RemoteResult<RemoteError> {
         {
             rate_limited(resp, "upload_busy")?
         }
-        (404, "not_found") => RemoteError::NotFound,
+        (404, "not_found" | "unknown_plan") => RemoteError::NotFound,
         (409, "record_id_conflict") => RemoteError::RecordIdConflict,
         (409, "head_mismatch") => {
             // Only this envelope knows `head`; all others ignore even repetitions.
@@ -964,7 +982,11 @@ fn refusal(resp: &mut Reply, op: Operation) -> RemoteResult<RemoteError> {
             }
             RemoteError::HeadMismatch { head }
         }
-        (409, code @ ("page_conflict" | "request_conflict" | "busy" | "sweep_disabled")) => {
+        (
+            409,
+            code @ ("page_conflict" | "request_conflict" | "busy" | "sweep_disabled"
+            | "unsafe_coverage" | "stale" | "expired" | "incomplete" | "seal_conflict"),
+        ) => {
             RemoteError::Conflict(code.to_string())
         }
         // Typed §11 namespaces: a definite absence under an id (never the
@@ -1074,6 +1096,10 @@ struct GcStatusJson {
     expires_at: Option<u64>,
     #[serde(default)]
     manifest_digest: Option<String>,
+    #[serde(default)]
+    reclaimed_ids: Option<u64>,
+    #[serde(default)]
+    reclaimed_bytes: Option<u64>,
 }
 #[derive(Deserialize)]
 struct GcCandidatesJson {
@@ -1886,6 +1912,71 @@ impl Remote for HttpRemote {
             &[],
             |resp| gc_status(resp, plan),
         )
+    }
+    fn gc_plan_status_with_etag(&self, plan: &str) -> RemoteResult<(GcStatus, String)> {
+        crate::check_plan_id(plan)?;
+        self.run(
+            Operation::GcStatus,
+            self.request_v2(Method::GET, &format!("/gc/plans/{plan}"))?,
+            &[],
+            |resp| {
+                let tag = etag(resp)?.to_owned();
+                let status = gc_status(resp, plan)?;
+                Ok((status, tag))
+            },
+        )
+    }
+    fn gc_sweep_plan(
+        &self,
+        plan: &str,
+        if_match_etag: &str,
+        manifest_digest: &str,
+        request_id: &str,
+    ) -> RemoteResult<GcSweepReceipt> {
+        crate::check_plan_id(plan)?;
+        crate::check_plan_id(request_id)?;
+        check_etag(if_match_etag).map_err(|_| invalid("invalid sweep If-Match ETag"))?;
+        check_etag(manifest_digest).map_err(|_| invalid("invalid manifest digest"))?;
+        let req = self
+            .request_v2(Method::POST, &format!("/gc/plans/{plan}/sweep"))?
+            .header(header::CONTENT_TYPE, JSON)
+            .header(header::IF_MATCH, format!("\"{if_match_etag}\""));
+        let body = serde_json::to_vec(&serde_json::json!({
+            "manifest_digest": manifest_digest,
+            "request_id": request_id,
+        }))
+        .map_err(|_| invalid("invalid sweep request"))?;
+        self.run(Operation::GcSweep, req, body.as_slice(), |resp| {
+            let tag = etag(resp)?.to_owned();
+            let s: GcStatusJson = json_body(resp)?;
+            if let Some(d) = &s.manifest_digest {
+                check_etag(d).map_err(|_| protocol("invalid manifest digest"))?;
+            }
+            if s.state != "done" {
+                return Err(protocol("sweep reply state is not done"));
+            }
+            let reclaimed_ids = s.reclaimed_ids.unwrap_or(0);
+            let reclaimed_bytes = s.reclaimed_bytes.unwrap_or(0);
+            Ok(GcSweepReceipt {
+                status: GcStatus {
+                    plan: plan.to_owned(),
+                    state: s.state,
+                    head: s.head,
+                    epoch: s.epoch,
+                    marked_ids: s.marked_ids,
+                    candidate_ids: s.candidate_ids,
+                    candidate_bytes: s.candidate_bytes,
+                    sweepable: s.sweepable,
+                    reason: s.reason,
+                    not_before: s.not_before,
+                    expires_at: s.expires_at,
+                    manifest_digest: s.manifest_digest,
+                },
+                etag: tag,
+                reclaimed_ids,
+                reclaimed_bytes,
+            })
+        })
     }
     fn gc_candidates(
         &self,

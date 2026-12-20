@@ -296,6 +296,484 @@ fn bool_at_least(v: u8) -> Result<bool> {
     }
 }
 
+/// Fixed header bindings of a `CheckpointState` stream (`STATE_VERSION = 1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointHeader {
+    pub seq: u64,
+    pub vault: Id,
+    pub prefix: Hash,
+    pub header_digest: Hash,
+}
+
+/// Streaming `STATE_VERSION = 1` encoder that writes rows directly into a single pre-sized
+/// zeroizing buffer without materializing intermediate `Vec<CheckpointNode>` or
+/// `Vec<CheckpointChunk>` collections. Wire output is byte-for-byte identical to [`encode_state`].
+pub struct CheckpointStreamEncoder {
+    out: Zeroizing<Vec<u8>>,
+    include_payloads: bool,
+}
+
+impl CheckpointStreamEncoder {
+    pub fn with_capacity(
+        header: CheckpointHeader,
+        capacity: usize,
+        include_payloads: bool,
+    ) -> Self {
+        let mut out = Zeroizing::new(Vec::with_capacity(capacity.max(129)));
+        {
+            let mut w = Writer { out: &mut out };
+            w.u8(STATE_VERSION);
+            w.u32(REDUCER_VERSION);
+            w.u64(header.seq);
+            w.out.extend_from_slice(&header.vault);
+            w.out.extend_from_slice(&header.prefix);
+            w.out.extend_from_slice(&header.header_digest);
+        }
+        Self {
+            out,
+            include_payloads,
+        }
+    }
+
+    pub fn begin_nodes(&mut self, count: u64) {
+        let mut w = Writer { out: &mut self.out };
+        w.u8(SECTION_NODES);
+        w.u64(count);
+    }
+
+    pub fn write_node(&mut self, n: &CheckpointNode) {
+        let mut w = Writer { out: &mut self.out };
+        write_node_row(&mut w, n);
+    }
+
+    pub fn begin_chunks(&mut self, count: u64) {
+        let mut w = Writer { out: &mut self.out };
+        w.u8(SECTION_CHUNKS);
+        w.u64(count);
+    }
+
+    pub fn write_chunk(&mut self, c: &CheckpointChunk) {
+        let mut w = Writer { out: &mut self.out };
+        write_chunk_row(&mut w, c);
+    }
+
+    pub fn begin_seen(&mut self, count: u64) {
+        let mut w = Writer { out: &mut self.out };
+        w.u8(SECTION_SEEN);
+        w.u64(count);
+    }
+
+    pub fn write_seen(&mut self, seq: u64, rid: &Id, payload: Option<&[u8]>) {
+        let include = self.include_payloads;
+        let mut w = Writer { out: &mut self.out };
+        w.u64(seq);
+        w.out.extend_from_slice(rid);
+        match payload {
+            Some(p) if include => {
+                w.u8(1);
+                w.blob(p);
+            }
+            _ => w.u8(0),
+        }
+    }
+
+    pub fn begin_counters(&mut self, count: u64) {
+        let mut w = Writer { out: &mut self.out };
+        w.u8(SECTION_COUNTERS);
+        w.u64(count);
+    }
+
+    pub fn write_counter(&mut self, c: &CheckpointCounter) {
+        let mut w = Writer { out: &mut self.out };
+        w.out.extend_from_slice(&c.device);
+        w.u64(c.highest);
+    }
+
+    pub fn finish(self) -> Zeroizing<Vec<u8>> {
+        self.out
+    }
+
+    pub fn finish_compact(self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        compress_compact_rows(&self.out)
+    }
+}
+
+fn write_node_row(w: &mut Writer<'_>, n: &CheckpointNode) {
+    w.out.extend_from_slice(&n.id);
+    w.out.extend_from_slice(&n.parent);
+    w.str(&n.name);
+    w.str(&n.display);
+    w.u8(match n.kind {
+        crate::NodeKind::Dir => 1,
+        crate::NodeKind::File => 2,
+        crate::NodeKind::Unspecified => unreachable!(),
+    });
+    w.i64(n.mtime_ms);
+    w.u64(n.seq);
+    w.u64(n.created_seq);
+    w.u8(n.removed as u8);
+    w.u8(n.visible as u8);
+    match n.src {
+        Some((seq, op)) => {
+            w.u8(1);
+            w.u64(seq);
+            w.u32(op);
+        }
+        None => w.u8(0),
+    }
+    w.u64(n.size);
+    w.str(&n.mime);
+    w.u32(n.width);
+    w.u32(n.height);
+    w.u64(n.duration_ms);
+    w.i64(n.taken_at_ms);
+    match n.thumb {
+        Some(t) => {
+            w.u8(1);
+            w.out.extend_from_slice(&t);
+        }
+        None => w.u8(0),
+    }
+}
+
+fn write_chunk_row(w: &mut Writer<'_>, c: &CheckpointChunk) {
+    w.out.extend_from_slice(&c.node);
+    w.u32(c.idx);
+    w.out.extend_from_slice(&c.blob);
+    w.u64(c.plain_len);
+}
+
+fn compress_compact_rows(rows: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    if rows.len() > MAX_COMPACT_PLAINTEXT {
+        return Ok(None);
+    }
+    let compressed = Zeroizing::new(
+        zstd::bulk::compress(rows, 3).map_err(|_| Error::Invalid("checkpoint compression"))?,
+    );
+    let mut output = Zeroizing::new(Vec::with_capacity(5 + compressed.len()));
+    output.push(COMPACT_STATE_VERSION);
+    output.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+    output.extend_from_slice(&compressed);
+    Ok(Some(output))
+}
+
+/// Unwraps an authenticated checkpoint plaintext envelope into raw `STATE_VERSION = 1` bytes.
+/// For `STATE_VERSION = 1`, passes `opened` straight through with zero copies; for
+/// `COMPACT_STATE_VERSION = 2`, decompresses the bounded Zstd frame and immediately zeroizes `opened`.
+pub fn unwrap_bootstrap_plaintext(
+    opened: Zeroizing<Vec<u8>>,
+) -> Result<(Zeroizing<Vec<u8>>, bool)> {
+    if opened.first() != Some(&COMPACT_STATE_VERSION) {
+        return Ok((opened, false));
+    }
+    let error = |_| Error::Invalid("compact checkpoint frame");
+    let len = u32::from_be_bytes(
+        opened
+            .get(1..5)
+            .ok_or(Error::Decode)?
+            .try_into()
+            .map_err(|_| Error::Decode)?,
+    ) as usize;
+    let body = &opened[5..];
+    if len > MAX_COMPACT_PLAINTEXT
+        || len == 0
+        || zstd::zstd_safe::get_frame_content_size(body).map_err(|_| Error::Decode)?
+            != Some(len as u64)
+        || zstd::zstd_safe::find_frame_compressed_size(body).map_err(|_| Error::Decode)?
+            != body.len()
+    {
+        return Err(Error::Decode);
+    }
+    let mut decoder = zstd::bulk::Decompressor::new().map_err(error)?;
+    decoder
+        .set_parameter(zstd::zstd_safe::DParameter::WindowLogMax(27))
+        .map_err(error)?;
+    let decoded = Zeroizing::new(decoder.decompress(body, len).map_err(error)?);
+    drop(opened);
+    if decoded.len() != len {
+        return Err(Error::Decode);
+    }
+    Ok((decoded, true))
+}
+
+/// Zero-materialization preflight validator over a `STATE_VERSION = 1` stream.
+/// Verifies every section tag, row count, UTF-8 string, flag, and `seen` bound without allocating
+/// node/chunk vectors. When `compact == true`, also verifies `seen` carries no embedded payloads,
+/// is strictly increasing by `seq`, and returns the sparse `BTreeMap<u64, Id>` of `(src_seq -> rid)`
+/// referenced by `nodes.src` so callers can rehydrate only needed source frames from the log.
+pub fn inspect_checkpoint_stream(
+    plain: &[u8],
+    compact: bool,
+) -> Result<(CheckpointHeader, std::collections::BTreeMap<u64, Id>)> {
+    let mut r = Reader {
+        input: plain,
+        at: 0,
+    };
+    if r.u8()? != STATE_VERSION {
+        return Err(Error::Invalid("checkpoint state version"));
+    }
+    if r.u32()? != REDUCER_VERSION {
+        return Err(Error::Invalid("checkpoint reducer version"));
+    }
+    let header = CheckpointHeader {
+        seq: r.u64()?,
+        vault: r.id()?,
+        prefix: r.hash()?,
+        header_digest: r.hash()?,
+    };
+    if r.u8()? != SECTION_NODES {
+        return Err(Error::Decode);
+    }
+    let n_nodes = r.count(MIN_NODE_BYTES)?;
+    let mut needed_seqs = std::collections::BTreeSet::new();
+    for _ in 0..n_nodes {
+        let _id = r.take(16)?;
+        let _parent = r.take(16)?;
+        std::str::from_utf8(r.bytes()?).map_err(|_| Error::Decode)?;
+        std::str::from_utf8(r.bytes()?).map_err(|_| Error::Decode)?;
+        if !matches!(r.u8()?, 1 | 2) {
+            return Err(Error::Decode);
+        }
+        let _mtime = r.i64()?;
+        let _row_seq = r.u64()?;
+        let _created = r.u64()?;
+        bool_at_least(r.u8()?)?;
+        bool_at_least(r.u8()?)?;
+        match r.u8()? {
+            0 => {}
+            1 => {
+                let src_seq = r.u64()?;
+                let _src_op = r.u32()?;
+                if compact {
+                    needed_seqs.insert(src_seq);
+                }
+            }
+            _ => return Err(Error::Decode),
+        }
+        let _size = r.u64()?;
+        std::str::from_utf8(r.bytes()?).map_err(|_| Error::Decode)?;
+        let _w = r.u32()?;
+        let _h = r.u32()?;
+        let _dur = r.u64()?;
+        let _taken = r.i64()?;
+        match r.u8()? {
+            0 => {}
+            1 => {
+                let _thumb = r.take(32)?;
+            }
+            _ => return Err(Error::Decode),
+        }
+    }
+    if r.u8()? != SECTION_CHUNKS {
+        return Err(Error::Decode);
+    }
+    let n_chunks = r.count(MIN_CHUNK_BYTES)?;
+    r.take(n_chunks * MIN_CHUNK_BYTES)?;
+
+    if r.u8()? != SECTION_SEEN {
+        return Err(Error::Decode);
+    }
+    let n_seen = r.count(MIN_SEEN_BYTES)?;
+    let mut prev_seq: Option<u64> = None;
+    let mut last_seq: Option<u64> = None;
+    let mut needed_rids = std::collections::BTreeMap::new();
+    for _ in 0..n_seen {
+        let seen_seq = r.u64()?;
+        let rid = r.id()?;
+        if compact && prev_seq.is_some_and(|p| p >= seen_seq) {
+            return Err(Error::Decode);
+        }
+        prev_seq = Some(seen_seq);
+        last_seq = Some(seen_seq);
+        match r.u8()? {
+            0 => {}
+            1 => {
+                if compact {
+                    return Err(Error::Decode);
+                }
+                let _payload = r.bytes()?;
+            }
+            _ => return Err(Error::Decode),
+        }
+        if compact && needed_seqs.remove(&seen_seq) {
+            needed_rids.insert(seen_seq, rid);
+        }
+    }
+    if compact && !needed_seqs.is_empty() {
+        // Every referenced node `src` must exist in `seen`.
+        return Err(Error::Decode);
+    }
+    if last_seq.is_some_and(|s| s > header.seq) {
+        return Err(Error::Decode);
+    }
+    if r.u8()? != SECTION_COUNTERS {
+        return Err(Error::Decode);
+    }
+    let n_counters = r.count(MIN_COUNTER_BYTES)?;
+    r.take(n_counters * MIN_COUNTER_BYTES)?;
+    r.done()?;
+    Ok((header, needed_rids))
+}
+
+/// Streaming section-by-section decoder for `STATE_VERSION = 1` checkpoint bytes.
+pub struct CheckpointStreamDecoder<'a> {
+    r: Reader<'a>,
+    header: CheckpointHeader,
+}
+
+impl<'a> CheckpointStreamDecoder<'a> {
+    pub fn new(plain: &'a [u8]) -> Result<Self> {
+        let mut r = Reader {
+            input: plain,
+            at: 0,
+        };
+        if r.u8()? != STATE_VERSION {
+            return Err(Error::Invalid("checkpoint state version"));
+        }
+        if r.u32()? != REDUCER_VERSION {
+            return Err(Error::Invalid("checkpoint reducer version"));
+        }
+        let header = CheckpointHeader {
+            seq: r.u64()?,
+            vault: r.id()?,
+            prefix: r.hash()?,
+            header_digest: r.hash()?,
+        };
+        Ok(Self { r, header })
+    }
+
+    pub fn header(&self) -> &CheckpointHeader {
+        &self.header
+    }
+
+    pub fn read_nodes<E: From<Error>>(
+        &mut self,
+        mut on_node: impl FnMut(CheckpointNode) -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        if self.r.u8()? != SECTION_NODES {
+            return Err(Error::Decode.into());
+        }
+        let n = self.r.count(MIN_NODE_BYTES)?;
+        for _ in 0..n {
+            let id = self.r.id()?;
+            let parent = self.r.id()?;
+            let name = self.r.str()?;
+            let display = self.r.str()?;
+            let kind = match self.r.u8()? {
+                1 => crate::NodeKind::Dir,
+                2 => crate::NodeKind::File,
+                _ => return Err(Error::Decode.into()),
+            };
+            let mtime_ms = self.r.i64()?;
+            let row_seq = self.r.u64()?;
+            let created_seq = self.r.u64()?;
+            let removed = bool_at_least(self.r.u8()?)?;
+            let visible = bool_at_least(self.r.u8()?)?;
+            let src = match self.r.u8()? {
+                0 => None,
+                1 => Some((self.r.u64()?, self.r.u32()?)),
+                _ => return Err(Error::Decode.into()),
+            };
+            let size = self.r.u64()?;
+            let mime = self.r.str()?;
+            let width = self.r.u32()?;
+            let height = self.r.u32()?;
+            let duration_ms = self.r.u64()?;
+            let taken_at_ms = self.r.i64()?;
+            let thumb = match self.r.u8()? {
+                0 => None,
+                1 => Some(self.r.hash()?),
+                _ => return Err(Error::Decode.into()),
+            };
+            on_node(CheckpointNode {
+                id,
+                parent,
+                name,
+                display,
+                kind,
+                mtime_ms,
+                seq: row_seq,
+                created_seq,
+                removed,
+                visible,
+                src,
+                size,
+                mime,
+                width,
+                height,
+                duration_ms,
+                taken_at_ms,
+                thumb,
+            })?;
+        }
+        Ok(n)
+    }
+
+    pub fn read_chunks<E: From<Error>>(
+        &mut self,
+        mut on_chunk: impl FnMut(CheckpointChunk) -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        if self.r.u8()? != SECTION_CHUNKS {
+            return Err(Error::Decode.into());
+        }
+        let n = self.r.count(MIN_CHUNK_BYTES)?;
+        for _ in 0..n {
+            let node = self.r.id()?;
+            let idx = self.r.u32()?;
+            let blob = self.r.hash()?;
+            let plain_len = self.r.u64()?;
+            on_chunk(CheckpointChunk {
+                node,
+                idx,
+                blob,
+                plain_len,
+            })?;
+        }
+        Ok(n)
+    }
+
+    pub fn read_seen<E: From<Error>>(
+        &mut self,
+        mut on_seen: impl FnMut(u64, Id, Option<&'a [u8]>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        if self.r.u8()? != SECTION_SEEN {
+            return Err(Error::Decode.into());
+        }
+        let n = self.r.count(MIN_SEEN_BYTES)?;
+        for _ in 0..n {
+            let seen_seq = self.r.u64()?;
+            let rid = self.r.id()?;
+            let payload = match self.r.u8()? {
+                0 => None,
+                1 => Some(self.r.bytes()?),
+                _ => return Err(Error::Decode.into()),
+            };
+            on_seen(seen_seq, rid, payload)?;
+        }
+        Ok(n)
+    }
+
+    pub fn read_counters<E: From<Error>>(
+        &mut self,
+        mut on_counter: impl FnMut(CheckpointCounter) -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        if self.r.u8()? != SECTION_COUNTERS {
+            return Err(Error::Decode.into());
+        }
+        let n = self.r.count(MIN_COUNTER_BYTES)?;
+        for _ in 0..n {
+            let device = self.r.id()?;
+            let highest = self.r.u64()?;
+            on_counter(CheckpointCounter { device, highest })?;
+        }
+        Ok(n)
+    }
+
+    pub fn finish(self) -> Result<()> {
+        self.r.done()
+    }
+}
+
 /// Encode the state for sealing. The encoding is deterministic for equal states.
 pub fn encode_state(state: &CheckpointState) -> Vec<u8> {
     encode_rows(state, true)

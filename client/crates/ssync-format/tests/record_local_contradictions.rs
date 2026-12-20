@@ -21,7 +21,7 @@ fn put(kind: NodeKind) -> Op {
             chunk_ids: vec![3; 32],
             thumb: None,
             media: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     })
 }

@@ -9,6 +9,7 @@ let package = Package(
         .executable(name: "setup-cooldown-probe", targets: ["SetupCooldownProbe"]),
         .executable(name: "ssync-video-thumb", targets: ["SsyncVideoThumb"]),
         .library(name: "SsyncMacCore", targets: ["SsyncMacCore"]),
+        .library(name: "SsyncFileProvider", targets: ["SsyncFileProvider"]),
     ],
     targets: [
         .target(
@@ -18,6 +19,14 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
+            ]
+        ),
+        .target(
+            name: "SsyncFileProvider",
+            dependencies: ["SsyncMacCore"],
+            linkerSettings: [
+                .linkedFramework("FileProvider"),
+                .linkedFramework("UniformTypeIdentifiers"),
             ]
         ),
         .executableTarget(
@@ -48,7 +57,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SsyncMacCoreTests",
-            dependencies: ["SsyncMacCore"]
+            dependencies: ["SsyncMacCore", "SsyncFileProvider"]
         ),
     ],
     swiftLanguageModes: [.v6]

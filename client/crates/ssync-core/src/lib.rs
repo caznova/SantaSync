@@ -20,11 +20,12 @@ pub use browse::{ChildCursor, Page, SearchCursor};
 mod checkpoint;
 pub use checkpoint::{
     CheckpointPublishError, GcCandidate, GcInspection, GcLivePreview, GcMismatchedRecord,
-    GcPendingSnapshot, GcReport, PublishOutcome,
+    GcPendingSnapshot, GcReport, GcSweepOutcome, GcSweepReport, PublishOutcome,
 };
-// Storage-extension wire types the app surface reads. `GcMode::Sweep` is
-// display-only: no client code path can turn it into a sweep request.
-pub use ssync_net::{GcMode, GcStatus, StorageFeatures};
+pub use ssync_net::{
+    GcMode, GcStatus, GcSweepReceipt, StorageFeatures, has_embedded_private_mtls,
+    private_mtls_default_url, private_mtls_hosts,
+};
 mod export;
 mod export_queue;
 pub use export_queue::{ExportJob, ExportKind};
@@ -90,6 +91,19 @@ pub struct Vault {
     queue_cleanup: Arc<Mutex<[Option<QueueCleanupDiagnostic>; 2]>>,
 }
 const STORE: &str = "store.db";
+
+/// Summary of an offline/local SQLCipher `store.db` compaction run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalCompactionReport {
+    /// Total on-disk bytes of `store.db` (+ `-wal` / `-shm`) before compaction.
+    pub bytes_before: u64,
+    /// Total on-disk bytes of `store.db` (+ `-wal` / `-shm`) after compaction.
+    pub bytes_after: u64,
+    /// Physical disk bytes reclaimed (`bytes_before.saturating_sub(bytes_after)`).
+    pub reclaimed_bytes: u64,
+    /// Orphaned encrypted frame payloads (`seen.payload` + `version_frames`) pruned.
+    pub pruned_frames: u64,
+}
 /// Per-connection settings. WAL mode is persistent and already set after creation.
 const CONNECTION: &str = "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=16777216; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA cache_size=-65536;";
 const HEADER: &str = "header";
@@ -1491,6 +1505,87 @@ impl Vault {
             .lock()
             .ok()
             .and_then(|mut slots| slots[Self::queue_cleanup_slot(queue)].take())
+    }
+
+    /// Prune orphaned local frame payloads (`seen.payload`, `version_frames`, `version_blobs`,
+    /// `upload_fingerprints`), merge fragmented FTS5 trigram segments, checkpoint WAL, and run
+    /// SQLCipher `VACUUM` on `store.db` under exclusive writer + reader quiescence.
+    /// Zero live data, version history entries, or remote state is deleted.
+    pub fn compact_local_store(&self) -> Result<LocalCompactionReport> {
+        let _lane = self.lane()?;
+        let mut g = loop {
+            let g = self.unlocked()?;
+            if !g.queries.has_busy() {
+                g.queries.drain_idle_for_vacuum();
+                break g;
+            }
+            let pool = g.queries.clone();
+            drop(g);
+            pool.wait();
+        };
+
+        let store_bytes = |base: &Path| -> u64 {
+            ["", "-wal", "-shm", "-journal"]
+                .into_iter()
+                .map(|suffix| {
+                    let mut os = base.as_os_str().to_os_string();
+                    os.push(suffix);
+                    fs::metadata(PathBuf::from(os)).map_or(0, |m| m.len())
+                })
+                .sum()
+        };
+
+        let bytes_before = store_bytes(&g.index_path);
+        let mut pruned_frames = 0u64;
+        {
+            let tx = g.db.transaction()?;
+            pruned_frames += tx.execute(
+                "UPDATE seen SET payload=NULL WHERE payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM nodes WHERE src=seen.seq)",
+                [],
+            )? as u64;
+            if history::has_history_tables(&tx)? {
+                pruned_frames += tx.execute(
+                    "DELETE FROM version_frames WHERE seq NOT IN (SELECT DISTINCT src_seq FROM node_versions WHERE kind=2)",
+                    [],
+                )? as u64;
+                if history::has_version_blobs_table(&tx)? {
+                    tx.execute(
+                        "DELETE FROM version_blobs WHERE NOT EXISTS (
+                            SELECT 1 FROM node_versions v
+                            WHERE v.node = version_blobs.node AND v.ver_seq = version_blobs.ver_seq
+                         )",
+                        [],
+                    )?;
+                }
+            }
+            let has_fp: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='upload_fingerprints')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_fp {
+                tx.execute(
+                    "DELETE FROM upload_fingerprints WHERE NOT EXISTS (
+                        SELECT 1 FROM nodes n WHERE n.id = upload_fingerprints.node AND n.seq = upload_fingerprints.seq AND n.visible = 1
+                     )",
+                    [],
+                )?;
+            }
+            tx.execute("INSERT INTO names(names) VALUES('optimize')", [])?;
+            tx.commit()?;
+        }
+        g.db.execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE);
+             VACUUM;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )?;
+        let bytes_after = store_bytes(&g.index_path);
+        Ok(LocalCompactionReport {
+            bytes_before,
+            bytes_after,
+            reclaimed_bytes: bytes_before.saturating_sub(bytes_after),
+            pruned_frames,
+        })
     }
 }
 

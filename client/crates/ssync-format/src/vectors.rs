@@ -74,7 +74,7 @@ pub(crate) fn sample_record() -> LogRecord {
                 duration_ms: 0,
                 taken_at_ms: 1_699_999_999_000,
             }),
-        }),
+         chunk_lengths: Vec::new() }),
     };
     LogRecord {
         device_id: seq_bytes::<16>(0x90).to_vec(),

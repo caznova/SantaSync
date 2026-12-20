@@ -123,7 +123,7 @@ fn put() -> PutNode {
         chunk_key_slots: vec![1],
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     PutNode {
         id: vec![1; 16],
         parent_id: vec![0; 16],

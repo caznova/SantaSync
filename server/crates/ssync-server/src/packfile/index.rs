@@ -29,6 +29,8 @@ const LINE_CAP: usize = 4096;
 pub(crate) struct IndexScan {
     reader: BufReader<File>,
     rows: VecDeque<(Id, Location)>,
+    verified_bytes: u64,
+    verified_blocks: u64,
 }
 
 fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> anyhow::Result<usize> {
@@ -79,6 +81,8 @@ impl IndexScan {
         Ok(Self {
             reader,
             rows: VecDeque::new(),
+            verified_bytes: HEADER.len() as u64,
+            verified_blocks: 0,
         })
     }
 
@@ -88,7 +92,14 @@ impl IndexScan {
         Ok(Self {
             reader: BufReader::with_capacity(16 * 1024, file),
             rows: VecDeque::new(),
+            verified_bytes: offset,
+            verified_blocks: 0,
         })
+    }
+
+    /// Verified `(byte_length, block_count)` consumed so far.
+    pub(crate) fn verified_progress(&self) -> (u64, u64) {
+        (self.verified_bytes, self.verified_blocks)
     }
 
     /// Next row in pack order. `Ok(None)` only after a complete block at EOF.
@@ -125,6 +136,8 @@ impl IndexScan {
                     blake3::hash(&block).to_hex().as_str() == digest,
                     "pack index block checksum mismatch"
                 );
+                self.verified_bytes += (block.len() + n) as u64;
+                self.verified_blocks += 1;
                 return Ok(true);
             }
             anyhow::ensure!(self.rows.len() < BLOCK_ROWS, "oversized pack index block");

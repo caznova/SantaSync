@@ -553,11 +553,7 @@ impl Vault {
                 file: v.file.clone(),
             }
         };
-        let count = fmt::blob::chunk_count_for_version(
-            version.file.size,
-            version.file.chunk_size,
-            version.file.format_version,
-        )?;
+        let count = version.file.chunk_count()?;
         let mut staged = entry.staged;
         let mut existing = None;
         if let Some(id) = entry.staged_id {

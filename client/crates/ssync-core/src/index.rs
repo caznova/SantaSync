@@ -281,20 +281,10 @@ fn write_fields(
     Ok(())
 }
 fn write_chunks(stmt: &mut rusqlite::Statement<'_>, node: &Id, file: &FileInfo) -> Result<()> {
-    // The op already passed the reducer's manifest checks, so the chunk size is within the
-    // range of its format version (v2: up to 16 MiB, beyond the v1-only helper).
+    // The op already passed the reducer's manifest checks, so each chunk length is valid
+    // under its format version (v1/v2 fixed chunks or v3 variable FastCDC chunks).
     for (i, id) in file.chunk_ids.as_chunks::<32>().0.iter().enumerate() {
-        stmt.execute(params![
-            node,
-            i,
-            id,
-            fmt::blob::chunk_len_for_version(
-                file.size,
-                file.chunk_size,
-                i as u64,
-                file.format_version
-            )?
-        ])?;
+        stmt.execute(params![node, i, id, file.chunk_len(i as u64)?])?;
     }
     Ok(())
 }

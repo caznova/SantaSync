@@ -2,13 +2,18 @@ using System.Text.Json;
 
 namespace SsyncWinCore;
 
-public enum MountMode { Drive, Folder }
+public enum MountMode { Drive, Folder, CloudFiles }
 public enum ConflictPolicy { Skip, Overwrite, KeepBoth }
 public enum SortKey { Name, Mtime, Size, TakenAt }
 
 public static class WireNames
 {
-    public static string Of(MountMode m) => m == MountMode.Drive ? "drive" : "folder";
+    public static string Of(MountMode m) => m switch
+    {
+        MountMode.Drive => "drive",
+        MountMode.CloudFiles => "cfapi",
+        _ => "folder",
+    };
     public static string Of(ConflictPolicy p) => p switch { ConflictPolicy.Skip => "skip", ConflictPolicy.Overwrite => "overwrite", _ => "keep_both" };
     public static string Of(SortKey s) => s switch { SortKey.Name => "name", SortKey.Mtime => "mtime", SortKey.Size => "size", _ => "taken_at" };
 }

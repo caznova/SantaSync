@@ -163,7 +163,7 @@ fn map_gc_err(e: GcFault) -> Error {
 }
 
 fn status_json(s: &PlanStatus) -> Value {
-    json!({
+    let mut obj = json!({
         "plan": s.plan,
         "state": s.state.name(),
         "head": s.head,
@@ -176,7 +176,12 @@ fn status_json(s: &PlanStatus) -> Value {
         "not_before": s.not_before,
         "expires_at": s.expires_at,
         "manifest_digest": s.manifest_digest,
-    })
+    });
+    if let Some((reclaimed_ids, reclaimed_bytes)) = s.reclaimed {
+        obj["reclaimed_ids"] = json!(reclaimed_ids);
+        obj["reclaimed_bytes"] = json!(reclaimed_bytes);
+    }
+    obj
 }
 
 fn status_response(status: PlanStatus, etag: String) -> Response {
@@ -530,9 +535,9 @@ pub(super) async fn sweep_plan(
     // never enters the GC decision. The guard is held through the sweep,
     // so reload drain observes completion.
     let _entered = identity.try_enter().ok_or(Error::Unauthorized)?;
-    let receipt = app
+    let stage = app
         .gc
-        .sweep(
+        .authorize_physical_sweep(
             &plan_id,
             &if_match,
             &req.manifest_digest,
@@ -540,5 +545,17 @@ pub(super) async fn sweep_plan(
             app.active.get(),
         )
         .map_err(map_gc_err)?;
+    let receipt = match stage {
+        crate::gc::PhysicalSweepStage::Replay(r) => r,
+        crate::gc::PhysicalSweepStage::Execute(manifest_path) => {
+            let blobs = app.blobs.clone();
+            let reclaimed = crate::storage_job(move || blobs.reclaim_gc_manifest(&manifest_path))
+                .await
+                .map_err(|_| Error::Internal)??;
+            app.gc
+                .commit_physical_sweep(&plan_id, &if_match, &req.request_id, reclaimed)
+                .map_err(map_gc_err)?
+        }
+    };
     Ok(status_response(receipt.status, receipt.etag))
 }

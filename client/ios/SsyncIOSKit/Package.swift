@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "SsyncBindings", targets: ["SsyncBindings"]),
         .library(name: "SsyncIOSCore", targets: ["SsyncIOSCore"]),
+        .library(name: "SsyncIOSFileProvider", targets: ["SsyncIOSFileProvider"]),
     ],
     targets: [
         .binaryTarget(name: "SsyncIOSFFI", path: "../build/SsyncIOSFFI.xcframework"),
@@ -17,12 +18,15 @@ let package = Package(
                 swiftSettings: [.swiftLanguageMode(.v6)],
                 linkerSettings: [.linkedFramework("Security"), .linkedFramework("LocalAuthentication"),
                                  .linkedFramework("AVFoundation"), .linkedFramework("PDFKit")]),
+        .target(name: "SsyncIOSFileProvider", dependencies: ["SsyncIOSCore"],
+                swiftSettings: [.swiftLanguageMode(.v6)],
+                linkerSettings: [.linkedFramework("FileProvider"), .linkedFramework("UniformTypeIdentifiers")]),
         .target(name: "SsyncIOSFake", dependencies: ["SsyncIOSCore"],
                 swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "SsyncBindingsSmokeTests", dependencies: ["SsyncBindings", "SsyncIOSCore"],
                     swiftSettings: [.swiftLanguageMode(.v6)]),
         .executableTarget(name: "SsyncRecoveryProbe", dependencies: ["SsyncIOSCore"]),
-        .testTarget(name: "SsyncIOSCoreTests", dependencies: ["SsyncBindings", "SsyncIOSCore", "SsyncIOSFake", "SsyncRecoveryProbe"],
+        .testTarget(name: "SsyncIOSCoreTests", dependencies: ["SsyncBindings", "SsyncIOSCore", "SsyncIOSFileProvider", "SsyncIOSFake", "SsyncRecoveryProbe"],
                     resources: [.copy("MediaFixtures"), .copy("FixtureRelay.py")],
                     swiftSettings: [.swiftLanguageMode(.v6)]),
     ]

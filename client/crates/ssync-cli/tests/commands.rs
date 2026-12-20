@@ -741,7 +741,7 @@ fn a_taken_id_suffix_is_a_local_failure_and_restore_continues() {
                     chunk_ids: vec![],
                     thumb: None,
                     media: None,
-                }),
+                 chunk_lengths: Vec::new() }),
                 ..Default::default()
             })
         })
@@ -1876,7 +1876,7 @@ fn deep_verify_reports_authenticated_empty_thumbnail() {
             }),
             chunk_ids: vec![],
             media: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     });
     let h = lab.header();
@@ -2199,7 +2199,7 @@ fn deep_verify_opens_v2_chunks_under_their_key_slots() {
                 chunk_ids,
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         }));
     }
@@ -2586,7 +2586,7 @@ fn deep_500k_scan_and_replay_rss() {
                     chunk_ids: vec![],
                     thumb: None,
                     media: None,
-                }),
+                 chunk_lengths: Vec::new() }),
                 ..Default::default()
             }));
         }

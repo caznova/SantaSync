@@ -14,6 +14,7 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         versionCode = 1
         versionName = "0.1.0"
+        resValue("string", "private_default_server_url", System.getenv("SSYNC_PRIVATE_DEFAULT_URL") ?: "")
     }
     buildTypes {
         create("demo") {
@@ -32,7 +33,7 @@ android {
             getByName(set).resources.directories.add("src/fake/resources")
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; resValues = true }
     testOptions { unitTests.isReturnDefaultValues = true }
     lint { warningsAsErrors = false; abortOnError = true }
     compileOptions {

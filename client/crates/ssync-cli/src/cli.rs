@@ -23,12 +23,26 @@ pub struct Cli {
 
 #[derive(Args)]
 pub struct Endpoint {
-    #[arg(long, value_name = "URL")]
+    #[arg(
+        long,
+        value_name = "URL",
+        default_value_if(
+            "token_file",
+            clap::builder::ArgPredicate::IsPresent,
+            ssync_core::private_mtls_default_url()
+        )
+    )]
     pub server: String,
     #[arg(long, value_name = "FILE")]
     pub token_file: PathBuf,
     #[arg(long, default_value = "ssync", value_name = "NAME")]
     pub device_name: String,
+}
+
+impl Endpoint {
+    pub fn resolved_server(&self) -> &str {
+        &self.server
+    }
 }
 
 #[derive(Subcommand)]
@@ -103,13 +117,24 @@ pub enum Command {
         #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=3600))]
         interval: u64,
     },
-    /// Inspect or declare a zero-knowledge garbage collection plan (no deletion).
+    /// Inspect, declare, or execute a zero-knowledge garbage collection plan.
     Gc {
         #[command(subcommand)]
         action: Option<GcAction>,
     },
+    /// Mount an encrypted vault directory via FUSE (`/dev/fuse` on Linux).
+    Mount {
+        #[arg(default_value = "/")]
+        remote_path: String,
+        mountpoint: PathBuf,
+        /// Mount the vault read-only.
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Publish an encrypted checkpoint after verifying the complete log.
     Checkpoint,
+    /// Prune orphaned local history/source payloads, optimize FTS5, and VACUUM SQLCipher store.db.
+    Compact,
     /// Authenticate and hash all live file contents, or show server scrub status.
     Scrub {
         #[arg(long)]
@@ -162,11 +187,22 @@ pub enum GcAction {
     /// Show the local live catalog summary without publishing a plan.
     Preview,
     /// Sync and declare a new plan without reclaiming anything.
-    Plan,
+    Plan {
+        /// Declare full `history-and-reservations` coverage (Trash + Version History + queue) for physical sweep.
+        #[arg(long)]
+        for_sweep: bool,
+    },
     /// Display the frozen plan identity if a declaration can be retried.
     Pending,
     /// Retry exactly the identified frozen declaration.
     Retry { manifest: String, request: String },
+    /// Declare (or target an existing `--plan` + `--manifest-digest`) and physically sweep unreferenced server blobs.
+    Sweep {
+        #[arg(long, requires = "manifest_digest")]
+        plan: Option<String>,
+        #[arg(long, requires = "plan")]
+        manifest_digest: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

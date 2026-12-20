@@ -10,8 +10,10 @@
 use super::*;
 use ssync_format::{
     self as fmt,
-    checkpoint::{self as ck, CheckpointState, REDUCER_VERSION},
+    checkpoint::{self as ck, REDUCER_VERSION},
 };
+#[cfg(test)]
+use ssync_format::checkpoint::CheckpointState;
 use ssync_net::StorageFeatures;
 
 /// Highest number of candidate entries kept verbatim for display. The count
@@ -240,6 +242,40 @@ pub enum GcInspection {
     Done(GcReport),
 }
 
+/// Completion receipt of an authorized physical GC sweep (`POST /v2/gc/plans/{id}/sweep`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GcSweepReport {
+    pub plan: String,
+    pub manifest_digest: String,
+    pub request_id: String,
+    pub etag: String,
+    pub head: u64,
+    pub declared_ids: u64,
+    pub reclaimed_ids: u64,
+    pub reclaimed_bytes: u64,
+}
+
+/// Outcome of a physical GC sweep operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GcSweepOutcome {
+    /// The remote does not support GC or physical sweep (`gc != "sweep"`).
+    Unsupported,
+    /// An empty vault (`cursor == 0`) or local catalog is behind remote log head.
+    NotCurrent,
+    /// The plan sealed cleanly, but the server has not yet authorized physical sweep
+    /// (e.g. `grace_pending`, `legacy_v1`, `sweep_disabled`, `unsafe_coverage`, or `stale`).
+    NotSweepable {
+        plan: String,
+        manifest_digest: Option<String>,
+        reason: Option<String>,
+        not_before: Option<u64>,
+        candidate_count: u64,
+        candidate_bytes: u64,
+    },
+    /// Physical sweep succeeded (or replayed idempotently).
+    Swept(GcSweepReport),
+}
+
 /// Result of a validated bootstrap attempt. `head` is the sequence the live
 /// catalog was installed at (checkpoint sequence plus the whole tail replay);
 /// the counters and warnings cover exactly the tail replay.
@@ -252,14 +288,11 @@ pub(super) struct Bootstrap {
 }
 
 /// A full-log replay in a private scratch catalog: the verified history, its
-/// prefix digest, and the exact reducer output at the head.
+/// prefix digest, and the pre-checked streaming size budget `(compact, (rows_len, full_len))`.
 struct Replay {
     head: u64,
     chain: fmt::Hash,
-    /// `None`: the replayed catalog is over the row budget and was never
-    /// materialized.
-    state: Option<CheckpointState>,
-    compact: bool,
+    encoding: Option<(bool, (u64, u64))>,
     attempt: Attempt,
 }
 
@@ -351,40 +384,32 @@ impl Drop for Attempt {
     }
 }
 
-struct SourceFrames<'a> {
-    rows: &'a mut [ck::CheckpointSeen],
-    pending: std::collections::BTreeSet<u64>,
+struct SourceFrames {
+    needed: std::collections::BTreeMap<u64, fmt::Id>,
+    captured: std::collections::BTreeMap<u64, Vec<u8>>,
     bytes: usize,
 }
-impl<'a> SourceFrames<'a> {
-    fn new(state: &'a mut CheckpointState, compact: bool) -> Option<Self> {
-        let mut pending = std::collections::BTreeSet::new();
-        if compact {
-            if state.seen.windows(2).any(|p| p[0].seq >= p[1].seq) {
-                return None;
-            }
-            pending.extend(state.nodes.iter().filter_map(|n| n.src.map(|(seq, _)| seq)));
-        }
-        Some(Self {
-            rows: &mut state.seen,
-            pending,
+impl SourceFrames {
+    fn new(needed: std::collections::BTreeMap<u64, fmt::Id>) -> Self {
+        Self {
+            needed,
+            captured: std::collections::BTreeMap::new(),
             bytes: 0,
-        })
+        }
     }
 
     fn capture(&mut self, entry: ssync_net::LogEntry) -> Option<()> {
-        if !self.pending.remove(&entry.seq) {
+        let Some(expected_rid) = self.needed.remove(&entry.seq) else {
             return Some(());
+        };
+        if expected_rid != entry.record_id {
+            return None;
         }
         self.bytes = self.bytes.checked_add(entry.payload.len())?;
         if self.bytes > ck::MAX_COMPACT_PLAINTEXT {
             return None;
         }
-        let row = self.rows.binary_search_by_key(&entry.seq, |r| r.seq).ok()?;
-        if self.rows[row].rid != entry.record_id {
-            return None;
-        }
-        self.rows[row].payload = Some(entry.payload);
+        self.captured.insert(entry.seq, entry.payload);
         Some(())
     }
 }
@@ -507,8 +532,7 @@ impl Vault {
         let Replay {
             head,
             chain,
-            state: sealed_state,
-            compact,
+            encoding: replay_encoding,
             mut attempt,
         } = replayed;
         // An empty log has no state worth sealing.
@@ -524,8 +548,8 @@ impl Vault {
             return Ok(Ok(PublishOutcome::NotCurrent));
         }
         // Equal cursor is not history equality: the live catalog must be the
-        // very state the verified prefix reduces to. A divergence means this
-        // device's catalog cannot vouch for the history it claims.
+        // very state the verified prefix reduces to. Compare cursor-to-cursor
+        // across all four state tables without materializing `CheckpointState`.
         let header = {
             let g = self.resume(request)?;
             g.0.configured.clone().ok_or(SsyncError::NotConfigured)?
@@ -548,52 +572,55 @@ impl Vault {
                     return Err(SsyncError::Cancelled);
                 }
                 let scratch = attempt.connection();
-                let Some(state) = &sealed_state else {
-                    for sql in STATE_ROWS {
-                        if !same_rows(&disk.db, scratch, sql, stop)? {
-                            return Ok(false);
-                        }
+                for sql in STATE_ROWS {
+                    if !same_rows(&disk.db, scratch, sql, stop)? {
+                        return Ok(false);
                     }
-                    return Ok(true);
-                };
-                Ok(
-                    state_matches(&disk.db, header_digest, chain, vault, state, !compact, stop)?
-                        && (!compact || same_rows(&disk.db, scratch, STATE_ROWS[2], stop)?),
-                )
+                }
+                Ok(true)
             },
             |_, value| Ok(value),
         )?;
-        drop(attempt);
         if !matches {
+            drop(attempt);
             tracing::warn!(
                 head,
                 "catalog diverged from the verified prefix; refusing to publish"
             );
             return Ok(Ok(PublishOutcome::Diverged));
         }
-        let Some(sealed_state) = sealed_state else {
+        let Some((compact, (rows_len, full_len))) = replay_encoding else {
+            drop(attempt);
             return Ok(Ok(PublishOutcome::TooLarge));
         };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let ck_header = ck::CheckpointHeader {
+            seq: head,
+            vault,
+            prefix: chain,
+            header_digest,
+        };
+        let capacity = (if compact { rows_len } else { full_len }) as usize;
+        let encoded =
+            encode_db_state_streaming(attempt.connection(), ck_header, compact, capacity, &stop)?;
+        // Drop and unlink the scratch SQLCipher DB before allocating ciphertext for sealing.
+        drop(attempt);
+        let Some(encoded) = encoded else {
+            return Ok(Ok(PublishOutcome::TooLarge));
+        };
+        if encoded.len() as u64 + ck::ENVELOPE_OVERHEAD > max {
+            return Ok(Ok(PublishOutcome::TooLarge));
+        }
         let sealed = {
-            let encoded = if compact {
-                let Some(encoded) = ck::encode_compact_state(&sealed_state)? else {
-                    return Ok(Ok(PublishOutcome::TooLarge));
-                };
-                encoded
-            } else {
-                Zeroizing::new(ck::encode_state(&sealed_state))
-            };
-            if encoded.len() as u64 + ck::ENVELOPE_OVERHEAD > max {
-                return Ok(Ok(PublishOutcome::TooLarge));
-            }
             let key = {
                 let g = self.resume(request)?;
                 g.master()?.checkpoint_key()
             };
-            let aad = ck::envelope_aad(&vault, sealed_state.seq, &chain, &header_digest);
+            let aad = ck::envelope_aad(&vault, head, &chain, &header_digest);
             ck::seal(&key, &aad, &encoded)?
         };
-        self.store_publication(request, sealed_state.seq, &chain, sealed)
+        drop(encoded);
+        self.store_publication(request, head, &chain, sealed)
     }
 
     /// CAS publication against the server slot, resolving every ambiguous
@@ -702,17 +729,15 @@ impl Vault {
     /// sealed state over it.
     fn replay_verified_prefix(&self, request: &Request, max: u64) -> Result<Option<Replay>> {
         let check = || self.resume(request).map(drop);
-        let (key, vault, header, queries, data) = {
+        let (key, vault, queries, data) = {
             let g = self.resume(request)?;
             (
                 g.master()?.log_key(),
                 *g.header()?.vault_id(),
-                g.0.configured.clone().ok_or(SsyncError::NotConfigured)?,
                 g.queries.clone(),
                 g.0.data.clone(),
             )
         };
-        let header_digest = *blake3::hash(&header).as_bytes();
         // The scratch attempt owns its connection and removes its file on
         // every path out, including cancellation and transport failure.
         let local = {
@@ -755,22 +780,16 @@ impl Vault {
                 chain = next_chain;
                 after = at;
                 if after == head {
-                    let compact = encoding(encoded_lens(db)?, max);
-                    let state = match compact {
-                        Some(compact) => {
-                            scan_state(db, header_digest, chain, vault, None, !compact, &stop)?
-                        }
-                        None => None,
-                    };
-                    return Ok(Some((head, chain, state, compact == Some(true))));
+                    let lens = encoded_lens(db)?;
+                    let enc = encoding(lens, max).and_then(|c| lens.map(|l| (c, l)));
+                    return Ok(Some((head, chain, enc)));
                 }
             }
         })();
-        Ok(result?.map(|(head, chain, state, compact)| Replay {
+        Ok(result?.map(|(head, chain, encoding)| Replay {
             head,
             chain,
-            state,
-            compact,
+            encoding,
             attempt,
         }))
     }
@@ -787,7 +806,7 @@ impl Vault {
         vault: &ssync_format::Id,
         seq: u64,
         mut page: ssync_net::LogPage,
-        mut sources: SourceFrames<'_>,
+        sources: &mut SourceFrames,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Option<fmt::Hash>> {
         let mut after: u64 = 0;
@@ -816,7 +835,7 @@ impl Vault {
                     return Ok(None);
                 }
                 if after == seq {
-                    return Ok(sources.pending.is_empty().then_some(chain));
+                    return Ok(sources.needed.is_empty().then_some(chain));
                 }
             }
             page = self.remote_read(check, || {
@@ -893,17 +912,20 @@ impl Vault {
             Ok(plain) => plain,
             Err(_) => return Ok(None),
         };
-        let (mut state, compact) = match ck::decode_bootstrap_state(&opened) {
-            Ok(state) => state,
-            // Unsupported version or reducer: a clean fallback, never an error.
+        let (plain, compact) = match ck::unwrap_bootstrap_plaintext(opened) {
+            Ok(unwrapped) => unwrapped,
+            // Unsupported version or damaged zstd frame: clean fallback, never an error.
+            Err(_) => return Ok(None),
+        };
+        let (ck_header, needed_sources) = match ck::inspect_checkpoint_stream(&plain, compact) {
+            Ok(inspected) => inspected,
             Err(_) => return Ok(None),
         };
         // The sealed state must independently repeat every binding.
-        if state.seq != tuple.seq
-            || state.vault != vault
-            || state.prefix != tuple.prefix
-            || state.header_digest != header_digest
-            || state.seen.last().is_some_and(|s| s.seq > state.seq)
+        if ck_header.seq != tuple.seq
+            || ck_header.vault != vault
+            || ck_header.prefix != tuple.prefix
+            || ck_header.header_digest != header_digest
         {
             return Ok(None);
         }
@@ -915,47 +937,50 @@ impl Vault {
                 .read_log(0, ssync_net::MAX_LOG_LIMIT, crate::index::LOG_PAGE_BYTES)
         })??;
         let first_head = first.head_seq;
-        if state.seq > first_head {
+        if ck_header.seq > first_head {
             return Ok(None);
         }
         // Bind the hint to *this* server's history: recompute the prefix
-        // digest through the sealed sequence over the served frames. Valid
-        // AEAD from the same vault and header at the same height on a
-        // different history fails right here.
+        // digest through the sealed sequence over the served frames.
         let log_key = {
             let g = self.resume(request)?;
             g.master()?.log_key()
         };
-        drop(opened);
-        let seq = state.seq;
-        let Some(sources) = SourceFrames::new(&mut state, compact) else {
-            return Ok(None);
+        let seq = ck_header.seq;
+        let mut sources = SourceFrames::new(needed_sources);
+        let mut chain = match self.prefix_through(
+            request,
+            &log_key,
+            &vault,
+            seq,
+            first,
+            &mut sources,
+            &check,
+        )? {
+            Some(chain) => chain,
+            None => return Ok(None),
         };
-        let mut chain =
-            match self.prefix_through(request, &log_key, &vault, seq, first, sources, &check)? {
-                Some(chain) => chain,
-                None => return Ok(None),
-            };
-        if chain != state.prefix {
+        if chain != ck_header.prefix {
             return Ok(None);
         }
+        let rehydrated = sources.captured;
         // Private attempt: install at S and replay the whole tail into the
         // scratch catalog. Any failure below discards it and falls back to a
         // clean full replay; the live store stays an empty catalog.
         let tail = self.remote_read(check, || {
             request.remote.read_log(
-                state.seq,
+                seq,
                 ssync_net::MAX_LOG_LIMIT,
                 crate::index::LOG_PAGE_BYTES,
             )
         })??;
-        if tail.head_seq < first_head || (tail.entries.is_empty() && tail.head_seq != state.seq) {
+        if tail.head_seq < first_head || (tail.entries.is_empty() && tail.head_seq != seq) {
             return Ok(None);
         }
         // A complete tail already in memory can be reduced in the very same
-        // live transaction as the checkpoint. No scratch catalog or second
-        // installation is needed, and a malformed final record rolls back both.
-        if tail.entries.last().map_or(state.seq, |entry| entry.seq) == tail.head_seq {
+        // live transaction as the checkpoint. Stream rows straight from `plain`
+        // into SQLite without materializing `CheckpointState`.
+        if tail.entries.last().map_or(seq, |entry| entry.seq) == tail.head_seq {
             let header = header_bytes.to_vec();
             let installed = self.work(
                 request,
@@ -966,16 +991,22 @@ impl Vault {
                     }
                     let tx = disk.db.transaction()?;
                     let staging = queries.staging();
-                    install_rows(&tx, &state, Counters::default(), stop)?;
+                    install_streamed_rows(
+                        &tx,
+                        &plain,
+                        &rehydrated,
+                        Counters::default(),
+                        stop,
+                    )?;
                     let (head, _, warnings) = if tail.entries.is_empty() {
-                        (state.seq, chain, Vec::new())
+                        (seq, chain, Vec::new())
                     } else {
                         crate::index::apply_in_transaction(
                             &tx,
                             &disk.index_path,
                             false,
                             tail,
-                            state.seq,
+                            seq,
                             &log_key,
                             vault,
                             stop,
@@ -1004,7 +1035,7 @@ impl Vault {
                 Err(e) => Err(e),
             };
         }
-        let (final_state, totals, warnings) = {
+        let (mut final_attempt, final_seq, totals, warnings) = {
             let (data, queries, local) = {
                 let g = self.resume(request)?;
                 (g.0.data.clone(), g.queries.clone(), g.master()?.local_key())
@@ -1018,11 +1049,17 @@ impl Vault {
             let path = attempt.path.clone();
             let db = attempt.connection();
             let installed = (|| {
-                install(db, &queries, &state, Counters::default(), &stop)?;
-                let mut after = state.seq;
-                // The scratch now holds these rows; free the decoded copy
-                // before the tail replay and the final read.
-                drop(state);
+                {
+                    let tx = db.transaction()?;
+                    let staging = queries.staging();
+                    install_streamed_rows(&tx, &plain, &rehydrated, Counters::default(), &stop)?;
+                    drop(staging);
+                    tx.commit()?;
+                }
+                // Free the plaintext buffer and rehydrated source map before tail replay.
+                drop(plain);
+                drop(rehydrated);
+                let mut after = seq;
                 let mut greatest = first_head;
                 let mut warnings = Vec::new();
                 let mut first_tail = Some(tail);
@@ -1044,12 +1081,7 @@ impl Vault {
                     let (at, tail_chain, page_warnings) = crate::index::apply_page(
                         db, &path, false, page, after, &log_key, vault, &queries, &stop, chain,
                     )?;
-                    // Warnings are reported by the caller after the install has
-                    // committed; the counters accumulate in the scratch config.
                     warnings.extend(page_warnings);
-                    // The final state binds the prefix through the tail head, not
-                    // just through the installed checkpoint (same chain threading
-                    // as the publisher's replay).
                     chain = tail_chain;
                     after = at;
                     greatest = greatest.max(head);
@@ -1061,7 +1093,8 @@ impl Vault {
                                 "checkpoint attempt state too large".into(),
                             ));
                         }
-                        let final_state = read_state(db, header_digest, chain, vault, &stop)?;
+                        let final_seq: u64 =
+                            db.query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
                         let totals =
                             db.query_row("SELECT applied,rejected,changed FROM config", [], |r| {
                                 Ok(Counters {
@@ -1070,27 +1103,22 @@ impl Vault {
                                     changed: r.get::<_, i64>(2)? != 0,
                                 })
                             })?;
-                        return Ok((final_state, totals, warnings));
+                        return Ok((final_seq, totals, warnings));
                     }
                 }
             })();
-            let (final_state, totals, warnings) = match installed {
+            let (final_seq, totals, warnings) = match installed {
                 Ok(ok) => ok,
-                // A semantic impossibility in the attempt is a fallback signal,
-                // never an error: the scratch file is discarded by `Attempt::drop`
-                // and the caller replays from zero.
                 Err(e) if bootstrap_fallback(&e) => {
                     tracing::warn!(%e, "checkpoint attempt failed; full replay");
                     return Ok(None);
                 }
-                // Transport failures and cancellation propagate after the scratch
-                // is dropped: the live store was never touched.
                 Err(e) => return Err(e),
             };
-            (final_state, totals, warnings)
+            (attempt, final_seq, totals, warnings)
         };
-        // The one live-store transaction: the validated final state replaces
-        // the empty catalog atomically, with the tail's reported counters.
+        // Stream rows cursor-to-cursor from `final_attempt` directly into the live
+        // store transaction without materializing `CheckpointState` in RAM.
         let header = header_bytes.to_vec();
         let installed = self.work(
             request,
@@ -1107,19 +1135,27 @@ impl Vault {
                         "catalog changed during bootstrap".into(),
                     ));
                 }
-                install(&mut disk.db, &queries, &final_state, totals.clone(), stop)
+                copy_catalog_rows(
+                    final_attempt.connection(),
+                    &mut disk.db,
+                    &queries,
+                    final_seq,
+                    totals.clone(),
+                    stop,
+                )
             },
             |_, ()| Ok(()),
         );
+        drop(final_attempt);
         match installed {
             Ok(()) => {
                 tracing::info!(
-                    head = final_state.seq,
+                    head = final_seq,
                     REDUCER_VERSION,
                     "checkpoint installed and tail replay validated"
                 );
                 Ok(Some(Bootstrap {
-                    head: final_state.seq,
+                    head: final_seq,
                     applied: totals.applied,
                     rejected: totals.rejected,
                     changed: totals.changed,
@@ -1886,6 +1922,257 @@ impl Vault {
         discard_exact(&context, &frozen)
     }
 
+    /// Declare a sweep-capable `history-and-reservations` GC plan covering:
+    /// - live catalog `chunks` (including `/.ssync-trash`) and `nodes.thumb`
+    /// - full retained `version_blobs` across live, Trashed, and Empty-Trashed nodes
+    /// - pending local upload queue reservations (`transfer_chunks.blob` and `blake3(transfer_jobs.thumb)`)
+    pub fn gc_declare_for_sweep(&self) -> Result<GcInspection> {
+        let _serial = self
+            .gc_declaration
+            .lock()
+            .map_err(|_| SsyncError::Io("GC declaration mutex poisoned".into()))?;
+        let request = self.unlocked()?.request()?;
+        let check_live = || self.resume(&request).map(drop);
+        let sleep = |delay| {
+            std::thread::sleep(delay);
+            Ok(())
+        };
+        let features = match self
+            .remote_read_backoff(check_live, sleep, || Ok(request.remote.storage_features()))?
+        {
+            Ok(f) => f,
+            Err(RemoteError::NotFound) => return Ok(GcInspection::Unsupported),
+            Err(e) => return Err(e.into()),
+        };
+        if features.gc.is_none() {
+            return Ok(GcInspection::Unsupported);
+        }
+        crate::history::ensure_history_complete_for_sweep(self, &request)?;
+        let context = self.gc_context(&request)?;
+        let cursor = context.cursor;
+        if cursor == 0 {
+            return Ok(GcInspection::NotCurrent);
+        }
+        let head = self.remote_read_backoff(check_live, sleep, || Ok(request.remote.log_head()))??;
+        if head != cursor {
+            return Ok(GcInspection::NotCurrent);
+        }
+        let retained_ids: Vec<fmt::Hash> = self.query_for(&request, |db, stop| {
+            let now_cursor: u64 = db.query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
+            if now_cursor != cursor {
+                return Err(SsyncError::Conflict(
+                    "catalog moved during GC sweep declaration".into(),
+                ));
+            }
+            collect_sweep_retained_ids(db, stop)
+        })?;
+        let check = || {
+            let g = self.resume(&request)?;
+            if g.cursor()? != cursor {
+                return Err(SsyncError::Conflict(
+                    "catalog moved during GC sweep declaration".into(),
+                ));
+            }
+            let header = g.0.configured.as_ref().ok_or(SsyncError::NotConfigured)?;
+            if blake3::hash(header).to_hex().to_string() != context.vault_etag {
+                return Err(SsyncError::Conflict(
+                    "vault header changed during GC sweep declaration".into(),
+                ));
+            }
+            Ok(())
+        };
+        let request_id = hex::encode(fmt::random_id()?);
+        let started = self.remote_read_backoff(check, sleep, || {
+            Ok(request.remote.gc_create_plan(
+                &request_id,
+                cursor,
+                &context.vault_etag,
+                "history-and-reservations",
+            ))
+        })??;
+        let plan = started.plan;
+        let mut hasher = blake3::Hasher::new();
+        for id in &retained_ids {
+            hasher.update(id);
+        }
+        let digest = hasher.finalize().to_hex().to_string();
+        let pages = retained_ids.len().div_ceil(GC_PAGE_IDS) as u64;
+        for (page_idx, chunk) in retained_ids.chunks(GC_PAGE_IDS).enumerate() {
+            self.remote_read_backoff(check, sleep, || {
+                Ok(request.remote.gc_put_marks(&plan, page_idx as u64, chunk))
+            })??;
+        }
+        let status = self.remote_read_backoff(check, sleep, || {
+            Ok(request
+                .remote
+                .gc_seal_plan(&plan, pages, retained_ids.len() as u64, &digest))
+        })??;
+        let mut candidates = Vec::new();
+        let mut count = 0u64;
+        let mut bytes = 0u64;
+        let mut after = None;
+        let mut truncated = false;
+        loop {
+            let page = self.remote_read_backoff(check, sleep, || {
+                Ok(request.remote.gc_candidates(&plan, after.as_deref(), 4096))
+            })??;
+            for (id, size) in page.items {
+                count += 1;
+                bytes += size;
+                if candidates.len() < DISPLAY_CANDIDATES {
+                    candidates.push(GcCandidate { id, bytes: size });
+                } else {
+                    truncated = true;
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        Ok(GcInspection::Done(GcReport {
+            plan,
+            manifest: digest.clone(),
+            request_id,
+            state: status.state.clone(),
+            head: cursor,
+            declared_ids: retained_ids.len() as u64,
+            pages,
+            digest,
+            status,
+            candidates,
+            candidate_count: count,
+            candidate_bytes: bytes,
+            candidates_truncated: truncated,
+        }))
+    }
+
+    /// Execute physical reclamation (`POST /v2/gc/plans/{id}/sweep`) for an already sealed
+    /// `history-and-reservations` plan identified by `(plan_id, manifest_digest)`.
+    pub fn gc_sweep_plan(
+        &self,
+        plan_id: &str,
+        manifest_digest: &str,
+        request_id: Option<&str>,
+    ) -> Result<GcSweepOutcome> {
+        let _serial = self
+            .gc_declaration
+            .lock()
+            .map_err(|_| SsyncError::Io("GC declaration mutex poisoned".into()))?;
+        let request = self.unlocked()?.request()?;
+        let check = || self.resume(&request).map(drop);
+        let sleep = |delay| {
+            std::thread::sleep(delay);
+            Ok(())
+        };
+        let features = match self
+            .remote_read_backoff(check, sleep, || Ok(request.remote.storage_features()))?
+        {
+            Ok(f) => f,
+            Err(RemoteError::NotFound) => return Ok(GcSweepOutcome::Unsupported),
+            Err(e) => return Err(e.into()),
+        };
+        if features.gc != Some(ssync_net::GcMode::Sweep) {
+            return Ok(GcSweepOutcome::Unsupported);
+        }
+        let req_id = match request_id {
+            Some(id) => id.to_owned(),
+            None => hex::encode(fmt::random_id()?),
+        };
+        let (status, etag) = self.remote_read_backoff(check, sleep, || {
+            Ok(request.remote.gc_plan_status_with_etag(plan_id))
+        })??;
+        if status.manifest_digest.as_deref() != Some(manifest_digest) {
+            return Err(SsyncError::Conflict(
+                "GC plan manifest digest does not match sealed server report".into(),
+            ));
+        }
+        if status.state == "done" {
+            return Ok(GcSweepOutcome::Swept(GcSweepReport {
+                plan: plan_id.to_owned(),
+                manifest_digest: manifest_digest.to_owned(),
+                request_id: req_id,
+                etag,
+                head: status.head,
+                declared_ids: status.marked_ids,
+                reclaimed_ids: 0,
+                reclaimed_bytes: 0,
+            }));
+        }
+        if !status.sweepable {
+            return Ok(GcSweepOutcome::NotSweepable {
+                plan: plan_id.to_owned(),
+                manifest_digest: status.manifest_digest,
+                reason: status.reason,
+                not_before: status.not_before,
+                candidate_count: status.candidate_ids.unwrap_or(0),
+                candidate_bytes: status.candidate_bytes.unwrap_or(0),
+            });
+        }
+        match request
+            .remote
+            .gc_sweep_plan(plan_id, &etag, manifest_digest, &req_id)
+        {
+            Ok(receipt) => Ok(GcSweepOutcome::Swept(GcSweepReport {
+                plan: plan_id.to_owned(),
+                manifest_digest: manifest_digest.to_owned(),
+                request_id: req_id,
+                etag: receipt.etag,
+                head: receipt.status.head,
+                declared_ids: receipt.status.marked_ids,
+                reclaimed_ids: receipt.reclaimed_ids,
+                reclaimed_bytes: receipt.reclaimed_bytes,
+            })),
+            Err(RemoteError::Conflict(code))
+                if matches!(
+                    code.as_str(),
+                    "grace_pending"
+                        | "sweep_disabled"
+                        | "unsafe_coverage"
+                        | "stale"
+                        | "expired"
+                ) =>
+            {
+                Ok(GcSweepOutcome::NotSweepable {
+                    plan: plan_id.to_owned(),
+                    manifest_digest: status.manifest_digest,
+                    reason: Some(code),
+                    not_before: status.not_before,
+                    candidate_count: status.candidate_ids.unwrap_or(0),
+                    candidate_bytes: status.candidate_bytes.unwrap_or(0),
+                })
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Declare a `history-and-reservations` GC plan and immediately execute physical sweep if the
+    /// server reports `sweepable = true` (e.g. when `--gc-grace 0` or grace has elapsed).
+    pub fn gc_declare_and_sweep(&self) -> Result<GcSweepOutcome> {
+        match self.gc_declare_for_sweep()? {
+            GcInspection::Unsupported => Ok(GcSweepOutcome::Unsupported),
+            GcInspection::NotCurrent => Ok(GcSweepOutcome::NotCurrent),
+            GcInspection::Done(report) => {
+                let Some(manifest_digest) = report.status.manifest_digest.clone() else {
+                    return Err(SsyncError::Protocol(
+                        "sealed GC plan missing manifest_digest".into(),
+                    ));
+                };
+                if !report.status.sweepable {
+                    return Ok(GcSweepOutcome::NotSweepable {
+                        plan: report.plan,
+                        manifest_digest: Some(manifest_digest),
+                        reason: report.status.reason,
+                        not_before: report.status.not_before,
+                        candidate_count: report.candidate_count,
+                        candidate_bytes: report.candidate_bytes,
+                    });
+                }
+                self.gc_sweep_plan(&report.plan, &manifest_digest, None)
+            }
+        }
+    }
+
     /// Freeze the declaration: the whole sorted live-id set and its identity
     /// in one journaled transaction inside the encrypted journal, gathered
     /// and written one bounded page at a time. Local disk work only, under
@@ -2033,6 +2320,76 @@ const GC_LIVE_PAGE_WITH_HISTORY: &str = "SELECT id FROM (
          UNION
          SELECT blob AS id FROM version_blobs WHERE blob > ?1
      ) ORDER BY id LIMIT ?2";
+
+fn collect_sweep_retained_ids(
+    db: &Connection,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<fmt::Hash>> {
+    let mut set = std::collections::BTreeSet::<fmt::Hash>::new();
+    let has_history = crate::history::has_version_blobs_table(db)?;
+    let sql = if has_history {
+        GC_LIVE_PAGE_WITH_HISTORY
+    } else {
+        GC_LIVE_PAGE
+    };
+    let mut last: Option<Vec<u8>> = None;
+    loop {
+        crate::work::check(stop)?;
+        let page: Vec<Vec<u8>> = db
+            .prepare_cached(sql)?
+            .query_map(
+                params![last.as_deref().unwrap_or(&[]), GC_PAGE_IDS as i64],
+                |r| r.get::<_, Vec<u8>>(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        if page.is_empty() {
+            break;
+        }
+        for raw in &page {
+            let id: fmt::Hash = raw
+                .as_slice()
+                .try_into()
+                .map_err(|_| SsyncError::Corrupt("retained blob id width".into()))?;
+            set.insert(id);
+        }
+        last = page.last().cloned();
+        if page.len() < GC_PAGE_IDS {
+            break;
+        }
+    }
+    let has_transfer_chunks: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='transfer_chunks')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_transfer_chunks {
+        let mut stmt = db.prepare("SELECT DISTINCT blob FROM transfer_chunks")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let raw: Vec<u8> = r.get(0)?;
+            if let Ok(id) = fmt::Hash::try_from(raw.as_slice()) {
+                set.insert(id);
+            }
+        }
+    }
+    let has_transfer_jobs: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='transfer_jobs')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_transfer_jobs {
+        let mut stmt =
+            db.prepare("SELECT thumb FROM transfer_jobs WHERE thumb IS NOT NULL AND state IN (0,1,2)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let sealed_thumb: Vec<u8> = r.get(0)?;
+            set.insert(fmt::blob_id(&sealed_thumb));
+        }
+    }
+    Ok(set.into_iter().collect())
+}
 
 /// A configuration incarnation is stored in the same transaction as settings.
 /// Absence denotes the original incarnation (old stores need no migration on
@@ -2537,11 +2894,13 @@ fn unix_now() -> i64 {
 /// Read the replayed state at the store cursor. Deterministic order.
 /// Catalog rows either kept, or matched in order against an expected slice
 /// one row at a time, so an equality check never holds a second whole state.
+#[cfg(test)]
 enum Rows<'a, T> {
     Keep(Vec<T>),
     Match(&'a [T]),
 }
 
+#[cfg(test)]
 impl<T: PartialEq> Rows<'_, T> {
     fn new(expect: Option<&[T]>) -> Rows<'_, T> {
         expect.map_or(Rows::Keep(Vec::new()), Rows::Match)
@@ -2569,6 +2928,7 @@ impl<T: PartialEq> Rows<'_, T> {
     }
 }
 
+#[cfg(test)]
 fn read_state(
     db: &rusqlite::Connection,
     header_digest: fmt::Hash,
@@ -2581,6 +2941,7 @@ fn read_state(
 }
 
 /// Exactly `read_state(..) == *expect`, streamed: stops at the first differing row.
+#[cfg(test)]
 fn state_matches(
     db: &rusqlite::Connection,
     header_digest: fmt::Hash,
@@ -2606,6 +2967,7 @@ fn state_matches(
 }
 
 /// `None` only when `expect` is given and the catalog differs from it.
+#[cfg(test)]
 fn scan_state(
     db: &rusqlite::Connection,
     header_digest: fmt::Hash,
@@ -2831,35 +3193,188 @@ fn bootstrap_fallback(e: &SsyncError) -> bool {
 /// rows. `counters` carries the replay totals to surface for this install
 /// (defaults for the checkpoint itself). Any failure rolls the whole install
 /// back; the caller replays.
-fn install(
-    db: &mut rusqlite::Connection,
-    queries: &crate::query::Pool,
-    state: &CheckpointState,
-    counters: Counters,
+/// Stream checkpoint rows directly from SQLite cursors into `CheckpointStreamEncoder`
+/// without materializing `CheckpointState` vectors in memory.
+fn encode_db_state_streaming(
+    db: &rusqlite::Connection,
+    header: ck::CheckpointHeader,
+    compact: bool,
+    capacity: usize,
     stop: &std::sync::atomic::AtomicBool,
-) -> Result<()> {
-    let tx = db.transaction()?;
-    let staging = queries.staging();
-    install_rows(&tx, state, counters, stop)?;
-    drop(staging);
-    tx.commit()?;
-    Ok(())
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let count = |table: &str| {
+        let sql = format!("SELECT count(*) FROM {table}");
+        db.query_row(&sql, [], |r| r.get::<_, u64>(0))
+    };
+    let n_nodes = count("nodes")?;
+    let n_chunks = count("chunks")?;
+    let n_seen = count("seen")?;
+    let n_counters = count("counters")?;
+
+    let mut enc = ck::CheckpointStreamEncoder::with_capacity(header, capacity, !compact);
+
+    enc.begin_nodes(n_nodes);
+    {
+        let mut stmt = db.prepare(
+            "SELECT id,parent,name,display,kind,mtime,seq,created,removed,visible,src,op,
+             size,mime,width,height,duration,taken,thumb FROM nodes ORDER BY id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut written = 0u64;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let kind: i64 = r.get("kind")?;
+            let src: Option<u64> = r.get("src")?;
+            let op: Option<u32> = r.get("op")?;
+            let row = ck::CheckpointNode {
+                id: r
+                    .get::<_, Vec<u8>>("id")?
+                    .try_into()
+                    .map_err(|_| SsyncError::Corrupt("node id width".into()))?,
+                parent: r
+                    .get::<_, Vec<u8>>("parent")?
+                    .try_into()
+                    .map_err(|_| SsyncError::Corrupt("node parent width".into()))?,
+                name: r.get("name")?,
+                display: r.get("display")?,
+                kind: match kind {
+                    1 => fmt::NodeKind::Dir,
+                    2 => fmt::NodeKind::File,
+                    _ => return Err(SsyncError::Corrupt("node kind".into())),
+                },
+                mtime_ms: r.get("mtime")?,
+                seq: r.get("seq")?,
+                created_seq: r.get("created")?,
+                removed: r.get::<_, i64>("removed")? != 0,
+                visible: r.get::<_, i64>("visible")? != 0,
+                src: src.zip(op),
+                size: r.get("size")?,
+                mime: r.get("mime")?,
+                width: r.get("width")?,
+                height: r.get("height")?,
+                duration_ms: r.get::<_, i64>("duration")? as u64,
+                taken_at_ms: r.get("taken")?,
+                thumb: r
+                    .get::<_, Option<Vec<u8>>>("thumb")?
+                    .map(|t| {
+                        t.try_into()
+                            .map_err(|_| SsyncError::Corrupt("thumb id".into()))
+                    })
+                    .transpose()?,
+            };
+            enc.write_node(&row);
+            written += 1;
+        }
+        if written != n_nodes {
+            return Err(SsyncError::Corrupt("checkpoint node count".into()));
+        }
+    }
+
+    enc.begin_chunks(n_chunks);
+    {
+        let mut stmt = db.prepare("SELECT node,idx,blob,plain_len FROM chunks ORDER BY node,idx")?;
+        let mut rows = stmt.query([])?;
+        let mut written = 0u64;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let row = ck::CheckpointChunk {
+                node: r
+                    .get::<_, Vec<u8>>(0)?
+                    .try_into()
+                    .map_err(|_| SsyncError::Corrupt("chunk node width".into()))?,
+                idx: r.get(1)?,
+                blob: r
+                    .get::<_, Vec<u8>>(2)?
+                    .try_into()
+                    .map_err(|_| SsyncError::Corrupt("chunk blob width".into()))?,
+                plain_len: r.get(3)?,
+            };
+            enc.write_chunk(&row);
+            written += 1;
+        }
+        if written != n_chunks {
+            return Err(SsyncError::Corrupt("checkpoint chunk count".into()));
+        }
+    }
+
+    enc.begin_seen(n_seen);
+    {
+        let mut stmt = db.prepare(if compact {
+            "SELECT seq,rid,NULL FROM seen ORDER BY seq"
+        } else {
+            "SELECT seq,rid,payload FROM seen ORDER BY seq"
+        })?;
+        let mut rows = stmt.query([])?;
+        let mut written = 0u64;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let seen_seq: u64 = r.get(0)?;
+            let rid: fmt::Id = r
+                .get_ref(1)?
+                .as_blob()
+                .map_err(|_| SsyncError::Corrupt("seen rid blob".into()))?
+                .try_into()
+                .map_err(|_| SsyncError::Corrupt("seen rid width".into()))?;
+            let payload: Option<&[u8]> = r
+                .get_ref(2)?
+                .as_blob_or_null()
+                .map_err(|_| SsyncError::Corrupt("seen payload blob".into()))?;
+            enc.write_seen(seen_seq, &rid, payload);
+            written += 1;
+        }
+        if written != n_seen {
+            return Err(SsyncError::Corrupt("checkpoint seen count".into()));
+        }
+    }
+
+    enc.begin_counters(n_counters);
+    {
+        let mut stmt = db.prepare("SELECT device,highest FROM counters ORDER BY device")?;
+        let mut rows = stmt.query([])?;
+        let mut written = 0u64;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let row = ck::CheckpointCounter {
+                device: r
+                    .get::<_, Vec<u8>>(0)?
+                    .try_into()
+                    .map_err(|_| SsyncError::Corrupt("counter device width".into()))?,
+                highest: u64::from_be_bytes(
+                    r.get::<_, Vec<u8>>(1)?
+                        .try_into()
+                        .map_err(|_| SsyncError::Corrupt("counter width".into()))?,
+                ),
+            };
+            enc.write_counter(&row);
+            written += 1;
+        }
+        if written != n_counters {
+            return Err(SsyncError::Corrupt("checkpoint counter count".into()));
+        }
+    }
+
+    if compact {
+        Ok(enc.finish_compact()?)
+    } else {
+        Ok(Some(enc.finish()))
+    }
 }
 
-fn install_rows(
+/// Stream rows directly from `CheckpointStreamDecoder` into SQLite `tx` without
+/// materializing `CheckpointState`.
+fn install_streamed_rows(
     tx: &Connection,
-    state: &CheckpointState,
+    plain: &[u8],
+    rehydrated: &std::collections::BTreeMap<u64, Vec<u8>>,
     counters: Counters,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
-    // A bootstrap only ever fills an empty catalog; clear defensively so a
-    // partially visible prior attempt can never mix with this state.
+    let mut dec = ck::CheckpointStreamDecoder::new(plain)?;
+    let seq = dec.header().seq;
     tx.execute("DELETE FROM nodes", [])?;
     tx.execute("DELETE FROM chunks", [])?;
     tx.execute("DELETE FROM seen", [])?;
     tx.execute("DELETE FROM counters", [])?;
-    // Bulk rows must not trickle through the FTS triggers; rebuild once from
-    // the final rows exactly like the large-first-page replay path.
     tx.execute_batch("DROP TRIGGER names_insert; DROP TRIGGER names_change;")?;
     {
         let mut node = tx.prepare_cached(
@@ -2867,7 +3382,7 @@ fn install_rows(
              visible,covered,src,op,size,mime,width,height,duration,taken,thumb,local_bytes)
              VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,0)",
         )?;
-        for n in &state.nodes {
+        dec.read_nodes::<SsyncError>(|n| {
             crate::work::check(stop)?;
             let src = n.src.map(|(s, _)| s as i64);
             let op = n.src.map(|(_, o)| o);
@@ -2893,44 +3408,149 @@ fn install_rows(
                 n.taken_at_ms,
                 n.thumb.map(|t| t.to_vec()),
             ])?;
-        }
+            Ok(())
+        })?;
     }
     {
         let mut chunk =
             tx.prepare_cached("INSERT INTO chunks(node,idx,blob,plain_len) VALUES(?,?,?,?)")?;
-        for c in &state.chunks {
+        dec.read_chunks::<SsyncError>(|c| {
             crate::work::check(stop)?;
             chunk.execute(params![&c.node[..], c.idx, &c.blob[..], c.plain_len])?;
-        }
+            Ok(())
+        })?;
     }
     {
         let mut seen = tx.prepare_cached("INSERT INTO seen(seq,rid,payload) VALUES(?,?,?)")?;
-        for s in &state.seen {
+        dec.read_seen::<SsyncError>(|seen_seq, rid, payload| {
             crate::work::check(stop)?;
-            seen.execute(params![s.seq, &s.rid[..], s.payload])?;
-        }
+            let effective = payload.or_else(|| rehydrated.get(&seen_seq).map(Vec::as_slice));
+            seen.execute(params![seen_seq, &rid[..], effective])?;
+            Ok(())
+        })?;
     }
     {
         let mut counter = tx.prepare_cached(
             "INSERT INTO counters VALUES(?,?) ON CONFLICT(device) DO UPDATE SET highest=excluded.highest",
         )?;
-        for c in &state.counters {
+        dec.read_counters::<SsyncError>(|c| {
             crate::work::check(stop)?;
             counter.execute(params![&c.device[..], c.highest.to_be_bytes().to_vec()])?;
-        }
+            Ok(())
+        })?;
     }
+    dec.finish()?;
     tx.execute("INSERT INTO names(names) VALUES('rebuild')", [])?;
     tx.execute_batch(include_str!("name_triggers.sql"))?;
     crate::rank::flush(tx, stop)?;
     tx.execute(
         "UPDATE config SET cursor=?,applied=?,rejected=?,changed=?",
         params![
-            state.seq,
+            seq,
             counters.applied as i64,
             counters.rejected as i64,
             counters.changed
         ],
     )?;
+    Ok(())
+}
+
+/// Cursor-to-cursor catalog copy from a validated scratch `Attempt` connection into
+/// `dest` inside a single atomic transaction (zero `CheckpointState` materialization).
+fn copy_catalog_rows(
+    src: &rusqlite::Connection,
+    dest: &mut rusqlite::Connection,
+    queries: &crate::query::Pool,
+    final_seq: u64,
+    counters: Counters,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let tx = dest.transaction()?;
+    let staging = queries.staging();
+    tx.execute("DELETE FROM nodes", [])?;
+    tx.execute("DELETE FROM chunks", [])?;
+    tx.execute("DELETE FROM seen", [])?;
+    tx.execute("DELETE FROM counters", [])?;
+    tx.execute_batch("DROP TRIGGER names_insert; DROP TRIGGER names_change;")?;
+    {
+        let mut read = src.prepare(
+            "SELECT id,parent,name,display,folded,kind,mtime,seq,created,removed,
+             visible,src,op,size,mime,width,height,duration,taken,thumb FROM nodes ORDER BY id",
+        )?;
+        let mut write = tx.prepare_cached(
+            "INSERT INTO nodes(id,parent,name,display,folded,kind,mtime,seq,created,removed,
+             visible,covered,src,op,size,mime,width,height,duration,taken,thumb,local_bytes)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,0)",
+        )?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let mut vals = Vec::with_capacity(20);
+            for col in 0..20 {
+                vals.push(r.get::<_, rusqlite::types::Value>(col)?);
+            }
+            write.execute(rusqlite::params_from_iter(&vals))?;
+        }
+    }
+    {
+        let mut read = src.prepare("SELECT node,idx,blob,plain_len FROM chunks ORDER BY node,idx")?;
+        let mut write =
+            tx.prepare_cached("INSERT INTO chunks(node,idx,blob,plain_len) VALUES(?,?,?,?)")?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let vals = [
+                r.get::<_, rusqlite::types::Value>(0)?,
+                r.get::<_, rusqlite::types::Value>(1)?,
+                r.get::<_, rusqlite::types::Value>(2)?,
+                r.get::<_, rusqlite::types::Value>(3)?,
+            ];
+            write.execute(rusqlite::params_from_iter(&vals))?;
+        }
+    }
+    {
+        let mut read = src.prepare("SELECT seq,rid,payload FROM seen ORDER BY seq")?;
+        let mut write = tx.prepare_cached("INSERT INTO seen(seq,rid,payload) VALUES(?,?,?)")?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let vals = [
+                r.get::<_, rusqlite::types::Value>(0)?,
+                r.get::<_, rusqlite::types::Value>(1)?,
+                r.get::<_, rusqlite::types::Value>(2)?,
+            ];
+            write.execute(rusqlite::params_from_iter(&vals))?;
+        }
+    }
+    {
+        let mut read = src.prepare("SELECT device,highest FROM counters ORDER BY device")?;
+        let mut write = tx.prepare_cached(
+            "INSERT INTO counters VALUES(?,?) ON CONFLICT(device) DO UPDATE SET highest=excluded.highest",
+        )?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            crate::work::check(stop)?;
+            let vals = [
+                r.get::<_, rusqlite::types::Value>(0)?,
+                r.get::<_, rusqlite::types::Value>(1)?,
+            ];
+            write.execute(rusqlite::params_from_iter(&vals))?;
+        }
+    }
+    tx.execute("INSERT INTO names(names) VALUES('rebuild')", [])?;
+    tx.execute_batch(include_str!("name_triggers.sql"))?;
+    crate::rank::flush(&tx, stop)?;
+    tx.execute(
+        "UPDATE config SET cursor=?,applied=?,rejected=?,changed=?",
+        params![
+            final_seq,
+            counters.applied as i64,
+            counters.rejected as i64,
+            counters.changed
+        ],
+    )?;
+    drop(staging);
+    tx.commit()?;
     Ok(())
 }
 
@@ -3021,5 +3641,266 @@ mod tests {
 
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(same_rows(&renamed, &scratch, STATE_ROWS[0], &stop).is_err());
+    }
+
+    #[test]
+    fn streaming_codec_is_wire_identical_and_local_compaction_reclaims_orphans() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (h, p, v) = ([9; 32], [8; 32], [7; 16]);
+        let scratch = catalog("stream-tëst", &[0x5a; 512]);
+        let full = read_state(&scratch, h, p, v, &stop).unwrap();
+        let compact = scan_state(&scratch, h, p, v, None, false, &stop)
+            .unwrap()
+            .unwrap();
+        let lens = encoded_lens(&scratch).unwrap().unwrap();
+        let header = ck::CheckpointHeader {
+            seq: full.seq,
+            vault: v,
+            prefix: p,
+            header_digest: h,
+        };
+
+        // Full v1 streaming encoder must match `encode_state` byte-for-byte.
+        let streamed_full =
+            encode_db_state_streaming(&scratch, header, false, lens.1 as usize, &stop)
+                .unwrap()
+                .unwrap();
+        assert_eq!(streamed_full.as_slice(), ck::encode_state(&full).as_slice());
+
+        // Compact v2 streaming encoder must match `encode_compact_state` byte-for-byte.
+        let streamed_compact =
+            encode_db_state_streaming(&scratch, header, true, lens.0 as usize, &stop)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            streamed_compact.as_slice(),
+            ck::encode_compact_state(&compact).unwrap().unwrap().as_slice()
+        );
+
+        // Streaming inspect + streaming install into an empty DB must match legacy `install_rows`.
+        let (unwrapped, is_compact) =
+            ck::unwrap_bootstrap_plaintext(streamed_compact).unwrap();
+        assert!(is_compact);
+        let (inspected_header, needed) =
+            ck::inspect_checkpoint_stream(&unwrapped, true).unwrap();
+        assert_eq!(inspected_header, header);
+        assert!(needed.contains_key(&2));
+        let mut rehydrated = std::collections::BTreeMap::new();
+        rehydrated.insert(2, vec![0x5a; 512]);
+
+        let mut target = rusqlite::Connection::open_in_memory().unwrap();
+        target.execute_batch(include_str!("schema.sql")).unwrap();
+        target.execute_batch(include_str!("name_triggers.sql")).unwrap();
+        target.execute_batch(include_str!("accounting.sql")).unwrap();
+        target.execute_batch(include_str!("pin_summary.sql")).unwrap();
+        target
+            .execute(
+                "INSERT INTO config(singleton,url,token,device,cursor) VALUES(1,'','','',0)",
+                [],
+            )
+            .unwrap();
+        {
+            let tx = target.transaction().unwrap();
+            install_streamed_rows(&tx, &unwrapped, &rehydrated, Counters::default(), &stop)
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        for sql in STATE_ROWS {
+            assert!(same_rows(&target, &scratch, sql, &stop).unwrap());
+        }
+
+        // Local SQLCipher compaction test: plant orphaned seen + version_frames payloads and verify
+        // `compact_local_store` prunes them and shrinks `store.db` on disk without losing live state.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let remote = ssync_net::MemoryRemote::new();
+        let (vh, _mk, rk) = VaultHeader::create("compaction-pw").unwrap();
+        remote.create_vault(&vh.to_json().unwrap()).unwrap();
+        let vault = Vault::open_with_remote(
+            data.to_string_lossy().into_owned(),
+            cache.to_string_lossy().into_owned(),
+            Box::new(remote),
+        )
+        .unwrap();
+        vault
+            .configure(
+                "http://127.0.0.1:1".into(),
+                "t".repeat(32),
+                "dev".into(),
+            )
+            .unwrap();
+        vault
+            .unlock_with_recovery_key(rk.to_text().to_string())
+            .unwrap();
+        {
+            let g = vault.unlocked().unwrap();
+            g.db.execute_batch(crate::history::SCHEMA).unwrap();
+            let big = vec![0xaa_u8; 512 * 1024];
+            g.db.execute(
+                "INSERT INTO seen(seq,rid,payload) VALUES(99,?,?)",
+                params![&[9u8; 16][..], &big],
+            )
+            .unwrap();
+            g.db.execute(
+                "INSERT INTO version_frames(seq,rid,payload) VALUES(99,?,?)",
+                params![&[9u8; 16][..], &big],
+            )
+            .unwrap();
+        }
+        let report = vault.compact_local_store().unwrap();
+        assert_eq!(report.pruned_frames, 2);
+        assert!(
+            report.reclaimed_bytes > 512 * 1024,
+            "expected >512 KiB reclaimed by VACUUM, got {report:?}"
+        );
+    }
+
+    #[test]
+    fn gc_declare_and_sweep_protects_live_trash_history_and_queue_while_reclaiming_orphans() {
+        struct MemSrc<'a>(&'a [u8]);
+        impl crate::ByteSource for MemSrc<'_> {
+            fn len(&self) -> Result<u64> {
+                Ok(self.0.len() as u64)
+            }
+            fn read(&self, offset: u64, len: u32) -> Result<Vec<u8>> {
+                let s = (offset as usize).min(self.0.len());
+                let e = s.saturating_add(len as usize).min(self.0.len());
+                Ok(self.0[s..e].to_vec())
+            }
+        }
+        struct NoProg;
+        impl crate::TransferProgress for NoProg {
+            fn on_progress(&self, _: u64, _: u64) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let remote = ssync_net::MemoryRemote::new();
+        remote.set_storage_features(Some(StorageFeatures {
+            checkpoint: true,
+            max_checkpoint_bytes: Some(ssync_net::MAX_CHECKPOINT_BYTES as u64),
+            gc: Some(ssync_net::GcMode::Sweep),
+        }));
+        remote.enable_gc_sweep_v2();
+
+        let (vh, _mk, rk) = VaultHeader::create("sweep-pw").unwrap();
+        remote.create_vault(&vh.to_json().unwrap()).unwrap();
+        let vault = Vault::open_with_remote(
+            data.to_string_lossy().into_owned(),
+            cache.to_string_lossy().into_owned(),
+            Box::new(remote.clone()),
+        )
+        .unwrap();
+        vault
+            .configure("http://127.0.0.1:1".into(), "t".repeat(32), "dev".into())
+            .unwrap();
+        vault
+            .unlock_with_recovery_key(rk.to_text().to_string())
+            .unwrap();
+
+        let cancel = CancelToken::new();
+        // 1. Upload a file v1 ("version-1"), then overwrite it with v2 ("version-2") so v1 lives only in version_blobs!
+        let up_v1 = vault
+            .upload_stream(
+                crate::UploadRequest {
+                    parent_id: crate::ROOT_ID.into(),
+                    name: "report.txt".into(),
+                    mime: "text/plain".into(),
+                    size: 16,
+                    mtime_ms: 1_700_000_000_000,
+                    taken_at_ms: 0,
+                    width: 0,
+                    height: 0,
+                    duration_ms: 0,
+                    thumb: None,
+                    conflict_policy: crate::ConflictPolicy::Overwrite,
+                },
+                &MemSrc(b"version-1-secret"),
+                &NoProg,
+                &cancel,
+            )
+            .unwrap();
+        let _up_v2 = vault
+            .upload_stream(
+                crate::UploadRequest {
+                    parent_id: crate::ROOT_ID.into(),
+                    name: "report.txt".into(),
+                    mime: "text/plain".into(),
+                    size: 16,
+                    mtime_ms: 1_700_000_005_000,
+                    taken_at_ms: 0,
+                    width: 0,
+                    height: 0,
+                    duration_ms: 0,
+                    thumb: None,
+                    conflict_policy: crate::ConflictPolicy::Overwrite,
+                },
+                &MemSrc(b"version-2-secret"),
+                &NoProg,
+                &cancel,
+            )
+            .unwrap();
+
+        // 2. Upload another file and soft-delete it into `/.ssync-trash`.
+        let trashed = vault
+            .upload_stream(
+                crate::UploadRequest {
+                    parent_id: crate::ROOT_ID.into(),
+                    name: "in-trash.txt".into(),
+                    mime: "text/plain".into(),
+                    size: 12,
+                    mtime_ms: 1_700_000_010_000,
+                    taken_at_ms: 0,
+                    width: 0,
+                    height: 0,
+                    duration_ms: 0,
+                    thumb: None,
+                    conflict_policy: crate::ConflictPolicy::Overwrite,
+                },
+                &MemSrc(b"trash-secret"),
+                &NoProg,
+                &cancel,
+            )
+            .unwrap();
+        vault.trash_nodes(vec![trashed.node.id.clone()]).unwrap();
+
+        // 3. Plant an orphaned blob on the server (simulating an evicted version beyond max_versions or failed upload).
+        let orphan_bytes = b"unreferenced-orphan-ciphertext-blob".to_vec();
+        let orphan_id = fmt::blob_id(&orphan_bytes);
+        remote.put_blob(&orphan_id, &orphan_bytes).unwrap();
+        assert!(remote.has_blob(&orphan_id).unwrap());
+
+        // 4. Execute `gc_declare_and_sweep`: must reclaim ONLY `orphan_id` while protecting live v2, historical v1, and trashed file!
+        let outcome = vault.gc_declare_and_sweep().unwrap();
+        let GcSweepOutcome::Swept(swept) = outcome else {
+            panic!("expected Swept outcome, got {outcome:?}");
+        };
+        assert_eq!(swept.reclaimed_ids, 1);
+        assert_eq!(swept.reclaimed_bytes, orphan_bytes.len() as u64);
+        assert!(!remote.has_blob(&orphan_id).unwrap());
+
+        // Clear local cache to prove all retained versions + trash can still be fetched from the server!
+        vault.clear_cache().unwrap();
+        let reader = vault.open_file(up_v1.node.id.clone()).unwrap();
+        assert_eq!(reader.read(0, 64).unwrap(), b"version-2-secret");
+        let versions = vault.list_node_versions(up_v1.node.id.clone()).unwrap();
+        assert_eq!(versions.len(), 2);
+        let restored_v1 = vault
+            .restore_node_version(up_v1.node.id.clone(), versions[1].version_seq)
+            .unwrap();
+        let reader_v1 = vault.open_file(restored_v1.id).unwrap();
+        assert_eq!(reader_v1.read(0, 64).unwrap(), b"version-1-secret");
+        let restored_trash = vault
+            .restore_trash_nodes(vec![trashed.node.id])
+            .unwrap();
+        let reader_trash = vault.open_file(restored_trash[0].id.clone()).unwrap();
+        assert_eq!(reader_trash.read(0, 64).unwrap(), b"trash-secret");
     }
 }

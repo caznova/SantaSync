@@ -147,7 +147,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSHumanReadableCopyright</key>
-  <string>sSync</string>
+  <string>sSync</string>$(if [[ -n "${SSYNC_PRIVATE_DEFAULT_URL:-}" ]]; then printf '\n  <key>SSYNCDefaultServerURL</key>\n  <string>%s</string>' "${SSYNC_PRIVATE_DEFAULT_URL}"; fi)
 </dict>
 </plist>
 PLIST

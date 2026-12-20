@@ -851,6 +851,9 @@ fn capabilities(app: &App) -> Vec<&'static str> {
     }
     if app.gc.enabled() {
         caps.push("gc");
+        if app.gc.sweep_capable() {
+            caps.push("gc_sweep");
+        }
     }
     caps
 }
@@ -907,10 +910,12 @@ async fn storage_features(State(app): State<App>, headers: HeaderMap) -> Result<
         );
     }
     if gc_authorized {
-        // The storage roadmap permanently excludes v1 directories from sweep:
-        // a managed store is a separate new-from-empty format, never a flag on
-        // this server, so this namespace always reports the plan-only mode.
-        map.insert("gc".to_owned(), json!("plan"));
+        let mode = if app.gc.sweep_capable() {
+            "sweep"
+        } else {
+            "plan"
+        };
+        map.insert("gc".to_owned(), json!(mode));
     }
     Ok(Json(Value::Object(map)))
 }

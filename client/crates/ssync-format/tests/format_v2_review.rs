@@ -98,6 +98,7 @@ fn v2_entry(
         chunk_key_slots: chunks.iter().map(|(_, s)| *s).collect(),
         thumb: None,
         media: None,
+        chunk_lengths: Vec::new(),
     };
     (file, blobs)
 }
@@ -177,6 +178,7 @@ fn base_file(n: usize, size: u64, slots: usize) -> FileInfo {
         },
         thumb: None,
         media: None,
+        chunk_lengths: Vec::new(),
     }
 }
 

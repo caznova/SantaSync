@@ -660,9 +660,40 @@ async fn gc_route(
             let q: Seal = serde_json::from_str(std::str::from_utf8(&b).map_err(|_| bad())?)
                 .map_err(|_| bad())?;
             let s = m.gc_seal_plan(plan, q.pages, q.ids, &q.digest)?;
+            let (_, etag) = m.gc_plan_status_with_etag(plan)?;
             let body = gc_status_json(&s);
             Ok((
-                [(header::ETAG, format!("\"{}\"", blake3::hash(&b).to_hex()))],
+                [(header::ETAG, format!("\"{etag}\""))],
+                Json(body),
+            )
+                .into_response())
+        }
+        (&Method::POST, Some("sweep")) => {
+            if optional(req.headers(), "content-type")? != Some("application/json") {
+                return Err(bad());
+            }
+            let if_match = optional(req.headers(), "if-match")?
+                .and_then(|v| v.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                .ok_or_else(bad)?
+                .to_owned();
+            let len = declared_length(req.headers())?;
+            let b = body(req, len, CONTROL_JSON_MAX).await?;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Sweep {
+                manifest_digest: String,
+                request_id: String,
+            }
+            let q: Sweep = serde_json::from_str(std::str::from_utf8(&b).map_err(|_| bad())?)
+                .map_err(|_| bad())?;
+            let receipt = m.gc_sweep_plan(plan, &if_match, &q.manifest_digest, &q.request_id)?;
+            let mut body = gc_status_json(&receipt.status);
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("reclaimed_ids".into(), json!(receipt.reclaimed_ids));
+                obj.insert("reclaimed_bytes".into(), json!(receipt.reclaimed_bytes));
+            }
+            Ok((
+                [(header::ETAG, format!("\"{}\"", receipt.etag))],
                 Json(body),
             )
                 .into_response())
@@ -679,8 +710,12 @@ async fn gc_route(
             Ok(Json(json!({"items":items,"next":p.next})).into_response())
         }
         (&Method::GET | &Method::HEAD, None) if !plan.is_empty() => {
-            let s = m.gc_plan_status(plan)?;
-            Ok(Json(gc_status_json(&s)).into_response())
+            let (s, etag) = m.gc_plan_status_with_etag(plan)?;
+            Ok((
+                [(header::ETAG, format!("\"{etag}\""))],
+                Json(gc_status_json(&s)),
+            )
+                .into_response())
         }
         _ => Err(absent()),
     }

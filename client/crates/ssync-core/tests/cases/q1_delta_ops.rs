@@ -172,6 +172,7 @@ fn overwrite_tape(chunks: u64, chunk: u64, edited: u64) {
             delta: true,
         })
         .unwrap();
+    vault.set_cdc_chunking(false).unwrap();
     let mut source = Generated {
         size: chunks * chunk,
         edit_chunks: 0,

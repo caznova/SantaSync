@@ -148,6 +148,7 @@ impl Fixture {
             chunk_ids: ids,
             thumb,
             media: None,
+            chunk_lengths: Vec::new(),
         }
     }
     fn blob_path(&self, id: fmt::Hash) -> PathBuf {

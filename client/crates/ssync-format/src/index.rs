@@ -183,19 +183,43 @@ pub(crate) fn validate_file(file: &FileInfo) -> Result<(), InvalidOp> {
     if file.file_key.len() != 32 {
         return Err(InvalidOp::FileKeyLength);
     }
-    if file.format_version > 2 {
+    if file.format_version > 3 {
         return Err(InvalidOp::FormatVersion);
     }
-    let count = chunk_count_for_version(file.size, file.chunk_size, file.format_version)
-        .map_err(|_| InvalidOp::ChunkSize)?;
-    if (!file.is_v2() && !file.key_slots.is_empty())
+    let count = if file.format_version == 3 {
+        crate::blob::check_chunk_size_for_version(file.chunk_size, 3)
+            .map_err(|_| InvalidOp::ChunkSize)?;
+        if (file.size == 0) != file.chunk_lengths.is_empty() {
+            return Err(InvalidOp::ChunkIdsLength);
+        }
+        let mut sum = 0u64;
+        for &len in &file.chunk_lengths {
+            if !(1..=file.chunk_size).contains(&len) {
+                return Err(InvalidOp::ChunkSize);
+            }
+            sum = sum
+                .checked_add(u64::from(len))
+                .ok_or(InvalidOp::ChunkSize)?;
+        }
+        if sum != file.size {
+            return Err(InvalidOp::ChunkSize);
+        }
+        file.chunk_lengths.len() as u64
+    } else {
+        if !file.chunk_lengths.is_empty() {
+            return Err(InvalidOp::ChunkSize);
+        }
+        chunk_count_for_version(file.size, file.chunk_size, file.format_version)
+            .map_err(|_| InvalidOp::ChunkSize)?
+    };
+    if (!file.uses_v2_envelope() && !file.key_slots.is_empty())
         || file.key_slots.len() > FileInfo::MAX_KEY_SLOTS
         || file.key_slots.iter().any(|k| k.len() != 32)
     {
         return Err(InvalidOp::KeySlots);
     }
     if !file.chunk_key_slots.is_empty()
-        && (!file.is_v2()
+        && (!file.uses_v2_envelope()
             || file.chunk_key_slots.len() as u64 != count
             || file
                 .chunk_key_slots

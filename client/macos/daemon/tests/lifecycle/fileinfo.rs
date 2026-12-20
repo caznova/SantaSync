@@ -213,7 +213,7 @@ fn publish_v2_with_chunk_size(
         chunk_ids: ids,
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     let node = random_id().unwrap();
     let record = LogRecord {
         device_id: random_id().unwrap().to_vec(),

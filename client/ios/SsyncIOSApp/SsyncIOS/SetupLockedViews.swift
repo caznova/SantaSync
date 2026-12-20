@@ -21,7 +21,9 @@ extension AppContainer {
 /// First-run screen: probe/create/join a vault against an sSync server.
 struct SetupView: View {
     let container: AppContainer
-    @State private var url = ""
+    @State private var url = (Bundle.main.object(forInfoDictionaryKey: "SSYNCDefaultServerURL") as? String)
+        ?? ProcessInfo.processInfo.environment["SSYNC_DEFAULT_SERVER_URL"]
+        ?? ""
     @State private var token = ""
     @State private var deviceName = "iPhone"
     @State private var password = ""

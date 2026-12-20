@@ -72,10 +72,46 @@ use explorer::{optional, required, strings};
 #[path = "../../../macos/daemon/src/rpc/jobs.rs"]
 mod jobs;
 
+#[cfg(windows)]
+enum ActiveWindowsMount {
+    WinFsp(crate::winfsp::Mount),
+    CloudFiles(crate::cfapi::CloudFilesMount),
+}
+
+#[cfg(windows)]
+impl ActiveWindowsMount {
+    fn mount_point(&self) -> &str {
+        match self {
+            Self::WinFsp(m) => m.mount_point(),
+            Self::CloudFiles(m) => m.mount_point(),
+        }
+    }
+
+    fn mode_name(&self) -> &'static str {
+        match self {
+            Self::WinFsp(m) => {
+                if m.mount_point().len() == 2 {
+                    "drive"
+                } else {
+                    "folder"
+                }
+            }
+            Self::CloudFiles(_) => "cfapi",
+        }
+    }
+
+    fn unmount(self) {
+        match self {
+            Self::WinFsp(m) => m.unmount(),
+            Self::CloudFiles(m) => m.unmount(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Session {
     #[cfg(windows)]
-    mount: Option<crate::winfsp::Mount>,
+    mount: Option<ActiveWindowsMount>,
     #[cfg(windows)]
     vfs: Option<Arc<Mutex<crate::vfs::Vfs>>>,
     #[cfg(windows)]
@@ -109,6 +145,7 @@ fn mount_spec(p: &Value) -> Result<(&'static str, Option<String>)> {
     let mode = match optional(p, "mount_mode")? {
         Some("drive") => "drive",
         Some("folder") => "folder",
+        Some("cfapi") => "cfapi",
         None if path.is_some_and(|p| p.len() > 2) => "folder",
         None => "drive",
         _ => return Err(invalid()),
@@ -297,7 +334,7 @@ impl Daemon {
         #[cfg(windows)]
         if let Some(m) = &self.session.lock().unwrap().mount {
             let path = m.mount_point();
-            return json!({"mounted":true,"mount_path":path,"mount_mode":if path.len() == 2 {"drive"} else {"folder"}});
+            return json!({"mounted":true,"mount_path":path,"mount_mode":m.mode_name()});
         }
         #[cfg(not(windows))]
         let _ = &self.session;
@@ -839,6 +876,25 @@ impl Daemon {
                     home.join("sSync").to_str().ok_or_else(invalid)?.to_owned()
                 }
             };
+            if mode == "cfapi" {
+                let folder = Path::new(&path);
+                files::checked_dir(folder.parent().ok_or_else(invalid)?, &self.state.dir)
+                    .map_err(|_| Code("mount_failed"))?;
+                let cf_mount =
+                    crate::cfapi::CloudFilesMount::start(self.state.vault.clone(), path)
+                        .map_err(|_| Code("mount_failed"))?;
+                *s = Session {
+                    mount: Some(ActiveWindowsMount::CloudFiles(cf_mount)),
+                    vfs: None,
+                    stop: None,
+                    thread: None,
+                };
+                drop(s);
+                let out = self.mount_status();
+                self.events.update(out.clone());
+                event("mount_changed", out.clone());
+                return Ok(out);
+            }
             if mode == "folder" {
                 let folder = Path::new(&path);
                 files::checked_dir(folder.parent().ok_or_else(invalid)?, &self.state.dir)
@@ -871,7 +927,7 @@ impl Daemon {
                 stop.clone(),
             );
             *s = Session {
-                mount: Some(mount),
+                mount: Some(ActiveWindowsMount::WinFsp(mount)),
                 vfs: Some(vfs),
                 stop: Some(stop),
                 thread: Some(thread),

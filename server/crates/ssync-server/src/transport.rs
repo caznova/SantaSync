@@ -906,8 +906,20 @@ pub(super) fn connection_limit() -> io::Result<usize> {
     Ok(cap.min(4096) as usize)
 }
 
+#[cfg(test)]
 pub(super) async fn serve(
     listener: TcpListener,
+    limit: usize,
+    router: Router,
+    stopping: CancellationToken,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    serve_with_tls(listener, None, limit, router, stopping, shutdown).await
+}
+
+pub(super) async fn serve_with_tls(
+    listener: TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     limit: usize,
     router: Router,
     stopping: CancellationToken,
@@ -916,8 +928,9 @@ pub(super) async fn serve(
     let transport = Arc::new(Semaphore::new(TRANSPORT_BYTES));
     let h2_budget = Arc::new(Semaphore::new(H2_BUDGET_BYTES));
     let released = Arc::new(tokio::sync::Notify::new());
-    serve_with_budget(
+    serve_with_budget_and_tls(
         move |cx| listener.poll_accept(cx).map_ok(|(stream, _)| stream),
+        tls,
         limit,
         router,
         stopping,
@@ -932,9 +945,28 @@ pub(super) async fn serve(
 /// The production accept loop, with poll-based acceptance and a budget supplied
 /// explicitly so ordering/cancellation can be tested without connection load.
 /// `accept` owns the listener; it must not be polled until credit is reserved.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn serve_with_budget(
+    accept: impl FnMut(&mut Context<'_>) -> Poll<io::Result<TcpStream>>,
+    limit: usize,
+    router: Router,
+    stopping: CancellationToken,
+    shutdown: impl Future<Output = ()>,
+    transport: Arc<Semaphore>,
+    h2_budget: Arc<Semaphore>,
+    released: Arc<tokio::sync::Notify>,
+) -> io::Result<()> {
+    serve_with_budget_and_tls(
+        accept, None, limit, router, stopping, shutdown, transport, h2_budget, released,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_with_budget_and_tls(
     mut accept: impl FnMut(&mut Context<'_>) -> Poll<io::Result<TcpStream>>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     limit: usize,
     router: Router,
     stopping: CancellationToken,
@@ -962,16 +994,46 @@ async fn serve_with_budget(
                     Err(_) => { tokio::select! { _ = sleep(Duration::from_secs(1)) => continue, _ = &mut shutdown => break Ok(()) } }
                 };
                 if let Err(e) = configure(&stream) { break Err(e); }
-                tasks.spawn(connection(
-                    stream,
-                    router.clone(),
-                    admission.clone(),
-                    lease,
-                    transport.clone(),
-                    h2_budget.clone(),
-                    released.clone(),
-                    stopping.clone(),
-                ));
+                if let Some(acceptor) = tls.clone() {
+                    let router = router.clone();
+                    let admission = admission.clone();
+                    let transport = transport.clone();
+                    let h2_budget = h2_budget.clone();
+                    let released = released.clone();
+                    let stopping = stopping.clone();
+                    tasks.spawn(async move {
+                        let deadline = Instant::now() + IDLE;
+                        let tls_stream = tokio::select! {
+                            _ = stopping.cancelled() => return,
+                            res = timeout_at(deadline, acceptor.accept(stream)) => match res {
+                                Ok(Ok(s)) => s,
+                                _ => return,
+                            }
+                        };
+                        connection(
+                            tls_stream,
+                            router,
+                            admission,
+                            lease,
+                            transport,
+                            h2_budget,
+                            released,
+                            stopping,
+                        )
+                        .await;
+                    });
+                } else {
+                    tasks.spawn(connection(
+                        stream,
+                        router.clone(),
+                        admission.clone(),
+                        lease,
+                        transport.clone(),
+                        h2_budget.clone(),
+                        released.clone(),
+                        stopping.clone(),
+                    ));
+                }
             }
         }
     };

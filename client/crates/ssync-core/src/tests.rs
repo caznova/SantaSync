@@ -597,7 +597,7 @@ fn local_whole_read_survives_sqlite_full_in_verification_bookkeeping() {
                 file_key: fk.as_bytes().to_vec(),
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         })],
         ..Default::default()
@@ -1083,7 +1083,7 @@ fn evict_does_not_credit_an_object_held_by_a_live_local_read() {
                 chunk_ids: bid.to_vec(),
                 media: None,
                 thumb: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         })],
         ..Default::default()
@@ -1159,7 +1159,7 @@ fn browsing_and_local_reads_use_pre_page_snapshot_and_lock_aborts_writer() {
             file_key: key.as_bytes().to_vec(),
             media: None,
             thumb: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     };
     let append = |seq, op| {
@@ -1620,7 +1620,7 @@ fn abrupt_exit_after_blob_install_before_accounting() {
                 chunk_ids: hash.to_vec(),
                 thumb: None,
                 media: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         });
         let record = LogRecord {
@@ -2248,7 +2248,7 @@ fn c2_export_lock_after_running_commit_records_cleanup_diagnostic() {
             file_key: key.as_bytes().to_vec(),
             media: None,
             thumb: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     };
     let rid = random_id().unwrap();
@@ -2410,7 +2410,7 @@ fn c2_late_s1_diagnostic_fenced_after_s2_ownership() {
             file_key: key.as_bytes().to_vec(),
             media: None,
             thumb: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     };
     let rid = random_id().unwrap();
@@ -2677,7 +2677,7 @@ fn c2_terminal_vault() -> (
                 file_key: key.as_bytes().to_vec(),
                 media: None,
                 thumb: None,
-            }),
+             chunk_lengths: Vec::new() }),
             ..Default::default()
         })
     };

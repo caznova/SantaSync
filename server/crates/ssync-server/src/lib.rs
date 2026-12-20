@@ -38,7 +38,7 @@ mod store;
 pub mod vault;
 mod watermark;
 pub use readback::compare_copy;
-pub use store::{finish_restore, recover};
+pub use store::{finish_restore, recover, upgrade_gc};
 mod readback;
 mod reply;
 mod space;
@@ -209,9 +209,103 @@ impl App {
     }
 }
 
+/// Client-certificate authentication mode when `--tls-client-ca` is configured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum TlsClientAuth {
+    /// Require every TLS connection to present a valid client certificate
+    /// signed by `--tls-client-ca`.
+    #[default]
+    Required,
+    /// Request a client certificate and verify it if presented, while still
+    /// allowing clients without an mTLS certificate to connect.
+    Optional,
+}
+
+/// Opt-in built-in TLS / mTLS listener configuration (`rustls` + ALPN `h2` / `http/1.1`).
+#[derive(Clone, Debug)]
+pub struct TlsConfig {
+    pub cert_file: std::path::PathBuf,
+    pub key_file: std::path::PathBuf,
+    pub client_ca_file: Option<std::path::PathBuf>,
+    pub client_auth: TlsClientAuth,
+}
+
+/// Validated `rustls` TLS acceptor built before storage/listener binding.
+#[derive(Clone)]
+pub struct BuiltTlsAcceptor(tokio_rustls::TlsAcceptor);
+
+impl TlsConfig {
+    pub fn build_acceptor(&self) -> anyhow::Result<BuiltTlsAcceptor> {
+        let cert_bytes = std::fs::read(&self.cert_file)
+            .with_context(|| format!("cannot read TLS certificate {}", self.cert_file.display()))?;
+        let mut cert_reader = std::io::Cursor::new(&cert_bytes);
+        let certs: Vec<_> = rustls_pemfile::certs(&mut cert_reader)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("invalid PEM certificate chain")?;
+        if certs.is_empty() {
+            bail!(
+                "no PEM certificates found in {}",
+                self.cert_file.display()
+            );
+        }
+
+        let key_bytes = std::fs::read(&self.key_file)
+            .with_context(|| format!("cannot read TLS private key {}", self.key_file.display()))?;
+        let mut key_reader = std::io::Cursor::new(&key_bytes);
+        let key = rustls_pemfile::private_key(&mut key_reader)
+            .context("invalid PEM private key")?
+            .with_context(|| format!("no PEM private key found in {}", self.key_file.display()))?;
+
+        let builder = rustls::ServerConfig::builder();
+
+        let mut server_cfg = if let Some(ca_path) = &self.client_ca_file {
+            let ca_bytes = std::fs::read(ca_path)
+                .with_context(|| format!("cannot read TLS client CA {}", ca_path.display()))?;
+            let mut ca_reader = std::io::Cursor::new(&ca_bytes);
+            let ca_certs: Vec<_> = rustls_pemfile::certs(&mut ca_reader)
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .context("invalid PEM client CA certificates")?;
+            if ca_certs.is_empty() {
+                bail!("no PEM CA certificates found in {}", ca_path.display());
+            }
+            let mut roots = rustls::RootCertStore::empty();
+            for c in ca_certs {
+                roots
+                    .add(c)
+                    .context("invalid client CA certificate in trust store")?;
+            }
+            let verifier_builder =
+                rustls::server::WebPkiClientVerifier::builder(Arc::new(roots));
+            let verifier = match self.client_auth {
+                TlsClientAuth::Required => verifier_builder
+                    .build()
+                    .context("failed to build required mTLS client verifier")?,
+                TlsClientAuth::Optional => verifier_builder
+                    .allow_unauthenticated()
+                    .build()
+                    .context("failed to build optional mTLS client verifier")?,
+            };
+            builder
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(certs, key)
+                .context("TLS server certificate does not match private key")?
+        } else {
+            builder
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .context("TLS server certificate does not match private key")?
+        };
+        server_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(BuiltTlsAcceptor(tokio_rustls::TlsAcceptor::from(Arc::new(
+            server_cfg,
+        ))))
+    }
+}
+
 pub struct Server {
     connection_limit: usize,
     listener: TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     router: Router,
     shutdown: CancellationToken,
     released: watch::Sender<()>,
@@ -220,6 +314,7 @@ pub struct Server {
     audit: Option<std::sync::Arc<audit::Audit>>,
     /// The live scrub engine and its data root when `--enable-scrub` is on.
     scrub_control: Option<control::ScrubHandle>,
+    gc_handle: Option<Arc<gc::Gc>>,
 }
 
 impl Server {
@@ -293,15 +388,26 @@ impl Server {
             None
         };
         let connection_limit = transport::connection_limit()?;
-        // Hard refusal for managed/sweep enablement: reopening the same
-        // already-used v1 directory with managed-store flags does not create a
-        // managed format and must never expose sweep semantics (audit 3).
-        if config.enable_gc_sweep || config.managed_store {
+        // Hard refusal for managed/sweep enablement on raw un-upgraded v1 directories.
+        // Only directories explicitly upgraded offline via `upgrade-gc` may arm
+        // physical GC sweep (`--enable-gc-sweep`) alongside `--enable-gc`.
+        if config.managed_store {
             bail!(
                 "managed-store/sweep configuration is rejected: a v1 directory is \
                  permanently excluded from sweep"
             );
         }
+        let upgraded_sweep = if config.enable_gc_sweep {
+            if !config.enable_gc || !gc::has_upgraded_sweep_marker(dir.as_ref())? {
+                bail!(
+                    "managed-store/sweep configuration is rejected: a v1 directory is \
+                     permanently excluded from sweep (requires --enable-gc and offline `upgrade-gc`)"
+                );
+            }
+            true
+        } else {
+            false
+        };
         // One mutation epoch shared by the journal worker, the blob store
         // and the GC engine: every commit-order bump (append, vault
         // replacement, checkpoint publish, blob publish, damage mark) must be
@@ -368,7 +474,7 @@ impl Server {
         let gc = Arc::new(gc::Gc::open(
             config.enable_gc,
             config.enable_gc_sweep,
-            config.managed_store,
+            config.managed_store || upgraded_sweep,
             epoch.clone(),
             writers,
             config.enable_gc.then(|| data_root.join("gc")),
@@ -381,6 +487,7 @@ impl Server {
             Arc::new(checkpoint::CheckpointStore::disabled())
         };
         let active = Arc::new(gc::ActiveUploads::default());
+        let gc_handle = Some(gc.clone());
         let app = App::new(
             policy.clone(),
             config,
@@ -414,6 +521,7 @@ impl Server {
         Ok(Self {
             connection_limit,
             listener,
+            tls: None,
             router,
             shutdown,
             released,
@@ -421,6 +529,7 @@ impl Server {
             policy,
             audit,
             scrub_control,
+            gc_handle,
         })
     }
 
@@ -529,6 +638,7 @@ impl Server {
         Ok(Self {
             connection_limit,
             listener,
+            tls: None,
             router,
             shutdown,
             released,
@@ -536,6 +646,7 @@ impl Server {
             policy,
             audit,
             scrub_control: None,
+            gc_handle: None,
         })
     }
 
@@ -601,13 +712,35 @@ impl ReloadAudit {
 }
 
 impl Server {
+    /// Attach a pre-validated TLS/mTLS acceptor to this server listener.
+    pub fn with_tls_acceptor(mut self, acceptor: BuiltTlsAcceptor) -> Self {
+        self.tls = Some(acceptor.0);
+        self
+    }
+
+    /// Build and attach a TLS/mTLS acceptor to this server listener.
+    pub fn with_tls(self, tls: &TlsConfig) -> anyhow::Result<Self> {
+        let acceptor = tls.build_acceptor()?;
+        Ok(self.with_tls_acceptor(acceptor))
+    }
+
+    /// Override the monotonic grace window required between sealing and
+    /// physically sweeping a GC plan (defaults to 14 days).
+    pub fn with_gc_grace(self, grace: std::time::Duration) -> Self {
+        if let Some(gc) = &self.gc_handle {
+            gc.set_grace(grace);
+        }
+        self
+    }
+
     /// Stop accepting connections when `shutdown` resolves, then drain requests.
     pub async fn serve(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
-        let result = transport::serve(
+        let result = transport::serve_with_tls(
             self.listener,
+            self.tls,
             self.connection_limit,
             self.router,
             self.shutdown,
@@ -690,5 +823,158 @@ fn parse_id<const N: usize>(s: &str) -> Result<[u8; N]> {
         Err(Error::Bad("Invalid lowercase hex ID"))
     } else {
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn write_pem(dir: &Path, name: &str, contents: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn builtin_tls_and_mtls_required_vs_optional_work_over_http1() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Generate a CA, server cert, and client cert via rcgen.
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+        let server_params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        let server_key = rcgen::KeyPair::generate().unwrap();
+        let server_cert = server_params
+            .signed_by(&server_key, &ca_cert, &ca_key)
+            .unwrap();
+
+        let client_params = rcgen::CertificateParams::new(vec!["client.local".to_owned()]).unwrap();
+        let client_key = rcgen::KeyPair::generate().unwrap();
+        let client_cert = client_params
+            .signed_by(&client_key, &ca_cert, &ca_key)
+            .unwrap();
+
+        let ca_pem = write_pem(tmp.path(), "ca.pem", &ca_cert.pem());
+        let srv_cert_pem = write_pem(tmp.path(), "srv.crt", &server_cert.pem());
+        let srv_key_pem = write_pem(tmp.path(), "srv.key", &server_key.serialize_pem());
+
+        let token = "a".repeat(32);
+        let tokens = Tokens::load(None, Some(&token)).unwrap();
+
+        // 1. Required mTLS: unauthenticated client fails, mTLS client succeeds.
+        let tls_req = TlsConfig {
+            cert_file: srv_cert_pem.clone(),
+            key_file: srv_key_pem.clone(),
+            client_ca_file: Some(ca_pem.clone()),
+            client_auth: TlsClientAuth::Required,
+        };
+        let srv = Server::bind(&data_dir, "127.0.0.1:0".parse().unwrap(), tokens.clone())
+            .await
+            .unwrap()
+            .with_tls(&tls_req)
+            .unwrap();
+        let addr = srv.local_addr().unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let handle = tokio::spawn(srv.serve(async {
+            let _ = stop_rx.await;
+        }));
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca_cert.der().clone()).unwrap();
+
+        let no_auth_cfg = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots.clone())
+                .with_no_client_auth(),
+        );
+        let mtls_cfg = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots.clone())
+                .with_client_auth_cert(
+                    vec![client_cert.der().clone()],
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(
+                        client_key.serialize_der().into(),
+                    ),
+                )
+                .unwrap(),
+        );
+
+        let domain = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+
+        // Unauthenticated client must fail handshake or read when Required.
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let connector = tokio_rustls::TlsConnector::from(no_auth_cfg.clone());
+        let unauth_ok = match connector.connect(domain.clone(), tcp).await {
+            Ok(mut s) => {
+                let _ = s
+                    .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .await;
+                let mut buf = Vec::new();
+                s.read_to_end(&mut buf).await.is_ok() && buf.starts_with(b"HTTP/1.1 200")
+            }
+            Err(_) => false,
+        };
+        assert!(!unauth_ok, "Required mTLS must reject missing client cert");
+
+        // Authenticated mTLS client succeeds with 200 OK.
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let connector = tokio_rustls::TlsConnector::from(mtls_cfg.clone());
+        let mut tls_stream = connector.connect(domain.clone(), tcp).await.unwrap();
+        tls_stream
+            .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        tls_stream.read_to_end(&mut reply).await.unwrap();
+        assert!(
+            reply.starts_with(b"HTTP/1.1 200"),
+            "mTLS client expected 200, got {:?}",
+            String::from_utf8_lossy(&reply)
+        );
+
+        let _ = stop_tx.send(());
+        handle.await.unwrap().unwrap();
+
+        // 2. Optional mTLS: unauthenticated client ALSO succeeds.
+        let tls_opt = TlsConfig {
+            cert_file: srv_cert_pem,
+            key_file: srv_key_pem,
+            client_ca_file: Some(ca_pem),
+            client_auth: TlsClientAuth::Optional,
+        };
+        let srv2 = Server::bind(&data_dir, "127.0.0.1:0".parse().unwrap(), tokens)
+            .await
+            .unwrap()
+            .with_tls(&tls_opt)
+            .unwrap();
+        let addr2 = srv2.local_addr().unwrap();
+        let (stop_tx2, stop_rx2) = oneshot::channel::<()>();
+        let handle2 = tokio::spawn(srv2.serve(async {
+            let _ = stop_rx2.await;
+        }));
+
+        let tcp2 = tokio::net::TcpStream::connect(addr2).await.unwrap();
+        let connector2 = tokio_rustls::TlsConnector::from(no_auth_cfg);
+        let mut tls_stream2 = connector2.connect(domain, tcp2).await.unwrap();
+        tls_stream2
+            .write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply2 = Vec::new();
+        tls_stream2.read_to_end(&mut reply2).await.unwrap();
+        assert!(reply2.starts_with(b"HTTP/1.1 200"));
+
+        let _ = stop_tx2.send(());
+        handle2.await.unwrap().unwrap();
     }
 }

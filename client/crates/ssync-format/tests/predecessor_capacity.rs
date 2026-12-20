@@ -25,7 +25,7 @@ fn a_second_record_cannot_require_1001_nodes_in_the_first() {
             chunk_ids: vec![7; 32],
             thumb: None,
             media: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     });
     let chain: Vec<Id> = std::iter::successors(Some(source), |id| Some(conflict_id(id, 1)))

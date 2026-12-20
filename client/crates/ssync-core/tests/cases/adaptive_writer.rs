@@ -47,6 +47,7 @@ pub(super) fn info(v: &Vault, id: &str) -> FileInfo {
 #[test]
 fn ordinary_delta_slots_controls_restart_and_unlinkability() {
     let (f, v) = Fixture::configured();
+    v.set_cdc_chunking(false).unwrap();
     let chunk = 4 << 20;
     let mut source = Generated {
         size: chunk * 4,
@@ -140,6 +141,7 @@ fn ordinary_delta_slots_controls_restart_and_unlinkability() {
 #[test]
 fn operational_slot_limit_and_majority_rekey() {
     let (_f, v) = Fixture::configured();
+    v.set_cdc_chunking(false).unwrap();
     let chunk = 4 << 20;
     let mut source = Generated {
         size: chunk * 3,
@@ -190,6 +192,7 @@ fn delta_refuses_a_changed_source_or_stale_catalog_base() {
     }
 
     let (f, v) = Fixture::configured();
+    v.set_cdc_chunking(false).unwrap();
     let chunk = 4 << 20;
     let source = Generated {
         size: 3 * chunk,
@@ -240,6 +243,7 @@ fn delta_refuses_a_changed_source_or_stale_catalog_base() {
 #[test]
 fn queued_delta_resumes_acknowledged_chunk_and_respects_opt_out() {
     let (f, v) = Fixture::configured();
+    v.set_cdc_chunking(false).unwrap();
     let chunk = 4 << 20;
     let mut source = Generated {
         size: 4 * chunk,
@@ -424,6 +428,7 @@ fn production_compression_selection_and_off_control() {
 #[ignore = "800 MiB actual PUT body gate; run explicitly with --ignored --nocapture"]
 fn one_percent_edit_measured_upload_bodies_under_two_percent() {
     let (f, v) = Fixture::configured();
+    v.set_cdc_chunking(false).unwrap();
     v.set_writer_options(WriterOptions {
         compression: false,
         delta: true,
@@ -489,4 +494,125 @@ fn one_percent_edit_measured_upload_bodies_under_two_percent() {
         logs,
         (bodies + logs) as f64 / source.size as f64 * 100.0
     );
+}
+
+#[test]
+fn fastcdc_v3_shift_resistant_delta_reuses_shifted_chunks_across_stream_and_queue() {
+    struct InMemory(Vec<u8>);
+    impl ByteSource for InMemory {
+        fn len(&self) -> ssync_core::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+        fn read(&self, offset: u64, len: u32) -> ssync_core::Result<Vec<u8>> {
+            let start = (offset as usize).min(self.0.len());
+            let end = start.saturating_add(len as usize).min(self.0.len());
+            Ok(self.0[start..end].to_vec())
+        }
+    }
+
+    let (f, v) = Fixture::configured();
+    assert!(
+        v.cdc_chunking().unwrap(),
+        "FastCDC v3 must be enabled by default"
+    );
+
+    // 16 MiB deterministic high-entropy payload (~16 FastCDC chunks at avg=1 MiB).
+    let mut base_bytes = vec![0u8; 16 << 20];
+    blake3::Hasher::new()
+        .update(b"fastcdc-v3-vault-test")
+        .finalize_xof()
+        .fill(&mut base_bytes);
+
+    let id = send(&v, "shifted.bin", &InMemory(base_bytes.clone()));
+    let base_info = info(&v, &id);
+    assert_eq!(base_info.format_version, 3);
+    assert!(base_info.chunk_lengths.len() >= 8);
+    assert_eq!(
+        base_info
+            .chunk_lengths
+            .iter()
+            .map(|&n| u64::from(n))
+            .sum::<u64>(),
+        base_bytes.len() as u64
+    );
+
+    // Prepend 777 bytes right at offset 0! Fixed-offset chunking would miss 100% of chunks.
+    let mut shifted_bytes = b"prepended-at-offset-zero-".repeat(32);
+    shifted_bytes.truncate(777);
+    shifted_bytes.extend_from_slice(&base_bytes);
+
+    let puts_before = f.remote.call_count(ssync_net::CallKind::PutBlob);
+    assert_eq!(send(&v, "shifted.bin", &InMemory(shifted_bytes.clone())), id);
+    let puts_delta = f.remote.call_count(ssync_net::CallKind::PutBlob) - puts_before;
+    let delta_info = info(&v, &id);
+    assert_eq!(delta_info.format_version, 3);
+    assert_eq!(delta_info.key_slots.len(), 1);
+    let total_chunks = delta_info.chunk_lengths.len();
+    assert!(
+        puts_delta <= 2 && total_chunks >= 8,
+        "expected <=2 new chunks uploaded after offset-0 insertion, got puts={puts_delta} of {total_chunks}"
+    );
+
+    // Verify random-access cross-boundary range reads and whole-file readback!
+    for &(off, len) in &[
+        (0u64, 4096u32),
+        (511 * 1024, 1500 * 1024),
+        (7 * 1024 * 1024 + 123, 2 * 1024 * 1024),
+        (shifted_bytes.len() as u64 - 8192, 8192),
+    ] {
+        assert_eq!(
+            v.read_file_range(id.clone(), off, len).unwrap(),
+            shifted_bytes[off as usize..off as usize + len as usize]
+        );
+    }
+
+    // Now test durable transfer queue (`transfer_enqueue` + `transfer_run`) appending + inserting again!
+    let mut queued_bytes = b"second-header-shift-".repeat(25);
+    queued_bytes.extend_from_slice(&shifted_bytes);
+    let puts_before_q = f.remote.call_count(ssync_net::CallKind::PutBlob);
+    let job = v
+        .transfer_enqueue(req(
+            "shifted.bin",
+            queued_bytes.len(),
+            ConflictPolicy::Overwrite,
+        ))
+        .unwrap();
+    let done = v
+        .transfer_run(
+            job,
+            &InMemory(queued_bytes.clone()),
+            &Progress(|_, _| {}),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(done.node_id, id);
+    let puts_q = f.remote.call_count(ssync_net::CallKind::PutBlob) - puts_before_q;
+    assert!(
+        puts_q <= 2,
+        "expected <=2 new chunks uploaded on queued shift overwrite, got {puts_q}"
+    );
+    let q_info = info(&v, &id);
+    assert_eq!(q_info.format_version, 3);
+    assert_eq!(q_info.key_slots.len(), 2);
+
+    // Peer sync + export whole file to verify end-to-end whole-file content_hash check!
+    let peer_dir = tempfile::tempdir().unwrap();
+    let reader = Vault::open_with_remote(
+        peer_dir.path().join("data").to_str().unwrap().into(),
+        peer_dir.path().join("cache").to_str().unwrap().into(),
+        Box::new(f.remote.clone()),
+    )
+    .unwrap();
+    reader
+        .configure(URL.into(), TOKEN.into(), "reader".into())
+        .unwrap();
+    reader
+        .unlock_with_recovery_key(SECRETS.2.to_text().to_string())
+        .unwrap();
+    reader.sync_now().unwrap();
+    let exported = peer_dir.path().join("restored.bin");
+    reader
+        .export_file_parallel(id.clone(), exported.to_str().unwrap().into())
+        .unwrap();
+    assert_eq!(std::fs::read(&exported).unwrap(), queued_bytes);
 }

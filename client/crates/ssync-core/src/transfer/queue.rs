@@ -621,8 +621,17 @@ impl Vault {
         let request = self.unlocked()?.request()?;
         let name = preflight::normalize(&req.name)?;
         let options = self.upload_writer_options(&request)?;
+        let cdc_pref = self.upload_cdc_enabled(&request)?;
         let (chunk_size, _) =
             self.upload_geometry(&request, req.size, || self.admit_transfer(&request))?;
+        let version: u32 = if options.delta
+            && cdc_pref
+            && req.size >= fmt::delta::MIN_DELTA_FILE_SIZE
+        {
+            3
+        } else {
+            2
+        };
         let parent = browse::parse(&req.parent_id)?;
         preflight::check_not_reserved(parent, &name)?;
         self.work(
@@ -681,8 +690,8 @@ impl Vault {
                 ])?;
                 let id = u64::try_from(tx.last_insert_rowid())
                     .map_err(|_| index::corrupt("transfer job id"))?;
-                tx.execute("INSERT INTO transfer_encoding VALUES(?,2,?,?)",
-                    params![id, chunk_size, options.compression])?;
+                tx.execute("INSERT INTO transfer_encoding VALUES(?,?,?,?)",
+                    params![id, version, chunk_size, options.compression])?;
                 tx.commit()?;
                 Ok(id)
             },

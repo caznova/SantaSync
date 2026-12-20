@@ -18,7 +18,7 @@ clap = { workspace = true }
 ctrlc = "=3.5.3"
 rpassword = "=7.5.5"
 rusqlite = { workspace = true }
-rustix = { version = "=1.1.6", features = ["fs", "process"] }
+rustix = { version = "=1.1.6", features = ["fs", "process", "net"] }
 ssync-core = { workspace = true }
 ssync-format = { workspace = true }
 ssync-net = { workspace = true }

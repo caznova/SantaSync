@@ -109,7 +109,7 @@ impl Case {
                     content_hash: ssync_format::content_hash(plain).to_vec(),
                     media: None,
                     thumb: None,
-                }),
+                 chunk_lengths: Vec::new() }),
                 ..Default::default()
             })
         };

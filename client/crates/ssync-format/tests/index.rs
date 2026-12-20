@@ -31,6 +31,7 @@ fn file_info(hash: u8, size: u64) -> FileInfo {
         chunk_ids: vec![hash; 32 * size.div_ceil(u64::from(CS)) as usize],
         thumb: None,
         media: None,
+        chunk_lengths: Vec::new(),
     }
 }
 

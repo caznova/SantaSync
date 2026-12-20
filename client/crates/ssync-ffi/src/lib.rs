@@ -261,4 +261,35 @@ impl Vault {
     pub fn evict_cache(&self, bytes_to_free: u64) -> Result<u64> {
         self.0.evict_cache(bytes_to_free)
     }
+    /// Prune orphaned local frame payloads, optimize FTS5 segments, and VACUUM SQLCipher `store.db`.
+    pub fn compact_local_store(&self) -> Result<LocalCompactionReport> {
+        self.0.compact_local_store()
+    }
+    /// Enable or disable Content-Defined Chunking (`FileInfo` `format_version = 3` FastCDC).
+    pub fn set_cdc_chunking(&self, enabled: bool) -> Result<()> {
+        self.0.set_cdc_chunking(enabled)
+    }
+    /// Whether FastCDC variable chunking (`format_version = 3`) is enabled.
+    pub fn cdc_chunking(&self) -> Result<bool> {
+        self.0.cdc_chunking()
+    }
+    /// Declare a sweep-capable `history-and-reservations` GC plan covering live files, Trash,
+    /// Version History, and pending local upload reservations.
+    pub fn gc_declare_for_sweep(&self) -> Result<GcInspection> {
+        self.0.gc_declare_for_sweep()
+    }
+    /// Execute physical reclamation (`POST /v2/gc/plans/{id}/sweep`) for a sealed plan.
+    pub fn gc_sweep_plan(
+        &self,
+        plan_id: String,
+        manifest_digest: String,
+        request_id: Option<String>,
+    ) -> Result<GcSweepOutcome> {
+        self.0
+            .gc_sweep_plan(&plan_id, &manifest_digest, request_id.as_deref())
+    }
+    /// Declare a `history-and-reservations` GC plan and execute physical sweep when sweepable.
+    pub fn gc_declare_and_sweep(&self) -> Result<GcSweepOutcome> {
+        self.0.gc_declare_and_sweep()
+    }
 }

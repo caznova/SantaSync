@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var newInstanceAlias = ""
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -231,8 +232,61 @@ struct SettingsView: View {
                             Button("Clear Cache") { Task { await vm.clearCache() } }
                                 .disabled(vm.vaultState != .unlocked || vm.isBusy)
                             Spacer()
-                            Button("Forget Local Vault…", role: .destructive) { confirmReset = true }
-                                .disabled(vm.isBusy || vm.vaultState == .notConfigured)
+                            Button("Forget Local Vault…", role: .destructive) {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    confirmReset = true
+                                }
+                                DispatchQueue.main.async {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        scrollProxy.scrollTo("confirm-reset-local-vault", anchor: .bottom)
+                                    }
+                                }
+                            }
+                            .disabled(vm.isBusy || vm.vaultState == .notConfigured || confirmReset)
+                        }
+
+                        if confirmReset {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Forget the local vault on this Mac?", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.red)
+                                Text(ForgetCopy.message)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    Button("Cancel") {
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            confirmReset = false
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(vm.isBusy)
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        confirmReset = false
+                                        Task {
+                                            await vm.resetLocalVault()
+                                            page = .main
+                                        }
+                                    } label: {
+                                        Text("Remove Local Vault Data")
+                                            .fontWeight(.semibold)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.red)
+                                    .controlSize(.small)
+                                    .disabled(vm.isBusy)
+                                }
+                            }
+                            .padding(10)
+                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.red.opacity(0.28), lineWidth: 1)
+                            )
+                            .id("confirm-reset-local-vault")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -241,6 +295,7 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
+        }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 540)
@@ -254,17 +309,7 @@ struct SettingsView: View {
         }
         .onChange(of: prefs.activeInstanceID) { _, _ in
             aliasDraft = prefs.activeInstanceAlias
-        }
-        .confirmationDialog("Forget the local vault on this Mac?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Remove Local Vault Data", role: .destructive) {
-                Task {
-                    await vm.resetLocalVault()
-                    page = .main
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ForgetCopy.message)
+            confirmReset = false
         }
     }
 

@@ -173,7 +173,7 @@ fn identity(file: &File) -> Result<[u8; 16]> {
     Ok(out)
 }
 
-fn restore_one(state: &State, scratch: &File, job: Job) -> Result<bool> {
+fn verify_existing_staged(state: &State, job: &Job) -> Result<bool> {
     let existing = openat(
         &job.dir,
         job.name.as_str(),
@@ -219,105 +219,214 @@ fn restore_one(state: &State, scratch: &File, job: Job) -> Result<bool> {
             );
             Ok(true)
         }
-        Err(Errno::NOENT) => {
-            let part = hex::encode(ssync_format::random_id()?);
-            child_file(state, job.id, scratch, part.as_ref())?;
-            rename_new(scratch, part.as_ref(), &job.dir, job.name.as_ref())?;
-            job.dir.sync_all()?;
-            Ok(false)
-        }
+        Err(Errno::NOENT) => Ok(false),
         Err(e) => Err(e.into()),
     }
 }
 
+fn write_staged_bytes(dir: &File, name: &OsStr, plain: &[u8]) -> Result<()> {
+    let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut out = File::from(openat(dir, name, flags, Mode::RUSR | Mode::WUSR)?);
+    let result = (|| -> Result<()> {
+        if !plain.is_empty() {
+            out.write_all(plain)?;
+        }
+        out.sync_all()?;
+        Ok(())
+    })();
+    let finish = (|| -> Result<()> {
+        let opened = rustix::fs::fstat(&out)?;
+        let now = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        ensure!(
+            (opened.st_dev, opened.st_ino) == (now.st_dev, now.st_ino),
+            "restored file replaced"
+        );
+        if result.is_err() {
+            rustix::fs::unlinkat(dir, name, AtFlags::empty())?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = finish {
+        let e = match result {
+            Err(original) => original.context(format!("cleanup failed: {e:#}")),
+            Ok(()) => e,
+        };
+        return Err(e.context(super::Unverified));
+    }
+    result
+}
+
+fn restore_one(state: &State, scratch: &File, job: Job) -> Result<bool> {
+    if verify_existing_staged(state, &job)? {
+        return Ok(true);
+    }
+    let part = hex::encode(ssync_format::random_id()?);
+    child_file(state, job.id, scratch, part.as_ref())?;
+    rename_new(scratch, part.as_ref(), &job.dir, job.name.as_ref())?;
+    job.dir.sync_all()?;
+    Ok(false)
+}
+
+fn restore_batch(state: &State, scratch: &File, batch: Vec<Job>) -> Result<Counts> {
+    let mut counts = Counts::default();
+    let mut pending = Vec::with_capacity(batch.len());
+    for job in batch {
+        if verify_existing_staged(state, &job)? {
+            counts.verified += 1;
+        } else {
+            pending.push(job);
+        }
+    }
+    if pending.is_empty() {
+        return Ok(counts);
+    }
+    let ids: Vec<String> = pending.iter().map(|j| j.id.clone()).collect();
+    let prefetched = if pending.len() >= 2 {
+        state.vault.read_small_files_batch(&ids)?
+    } else {
+        vec![None; pending.len()]
+    };
+    for (job, maybe_plain) in pending.into_iter().zip(prefetched) {
+        let part = hex::encode(ssync_format::random_id()?);
+        if let Some(plain) = maybe_plain {
+            write_staged_bytes(scratch, part.as_ref(), &plain)?;
+        } else {
+            child_file(state, job.id, scratch, part.as_ref())?;
+        }
+        rename_new(scratch, part.as_ref(), &job.dir, job.name.as_ref())?;
+        counts.restored += 1;
+    }
+    Ok(counts)
+}
+
+const RESTORE_BATCH_FILES: usize = 128;
+
 fn tree(state: &State, id: String, root: &File, scratch: &File, jobs: usize) -> Result<Counts> {
+    struct CheckedDir {
+        dir: File,
+        expected: std::collections::HashSet<String>,
+    }
+
     std::thread::scope(|scope| {
-        let (send, recv) = mpsc::sync_channel::<Job>(jobs);
+        let (send, recv) = mpsc::sync_channel::<Vec<Job>>(jobs * 2);
         let recv = std::sync::Arc::new(Mutex::new(recv));
-        let (done_send, done) = mpsc::channel();
+        let (done_send, done) = mpsc::channel::<Result<Counts>>();
         for _ in 0..jobs {
             let recv = recv.clone();
             let done = done_send.clone();
             scope.spawn(move || {
                 loop {
-                    let job = recv.lock().expect("restore queue poisoned").recv();
-                    let Ok(job) = job else { break };
-                    let result = restore_one(state, scratch, job);
-                    if done.send(result).is_err() {
+                    let batch = recv.lock().expect("restore queue poisoned").recv();
+                    let Ok(batch) = batch else { break };
+                    let result = restore_batch(state, scratch, batch);
+                    let is_err = result.is_err();
+                    if done.send(result).is_err() || is_err {
                         break;
                     }
                 }
             });
         }
         drop(done_send);
+
         let mut counts = Counts::default();
         let mut work = Frontier::new(id);
-        while let Some((id, parent)) = work.pop() {
-            let mut dir = root.try_clone()?;
-            for name in &work.relative(parent) {
-                dir = openat(&dir, name, DIR, Mode::empty())?.into();
-            }
-            let mut outstanding = 0;
-            let mut expected = std::collections::HashSet::new();
-            let mut collect = |outstanding: &mut usize| -> Result<()> {
-                if done.recv()?? {
-                    counts.verified += 1;
-                } else {
-                    counts.restored += 1;
+        let mut checked_dirs: Vec<CheckedDir> = Vec::new();
+        let mut current_batch: Vec<Job> = Vec::with_capacity(RESTORE_BATCH_FILES);
+        let mut outstanding_batches = 0usize;
+
+        let collect_one = |outstanding: &mut usize, counts: &mut Counts| -> Result<()> {
+            let batch_counts = done.recv()??;
+            counts.restored += batch_counts.restored;
+            counts.verified += batch_counts.verified;
+            *outstanding -= 1;
+            Ok(())
+        };
+
+        let walk_result = (|| -> Result<()> {
+            while let Some((id, parent)) = work.pop() {
+                let mut dir = root.try_clone()?;
+                for name in &work.relative(parent) {
+                    dir = openat(&dir, name, DIR, Mode::empty())?.into();
                 }
-                *outstanding -= 1;
-                Ok(())
-            };
-            browse::children(&state.vault, &id, |node| {
-                ensure!(
-                    ssync_format::is_valid_name(&node.name)
-                        && !matches!(node.display_name.as_str(), "" | "." | "..")
-                        && !node.display_name.contains(['/', '\0']),
-                    "unsafe restore name"
-                );
-                let name = node.display_name;
-                ensure!(
-                    expected.insert(name.clone()),
-                    "colliding names in restore staging"
-                );
-                if node.kind == NodeKind::Dir {
-                    match mkdirat(&dir, name.as_str(), Mode::RWXU) {
-                        Ok(()) | Err(Errno::EXIST) => (),
-                        Err(e) => return Err(e.into()),
+                let mut expected = std::collections::HashSet::new();
+                browse::children(&state.vault, &id, |node| {
+                    ensure!(
+                        ssync_format::is_valid_name(&node.name)
+                            && !matches!(node.display_name.as_str(), "" | "." | "..")
+                            && !node.display_name.contains(['/', '\0']),
+                        "unsafe restore name"
+                    );
+                    let name = node.display_name;
+                    ensure!(
+                        expected.insert(name.clone()),
+                        "colliding names in restore staging"
+                    );
+                    if node.kind == NodeKind::Dir {
+                        match mkdirat(&dir, name.as_str(), Mode::RWXU) {
+                            Ok(()) | Err(Errno::EXIST) => (),
+                            Err(e) => return Err(e.into()),
+                        }
+                        drop(openat(&dir, name.as_str(), DIR, Mode::empty())?);
+                        work.push(parent, &name, node.id);
+                    } else {
+                        current_batch.push(Job {
+                            dir: dir.try_clone()?,
+                            name,
+                            id: node.id,
+                        });
+                        if current_batch.len() >= RESTORE_BATCH_FILES {
+                            let batch = std::mem::replace(
+                                &mut current_batch,
+                                Vec::with_capacity(RESTORE_BATCH_FILES),
+                            );
+                            send.send(batch)?;
+                            outstanding_batches += 1;
+                            if outstanding_batches >= jobs * 3 {
+                                collect_one(&mut outstanding_batches, &mut counts)?;
+                            }
+                        }
                     }
-                    drop(openat(&dir, name.as_str(), DIR, Mode::empty())?);
-                    work.push(parent, &name, node.id);
-                } else {
-                    send.send(Job {
-                        dir: dir.try_clone()?,
-                        name,
-                        id: node.id,
-                    })?;
-                    outstanding += 1;
-                    if outstanding >= jobs * 2 {
-                        collect(&mut outstanding)?;
-                    }
-                }
-                Ok(())
-            })?;
-            while outstanding != 0 {
-                collect(&mut outstanding)?;
+                    Ok(())
+                })?;
+                checked_dirs.push(CheckedDir { dir, expected });
             }
-            for entry in rustix::fs::Dir::read_from(&dir)? {
+            if !current_batch.is_empty() {
+                send.send(current_batch)?;
+                outstanding_batches += 1;
+            }
+            Ok(())
+        })();
+
+        drop(send);
+        if let Err(e) = walk_result {
+            while outstanding_batches != 0 {
+                let _ = done.recv();
+                outstanding_batches -= 1;
+            }
+            return Err(e);
+        }
+        while outstanding_batches != 0 {
+            collect_one(&mut outstanding_batches, &mut counts)?;
+        }
+
+        // Verify directory contents and coalesce directory fsyncs to 1 per directory
+        // instead of 1 per restored file.
+        for mut checked in checked_dirs {
+            for entry in rustix::fs::Dir::read_from(&checked.dir)? {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
                 if !matches!(name, b"." | b"..") {
                     ensure!(
-                        expected.remove(std::str::from_utf8(name)?),
+                        checked.expected.remove(std::str::from_utf8(name)?),
                         "unexpected entry in restore staging"
                     );
                 }
             }
             ensure!(
-                expected.is_empty(),
+                checked.expected.is_empty(),
                 "missing or colliding names in restore staging"
             );
-            dir.sync_all()?;
+            checked.dir.sync_all()?;
         }
         Ok(counts)
     })

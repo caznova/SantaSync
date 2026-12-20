@@ -129,6 +129,10 @@ pub struct FileInfo {
     pub key_slots: Vec<Vec<u8>>,
     #[prost(bytes = "vec", tag = "10")]
     pub chunk_key_slots: Vec<u8>,
+    /// V3 variable chunk plaintext lengths (`format_version == 3`), one `u32` per chunk in
+    /// `chunk_ids`, each in `1..=chunk_size`, summing to `size`. Empty in v1 and v2.
+    #[prost(uint32, repeated, tag = "11")]
+    pub chunk_lengths: Vec<u32>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -197,6 +201,7 @@ impl std::fmt::Debug for FileInfo {
             )
             .field("chunk_size", &self.chunk_size)
             .field("chunk_ids", &format_args!("{} bytes", self.chunk_ids.len()))
+            .field("chunk_lengths_len", &self.chunk_lengths.len())
             .field("thumb", &self.thumb)
             .field("media", &self.media)
             .finish()
@@ -213,6 +218,178 @@ impl FileInfo {
 
     pub fn is_v2(&self) -> bool {
         self.format_version == 2
+    }
+
+    pub fn is_v3(&self) -> bool {
+        self.format_version == 3
+    }
+
+    /// True when the entry uses the v2+ (`0x02`) chunk envelope, key-slot table, and v2 record budget.
+    pub fn uses_v2_envelope(&self) -> bool {
+        matches!(self.format_version, 2 | 3)
+    }
+
+    /// Number of chunks described by this manifest under its `format_version`.
+    pub fn chunk_count(&self) -> crate::Result<u64> {
+        match self.format_version {
+            0..=2 => crate::blob::chunk_count_for_version(
+                self.size,
+                self.chunk_size,
+                self.format_version,
+            ),
+            3 => {
+                crate::blob::check_chunk_size_for_version(self.chunk_size, 3)?;
+                if (self.size == 0) != self.chunk_lengths.is_empty() {
+                    return Err(Error::Invalid("chunk lengths"));
+                }
+                Ok(self.chunk_lengths.len() as u64)
+            }
+            _ => Err(Error::Invalid("format version")),
+        }
+    }
+
+    /// Expected plaintext byte length of chunk `index` under `format_version`.
+    pub fn chunk_len(&self, index: u64) -> crate::Result<usize> {
+        match self.format_version {
+            0..=2 => crate::blob::chunk_len_for_version(
+                self.size,
+                self.chunk_size,
+                index,
+                self.format_version,
+            ),
+            3 => {
+                crate::blob::check_chunk_size_for_version(self.chunk_size, 3)?;
+                let idx = usize::try_from(index).map_err(|_| Error::Invalid("chunk index"))?;
+                let &len = self
+                    .chunk_lengths
+                    .get(idx)
+                    .ok_or(Error::Invalid("chunk index"))?;
+                if !(1..=self.chunk_size).contains(&len) {
+                    return Err(Error::Invalid("chunk length"));
+                }
+                Ok(len as usize)
+            }
+            _ => Err(Error::Invalid("format version")),
+        }
+    }
+
+    /// Maximum stored ciphertext size of chunk `index` under `format_version`.
+    pub fn max_chunk_blob_len(&self, index: u64) -> crate::Result<u64> {
+        let len = self.chunk_len(index)? as u64;
+        let overhead = if self.uses_v2_envelope() {
+            crate::blob::CHUNK_V2_OVERHEAD
+        } else {
+            crate::blob::ENVELOPE_OVERHEAD
+        };
+        Ok(len + overhead as u64)
+    }
+
+    /// Plaintext `[start, end)` range of chunk `index` under `format_version`.
+    pub fn chunk_byte_range(&self, index: u64) -> crate::Result<std::ops::Range<u64>> {
+        match self.format_version {
+            0..=2 => crate::blob::chunk_byte_range_for_version(
+                self.size,
+                self.chunk_size,
+                index,
+                self.format_version,
+            ),
+            3 => {
+                let len = self.chunk_len(index)? as u64;
+                let idx = index as usize;
+                let mut start = 0u64;
+                for &prev in &self.chunk_lengths[..idx] {
+                    start = start
+                        .checked_add(u64::from(prev))
+                        .ok_or(Error::Invalid("chunk lengths"))?;
+                }
+                Ok(start..start + len)
+            }
+            _ => Err(Error::Invalid("format version")),
+        }
+    }
+
+    /// Returns `(chunk_index, chunk_byte_range)` pairs intersecting `[offset, offset + len)`.
+    pub fn chunks_with_ranges(
+        &self,
+        offset: u64,
+        len: u64,
+    ) -> crate::Result<Vec<(u64, std::ops::Range<u64>)>> {
+        match self.format_version {
+            0..=2 => {
+                let indices = crate::blob::chunks_for_range_for_version(
+                    self.size,
+                    self.chunk_size,
+                    offset,
+                    len,
+                    self.format_version,
+                )?;
+                let mut out = Vec::with_capacity((indices.end - indices.start) as usize);
+                for i in indices {
+                    let r = crate::blob::chunk_byte_range_for_version(
+                        self.size,
+                        self.chunk_size,
+                        i,
+                        self.format_version,
+                    )?;
+                    out.push((i, r));
+                }
+                Ok(out)
+            }
+            3 => {
+                crate::blob::check_chunk_size_for_version(self.chunk_size, 3)?;
+                let end = offset.saturating_add(len).min(self.size);
+                if offset >= end {
+                    return Ok(Vec::new());
+                }
+                let mut out = Vec::new();
+                let mut pos = 0u64;
+                for (idx, &clen) in self.chunk_lengths.iter().enumerate() {
+                    if !(1..=self.chunk_size).contains(&clen) {
+                        return Err(Error::Invalid("chunk length"));
+                    }
+                    let next = pos
+                        .checked_add(u64::from(clen))
+                        .ok_or(Error::Invalid("chunk lengths"))?;
+                    if next > offset && pos < end {
+                        out.push((idx as u64, pos..next));
+                    }
+                    pos = next;
+                    if pos >= end {
+                        break;
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err(Error::Invalid("format version")),
+        }
+    }
+
+    /// Enforces writer size, chunk-count, and single-blob framing limits for this entry.
+    pub fn check_writer_limits(&self, blob_16m_framed: Option<bool>) -> crate::Result<usize> {
+        match self.format_version {
+            0 | 1 => {
+                crate::blob::writer_chunk_count(self.size, self.chunk_size)?;
+                Ok(crate::blob::MAX_FILE_CHUNKS)
+            }
+            2 => {
+                let framed =
+                    blob_16m_framed.ok_or(Error::Invalid("record: v2 writer required"))?;
+                crate::blob::writer_chunk_count_v2(self.size, self.chunk_size, framed)?;
+                Ok(crate::blob::MAX_FILE_CHUNKS_V2)
+            }
+            3 => {
+                let framed =
+                    blob_16m_framed.ok_or(Error::Invalid("record: v2 writer required"))?;
+                crate::blob::writer_check_v3(
+                    self.size,
+                    self.chunk_size,
+                    &self.chunk_lengths,
+                    framed,
+                )?;
+                Ok(crate::blob::MAX_FILE_CHUNKS_V2)
+            }
+            _ => Err(Error::InvalidOp(crate::index::InvalidOp::FormatVersion)),
+        }
     }
 
     pub fn key_for_chunk(&self, index: u64) -> Option<crate::FileKey> {
@@ -334,6 +511,13 @@ fn checked_file_len(file: &FileInfo) -> Option<usize> {
         checked_field_len(&mut n, 9, key.len())?;
     }
     checked_bytes_field(&mut n, 10, file.chunk_key_slots.len())?;
+    if !file.chunk_lengths.is_empty() {
+        let mut body = 0usize;
+        for &len in &file.chunk_lengths {
+            checked_len_add(&mut body, encoding::encoded_len_varint(u64::from(len)))?;
+        }
+        checked_field_len(&mut n, 11, body)?;
+    }
     Some(n)
 }
 
@@ -403,7 +587,7 @@ impl LogRecord {
     /// manifests. A record without one keeps the v1 writer limits whatever it is sealed with.
     pub fn requires_v2_writer(&self) -> bool {
         self.ops.iter().any(|op| {
-            matches!(&op.kind, Some(op::Kind::Put(put)) if put.file.as_ref().is_some_and(FileInfo::is_v2))
+            matches!(&op.kind, Some(op::Kind::Put(put)) if put.file.as_ref().is_some_and(FileInfo::uses_v2_envelope))
         })
     }
 }
@@ -462,18 +646,7 @@ fn seal_record_with_policy(
         if let Some(op::Kind::Put(put)) = &op.kind
             && let Some(file) = &put.file
         {
-            let id_cap = match file.format_version {
-                0 | 1 => {
-                    crate::blob::writer_chunk_count(file.size, file.chunk_size)?;
-                    crate::blob::MAX_FILE_CHUNKS
-                }
-                2 => {
-                    let framed = v2_framed.ok_or(Error::Invalid("record: v2 writer required"))?;
-                    crate::blob::writer_chunk_count_v2(file.size, file.chunk_size, framed)?;
-                    crate::blob::MAX_FILE_CHUNKS_V2
-                }
-                _ => return Err(Error::InvalidOp(crate::index::InvalidOp::FormatVersion)),
-            };
+            let id_cap = file.check_writer_limits(v2_framed)?;
             if file.chunk_ids.len() > 32 * id_cap {
                 return Err(Error::FileTooLarge);
             }
@@ -656,7 +829,7 @@ mod tests {
                         chunk_ids: vec![5; chunks * 32],
                         thumb: None,
                         media: None,
-                    }),
+                     chunk_lengths: Vec::new() }),
                     ..Default::default()
                 })],
                 ..Default::default()
@@ -719,7 +892,7 @@ mod tests {
                 media: None,
                 key_slots: Vec::new(),
                 chunk_key_slots: Vec::new(),
-            })
+             chunk_lengths: Vec::new() })
         }
         fn put(id: u8, name: &str, kind: NodeKind, file: Option<FileInfo>) -> Op {
             Op::put(PutNode {

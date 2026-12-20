@@ -28,6 +28,16 @@ public partial class MainWindow : Window
     {
         if (DataContext is VaultViewModel old) old.PropertyChanged -= Changed;
         ClearInputs();
+        if (string.IsNullOrWhiteSpace(Vm.ServerUrl))
+        {
+            var defaultUrl = Environment.GetEnvironmentVariable("SSYNC_DEFAULT_SERVER_URL");
+            if (string.IsNullOrWhiteSpace(defaultUrl))
+            {
+                var hintFile = Path.Combine(AppContext.BaseDirectory, "default-server-url.txt");
+                if (File.Exists(hintFile)) defaultUrl = File.ReadAllText(hintFile).Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(defaultUrl)) Vm.ServerUrl = defaultUrl;
+        }
         DataContext = Vm;
         Vm.PropertyChanged += Changed;
         Title = "sSync";

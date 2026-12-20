@@ -202,6 +202,7 @@ impl Db {
                 head: j.index.head(),
                 vault_etag: hex::encode(etag),
                 epoch: epoch.get(),
+                prefix: Some(j.index.prefix),
             })
         })
         .await

@@ -29,7 +29,7 @@ fn put(id: Id, hash: Option<u8>) -> Op {
             chunk_ids: vec![],
             thumb: None,
             media: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     })
 }

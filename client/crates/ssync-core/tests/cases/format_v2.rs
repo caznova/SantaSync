@@ -59,6 +59,7 @@ pub(super) fn v2(
         chunk_ids: ids,
         thumb,
         media: None,
+        chunk_lengths: Vec::new(),
     };
     (info, blobs)
 }
@@ -389,7 +390,7 @@ fn v2_slot_and_version_mismatches_fail_closed_before_publication() {
         chunk_ids: fmt::blob_id(&v1_frame).to_vec(),
         thumb: None,
         media: None,
-    };
+     chunk_lengths: Vec::new() };
     let mut v1_entry = v1_ok.clone();
     v1_entry.chunk_ids = fmt::blob_id(&v2_frame).to_vec();
     let (mut v2_entry, _) = v2(b"abc", CS as u32, &[0], &[true], None);

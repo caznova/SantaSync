@@ -569,6 +569,7 @@ fn core_10gib_contiguous_overwrite() {
             delta: true,
         })
         .unwrap();
+    writer.set_cdc_chunking(false).unwrap();
     let baseline = upload(&writer, &Source(false));
     assert_eq!(baseline.status, UploadStatus::Uploaded);
     let id = baseline.node.id;

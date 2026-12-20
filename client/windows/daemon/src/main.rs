@@ -13,6 +13,10 @@ mod state;
 mod upload_cooldown;
 mod vfs;
 #[cfg(windows)]
+mod cfapi;
+#[allow(dead_code)]
+mod cfapi_abi;
+#[cfg(windows)]
 mod winfsp;
 mod winfsp_abi;
 use anyhow::Result;

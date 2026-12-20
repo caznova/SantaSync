@@ -64,7 +64,7 @@ fn file(id: Id, hash: u8, base_seq: u64) -> Op {
             chunk_ids: vec![],
             thumb: None,
             media: None,
-        }),
+         chunk_lengths: Vec::new() }),
         ..Default::default()
     })
 }

@@ -80,6 +80,19 @@ impl Pool {
                 .unwrap_or_else(|e| e.into_inner()),
         );
     }
+    pub fn has_busy(&self) -> bool {
+        let s = self.state();
+        s.local != 0 || !s.busy.is_empty()
+    }
+    pub fn drain_idle_for_vacuum(&self) {
+        let mut s = self.state();
+        for db in s.idle.drain(..) {
+            if !db.is_autocommit() {
+                let _ = db.execute_batch("ROLLBACK");
+            }
+            drop(db);
+        }
+    }
 }
 /// A key used outside the shell, only for bounded local work. The value is
 /// dropped before waking closers; this lease never spans a network call.

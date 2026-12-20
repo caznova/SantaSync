@@ -1486,10 +1486,11 @@ public final class VaultViewModel: ObservableObject {
         locking = true
         wipeTransfers()
         defer { locking = false }
-        await perform("Resetting…") {
+        await perform("Resetting…", allowDuringRecovery: true) {
             let removedSlot = self.preferences.activeInstanceID
             let hadMultiple = self.preferences.hostInstances.count > 1
             _ = try await self.transport.reset()
+            self.recoveryAuthenticationRequired = false
             self.sessionStoreResolver(removedSlot).eraseAndMarkLocked()
             self.storage = nil
             self.lastSync = nil

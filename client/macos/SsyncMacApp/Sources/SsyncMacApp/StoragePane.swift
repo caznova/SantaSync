@@ -122,15 +122,59 @@ struct StoragePane: View {
             }
 
             Section {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Forget Local Vault")
-                        Text("Removes everything sSync keeps on this Mac. Files on the server are not touched.")
-                            .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Forget Local Vault")
+                            Text("Removes everything sSync keeps on this Mac. Files on the server are not touched.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Forget Local Vault…", role: .destructive) {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                confirmForget = true
+                            }
+                        }
+                        .disabled(vm.isBusy || confirmForget)
                     }
-                    Spacer()
-                    Button("Forget Local Vault…", role: .destructive) { confirmForget = true }
-                        .disabled(vm.isBusy)
+
+                    if confirmForget {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Forget the local vault on this Mac?", systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.red)
+                            Text(ForgetCopy.message)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Button("Cancel") {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        confirmForget = false
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(vm.isBusy)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    confirmForget = false
+                                    Task { await vm.resetLocalVault() }
+                                } label: {
+                                    Text("Remove Local Vault Data")
+                                        .fontWeight(.semibold)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                                .disabled(vm.isBusy)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.red.opacity(0.28), lineWidth: 1)
+                        )
+                    }
                 }
             }
         }
@@ -139,12 +183,6 @@ struct StoragePane: View {
         .task {
             await vm.refreshStorage()
             await vm.refreshServerStats()
-        }
-        .confirmationDialog("Forget the local vault on this Mac?", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("Remove Local Vault Data", role: .destructive) { Task { await vm.resetLocalVault() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ForgetCopy.message)
         }
         .confirmationDialog("Declare the current live set?", isPresented: $confirmDeclare, titleVisibility: .visible) {
             // The dialog can outlive the state it was opened on; the view model checks again after the tap.

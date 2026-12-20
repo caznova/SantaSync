@@ -28,6 +28,7 @@ pub enum CallKind {
     GcSeal,
     GcStatus,
     GcCandidates,
+    GcSweep,
     ManagedReserve,
     ManagedStatus,
     ManagedStage,
@@ -61,7 +62,16 @@ struct GcPlan {
     epoch: u64,
     expires_at: u64,
     sealed: Option<GcSeal>,
+    swept: Option<GcSwept>,
     pages: std::collections::BTreeMap<u64, Vec<BlobId>>,
+}
+
+#[derive(Clone)]
+struct GcSwept {
+    request_id: String,
+    if_match_etag: String,
+    reclaimed_ids: u64,
+    reclaimed_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -97,6 +107,7 @@ struct State {
     checkpoint_damage: Option<Vec<u8>>,
     gc_plans: HashMap<String, GcPlan>,
     gc_epoch: u64,
+    gc_sweep_v2: bool,
     // Managed store (wire contract §11). `None` is a legacy v1 server: the
     // managed routes do not exist and answer the bare unknown-route 404.
     managed: Option<ManagedStore>,
@@ -252,6 +263,10 @@ impl MemoryRemote {
     }
     pub fn capabilities(&self) -> Vec<String> {
         self.lock().capabilities()
+    }
+    /// Enable physical v2 GC sweep certification on this in-memory fixture.
+    pub fn enable_gc_sweep_v2(&self) {
+        self.lock().gc_sweep_v2 = true;
     }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.0.lock().expect("store mutex poisoned")
@@ -456,6 +471,23 @@ impl MemoryRemote {
         let p = s.gc_plans.get(plan).expect("plan checked by caller");
         Self::gc_status_of(p, s)
     }
+    fn gc_plan_etag(plan: &GcPlan, status: &GcStatus) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(b"ssync/gc-status-etag/1\0");
+        h.update(plan.plan.as_bytes());
+        h.update(b"\0");
+        h.update(status.state.as_bytes());
+        h.update(&status.epoch.to_be_bytes());
+        if let Some(d) = &status.manifest_digest {
+            h.update(d.as_bytes());
+        }
+        if let Some(sw) = &plan.swept {
+            h.update(sw.request_id.as_bytes());
+            h.update(&sw.reclaimed_ids.to_be_bytes());
+            h.update(&sw.reclaimed_bytes.to_be_bytes());
+        }
+        h.finalize().to_hex().to_string()
+    }
     fn gc_status_of(plan: &GcPlan, s: &State) -> GcStatus {
         match &plan.sealed {
             None => GcStatus {
@@ -473,6 +505,22 @@ impl MemoryRemote {
                 manifest_digest: None,
             },
             Some(seal) => {
+                if plan.swept.is_some() {
+                    return GcStatus {
+                        plan: plan.plan.clone(),
+                        state: "done".into(),
+                        head: plan.head,
+                        epoch: plan.epoch,
+                        marked_ids: seal.ids,
+                        candidate_ids: Some(0),
+                        candidate_bytes: Some(0),
+                        sweepable: false,
+                        reason: Some("done".into()),
+                        not_before: None,
+                        expires_at: Some(seal.sealed_at + 14 * 86400),
+                        manifest_digest: Some(seal.digest.clone()),
+                    };
+                }
                 let mut union: Vec<BlobId> = plan.pages.values().flatten().copied().collect();
                 union.sort_unstable();
                 union.dedup();
@@ -481,9 +529,28 @@ impl MemoryRemote {
                     .keys()
                     .filter(|id| union.binary_search(id).is_err())
                     .collect();
+                let head_moved = plan.head != s.log.len() as u64
+                    || !s
+                        .headers
+                        .last()
+                        .is_some_and(|h| h.etag == plan.vault_etag);
+                let sweep_feature = s
+                    .features
+                    .is_some_and(|f| f.gc == Some(GcMode::Sweep));
+                let (state, sweepable, reason) = if head_moved {
+                    ("stale".into(), false, Some("stale".into()))
+                } else if !s.gc_sweep_v2 {
+                    ("report".into(), false, Some("legacy_v1".into()))
+                } else if !sweep_feature {
+                    ("report".into(), false, Some("sweep_disabled".into()))
+                } else if plan.coverage != "history-and-reservations" {
+                    ("report".into(), false, Some("unsafe_coverage".into()))
+                } else {
+                    ("report".into(), true, None)
+                };
                 GcStatus {
                     plan: plan.plan.clone(),
-                    state: "report".into(),
+                    state,
                     head: plan.head,
                     epoch: plan.epoch,
                     marked_ids: seal.ids,
@@ -491,9 +558,8 @@ impl MemoryRemote {
                     candidate_bytes: Some(
                         candidates.iter().map(|id| s.blobs[*id].len() as u64).sum(),
                     ),
-                    // A v1-compatible directory is never sweepable.
-                    sweepable: false,
-                    reason: Some("legacy_v1".into()),
+                    sweepable,
+                    reason,
                     not_before: None,
                     expires_at: Some(seal.sealed_at + 14 * 86400),
                     manifest_digest: Some(seal.digest.clone()),
@@ -974,6 +1040,7 @@ impl Remote for MemoryRemote {
             epoch: s.gc_epoch,
             expires_at: Self::unix_now() + 24 * 3600,
             sealed: None,
+            swept: None,
             pages: Default::default(),
         };
         s.gc_plans.insert(plan_id.clone(), plan);
@@ -1049,6 +1116,100 @@ impl Remote for MemoryRemote {
         let s = self.call(CallKind::GcStatus)?;
         let p = s.gc_plans.get(plan).ok_or(RemoteError::NotFound)?;
         Ok(Self::gc_status_of(p, &s))
+    }
+    fn gc_plan_status_with_etag(&self, plan: &str) -> RemoteResult<(GcStatus, String)> {
+        let s = self.call(CallKind::GcStatus)?;
+        crate::check_plan_id(plan)?;
+        let p = s.gc_plans.get(plan).ok_or(RemoteError::NotFound)?;
+        let status = Self::gc_status_of(p, &s);
+        let etag = Self::gc_plan_etag(p, &status);
+        Ok((status, etag))
+    }
+    fn gc_sweep_plan(
+        &self,
+        plan: &str,
+        if_match_etag: &str,
+        manifest_digest: &str,
+        request_id: &str,
+    ) -> RemoteResult<GcSweepReceipt> {
+        let mut s = self.call(CallKind::GcSweep)?;
+        crate::check_plan_id(plan)?;
+        crate::check_plan_id(request_id)?;
+        check_etag(if_match_etag)?;
+        check_etag(manifest_digest)?;
+        if s.features.is_none() {
+            return Err(RemoteError::NotFound);
+        }
+        if !s.gc_sweep_v2
+            || !s
+                .features
+                .is_some_and(|f| f.gc == Some(GcMode::Sweep))
+        {
+            return Err(RemoteError::Conflict("sweep_disabled".into()));
+        }
+        let p_snapshot = s.gc_plans.get(plan).cloned().ok_or(RemoteError::NotFound)?;
+        if let Some(prev) = &p_snapshot.swept {
+            if prev.request_id == request_id && prev.if_match_etag == if_match_etag {
+                let status = Self::gc_status_of(&p_snapshot, &s);
+                let etag = Self::gc_plan_etag(&p_snapshot, &status);
+                return Ok(GcSweepReceipt {
+                    status,
+                    etag,
+                    reclaimed_ids: prev.reclaimed_ids,
+                    reclaimed_bytes: prev.reclaimed_bytes,
+                });
+            }
+            return Err(RemoteError::Conflict("request_conflict".into()));
+        }
+        let status_now = Self::gc_status_of(&p_snapshot, &s);
+        let expected_etag = Self::gc_plan_etag(&p_snapshot, &status_now);
+        if if_match_etag != expected_etag {
+            return Err(RemoteError::PreconditionFailed);
+        }
+        let Some(seal) = &p_snapshot.sealed else {
+            return Err(RemoteError::Conflict("incomplete".into()));
+        };
+        if seal.digest != manifest_digest {
+            return Err(RemoteError::Conflict("stale".into()));
+        }
+        if status_now.state == "stale" {
+            return Err(RemoteError::Conflict("stale".into()));
+        }
+        if p_snapshot.coverage != "history-and-reservations" {
+            return Err(RemoteError::Conflict("unsafe_coverage".into()));
+        }
+        let mut union: Vec<BlobId> = p_snapshot.pages.values().flatten().copied().collect();
+        union.sort_unstable();
+        union.dedup();
+        let to_remove: Vec<BlobId> = s
+            .blobs
+            .keys()
+            .filter(|id| union.binary_search(id).is_err())
+            .copied()
+            .collect();
+        let mut reclaimed_bytes = 0u64;
+        for id in &to_remove {
+            if let Some(bytes) = s.blobs.remove(id) {
+                reclaimed_bytes += bytes.len() as u64;
+            }
+        }
+        let reclaimed_ids = to_remove.len() as u64;
+        let p_mut = s.gc_plans.get_mut(plan).expect("checked plan exists");
+        p_mut.swept = Some(GcSwept {
+            request_id: request_id.to_owned(),
+            if_match_etag: if_match_etag.to_owned(),
+            reclaimed_ids,
+            reclaimed_bytes,
+        });
+        let p_done = s.gc_plans.get(plan).expect("checked plan exists");
+        let done_status = Self::gc_status_of(p_done, &s);
+        let done_etag = Self::gc_plan_etag(p_done, &done_status);
+        Ok(GcSweepReceipt {
+            status: done_status,
+            etag: done_etag,
+            reclaimed_ids,
+            reclaimed_bytes,
+        })
     }
     fn gc_candidates(
         &self,
