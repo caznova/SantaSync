@@ -68,9 +68,9 @@ fn input(sender: std::sync::mpsc::SyncSender<Zeroizing<Vec<u8>>>) -> Result<()> 
             stdin.skip_until(b'\n')?;
             line.zeroize();
         }
-        // Bound queued request data. If the peer floods the pipe, close the
-        // session rather than blocking the only thread that can observe EOF.
-        if sender.try_send(line).is_err() {
+        // Bound queued request data with backpressure so legitimate UI bursts
+        // (such as thumbnails/previews) never look like pipe EOF.
+        if sender.send(line).is_err() {
             break;
         }
     }
@@ -112,6 +112,9 @@ fn drive(
     match result {
         Ok((jobs, _core_done)) => {
             let newly_done = add_newly_done(&mut p.seen_done, &jobs);
+            if newly_done > 0 {
+                worker.note_catalog_changed();
+            }
             let result = Ok(json!({"done":p.done.saturating_add(newly_done),"jobs":jobs.clone()}));
             lane.finish(p.reply_id, || {
                 events::event("durable_transfers_changed", json!({"jobs":jobs}));
@@ -121,9 +124,11 @@ fn drive(
         Err(_) if interrupted => {
             match lane.local(|| rpc::durable::jobs(worker)) {
                 Ok(jobs) => {
-                    p.done = p
-                        .done
-                        .saturating_add(add_newly_done(&mut p.seen_done, &jobs));
+                    let newly_done = add_newly_done(&mut p.seen_done, &jobs);
+                    if newly_done > 0 {
+                        worker.note_catalog_changed();
+                    }
+                    p.done = p.done.saturating_add(newly_done);
                     lane.park(p.reply_id, p.max, p.seen_done, p.done);
                     Ok(())
                 }
@@ -264,7 +269,7 @@ fn dispatch(
     // bypasses outstanding browse/download/probe work, but not an earlier unlock,
     // mount or import. No subsequent unlock can overtake the interrupted request.
     type Job = (Request, Option<mpsc::Sender<()>>, Option<rpc::TransferJob>);
-    let (tx, rx) = mpsc::sync_channel::<Job>(32);
+    let (tx, rx) = mpsc::sync_channel::<Job>(256);
     let mut worker = d.clone();
     #[cfg(test)]
     let schedule = durable_lane_tests::dispatch_schedule();
@@ -411,7 +416,7 @@ fn run() -> Result<()> {
         .ok_or_else(error::invalid)?;
     let guard = rpc::Daemon::open(&path)?;
     let mut worker = guard.clone();
-    let (sender, lines) = std::sync::mpsc::sync_channel(32);
+    let (sender, lines) = std::sync::mpsc::sync_channel(512);
     let (end, signal) = std::sync::mpsc::channel();
     let eof = end.clone();
     std::thread::spawn(move || {

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -57,6 +58,7 @@ import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -246,6 +248,25 @@ internal fun hasMediaReadPermission(context: Context?): Boolean {
     }
 }
 
+internal fun isPartialMediaVisualGrant(
+    sdkInt: Int,
+    hasAllFiles: Boolean,
+    imagesGranted: Boolean,
+    videoGranted: Boolean,
+    visualUserSelectedGranted: Boolean,
+): Boolean = sdkInt >= 34 && !hasAllFiles && !imagesGranted && !videoGranted && visualUserSelectedGranted
+
+internal fun hasPartialMediaReadPermission(context: Context?): Boolean {
+    if (context == null || Build.VERSION.SDK_INT < 34) return false
+    return isPartialMediaVisualGrant(
+        sdkInt = Build.VERSION.SDK_INT,
+        hasAllFiles = hasDirectStoragePermission(context),
+        imagesGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED,
+        videoGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED,
+        visualUserSelectedGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED,
+    )
+}
+
 internal fun mediaRuntimePermissions(): Array<String> = when {
     Build.VERSION.SDK_INT >= 34 -> arrayOf(
         Manifest.permission.READ_MEDIA_IMAGES,
@@ -311,33 +332,41 @@ internal fun describeLocalRegularFile(file: File, relativePath: String): Transfe
 }
 
 /**
- * [ChildSource] adapter over a local directory for [SourceTreeWalk]. Rejects symlinks fail-closed
- * so directory traversal stays strictly within the selected profile storage tree.
+ * [ChildSource] adapter over a local directory for [SourceTreeWalk]. Skips hidden dotfiles
+ * (`.thumbnails`, `.trashed-*`), symlinks, and non-regular entries so directory traversal stays
+ * strictly within the selected profile storage tree without aborting valid siblings.
  */
 internal class LocalFileChildSource(private val root: File) : ChildSource {
     override fun listChildren(parentDocumentId: String): ChildListing? {
         val dir = if (parentDocumentId == ".") root else File(root, parentDocumentId)
         if (!isLocalDirectory(dir)) return null
         val children = dir.listFiles() ?: return null
-        val sorted = children.sortedWith(
+        val filtered = children.filter { child ->
+            !child.name.startsWith(".") &&
+                !Files.isSymbolicLink(child.toPath()) &&
+                (isLocalDirectory(child) || isLocalRegularFile(child))
+        }
+        val sorted = filtered.sortedWith(
             compareBy<File> { !it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
         )
         return object : ChildListing {
             private var index = 0
             override fun next(): ChildRow? {
-                if (index >= sorted.size) return null
-                val child = sorted[index++]
-                if (Files.isSymbolicLink(child.toPath())) throw SsyncError.Io(RELINK_REQUIRED)
-                val isDir = isLocalDirectory(child)
-                if (!isDir && !isLocalRegularFile(child)) throw SsyncError.Io(RELINK_REQUIRED)
-                val relId = if (parentDocumentId == ".") child.name else "$parentDocumentId/${child.name}"
-                return ChildRow(
-                    documentId = relId,
-                    displayName = child.name,
-                    mime = if (isDir) SOURCE_MIME_TYPE_DIR else guessMimeType(child.name),
-                    size = if (isDir) null else child.length().coerceAtLeast(0L).toULong(),
-                    lastModified = child.lastModified().takeIf { it > 0L },
-                )
+                while (index < sorted.size) {
+                    val child = sorted[index++]
+                    if (child.name.startsWith(".") || Files.isSymbolicLink(child.toPath())) continue
+                    val isDir = isLocalDirectory(child)
+                    if (!isDir && !isLocalRegularFile(child)) continue
+                    val relId = if (parentDocumentId == ".") child.name else "$parentDocumentId/${child.name}"
+                    return ChildRow(
+                        documentId = relId,
+                        displayName = child.name,
+                        mime = if (isDir) SOURCE_MIME_TYPE_DIR else guessMimeType(child.name),
+                        size = if (isDir) null else child.length().coerceAtLeast(0L).toULong(),
+                        lastModified = child.lastModified().takeIf { it > 0L },
+                    )
+                }
+                return null
             }
             override fun close() = Unit
         }
@@ -391,7 +420,9 @@ internal class LocalPathsWalk(
                 continue
             }
             val root = roots.removeFirstOrNull() ?: return null
-            if (Files.isSymbolicLink(root.toPath())) throw SsyncError.Io(RELINK_REQUIRED)
+            if (Files.isSymbolicLink(root.toPath())) {
+                throw SsyncError.Io("Selected path is a symbolic link")
+            }
             when {
                 isLocalRegularFile(root) -> return describeLocalRegularFile(root, root.name)
                 isLocalDirectory(root) -> {
@@ -407,7 +438,7 @@ internal class LocalPathsWalk(
                         },
                     )
                 }
-                else -> throw SsyncError.Io(RELINK_REQUIRED)
+                else -> throw SsyncError.Io("Selected item is not a regular file or folder")
             }
         }
     }
@@ -432,12 +463,26 @@ private data class ProfileMediaEntry(
     val isVideo: Boolean,
 )
 
-private fun queryProfileMediaEntries(context: Context, sortByDay: Boolean): List<ProfileMediaEntry> {
+internal const val MEDIA_STORE_SORT_ORDER =
+    "${MediaStore.MediaColumns.DATE_TAKEN} DESC, ${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+private const val MEDIA_BATCH_STEP = 2000
+
+private data class ProfileMediaPage(
+    val entries: List<ProfileMediaEntry>,
+    val hasMore: Boolean,
+)
+
+private fun queryProfileMediaEntries(
+    context: Context,
+    sortByDay: Boolean,
+    limitPerCollection: Int = MEDIA_BATCH_STEP,
+): ProfileMediaPage {
     val resolver = context.contentResolver
     val results = ArrayList<ProfileMediaEntry>(512)
+    var hasMore = false
     val collections = listOf(
-        Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, 3000),
-        Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, 1000),
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true,
     )
     val projection = arrayOf(
         MediaStore.MediaColumns._ID,
@@ -446,30 +491,37 @@ private fun queryProfileMediaEntries(context: Context, sortByDay: Boolean): List
         MediaStore.MediaColumns.DATE_MODIFIED,
         MediaStore.MediaColumns.DATE_TAKEN,
     )
-    for ((collection, isVideo, maxRows) in collections) {
+    for ((collection, isVideo) in collections) {
         runCatching {
-            resolver.query(
+            val cursor = runCatching {
+                resolver.query(collection, projection, null, null, MEDIA_STORE_SORT_ORDER)
+            }.getOrNull() ?: resolver.query(
                 collection,
                 projection,
                 null,
                 null,
                 "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                val modCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
-                val takenCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+            )
+            cursor?.use { c ->
+                val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val modCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                val takenCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
                 var count = 0
-                while (cursor.moveToNext() && count < maxRows) {
+                while (c.moveToNext()) {
+                    if (count >= limitPerCollection) {
+                        hasMore = true
+                        break
+                    }
                     count++
-                    val id = cursor.getLong(idCol)
-                    val rawName = if (!cursor.isNull(nameCol)) cursor.getString(nameCol) else null
+                    val id = c.getLong(idCol)
+                    val rawName = if (!c.isNull(nameCol)) c.getString(nameCol) else null
                     val name = rawName?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
                         ?: if (isVideo) "video-$id.mp4" else "image-$id.jpg"
-                    val size = if (!cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                    val modMs = if (!cursor.isNull(modCol)) cursor.getLong(modCol).coerceAtLeast(0L) * 1000L else 0L
-                    val takenMs = if (takenCol >= 0 && !cursor.isNull(takenCol)) cursor.getLong(takenCol).coerceAtLeast(0L) else 0L
+                    val size = if (!c.isNull(sizeCol)) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val modMs = if (!c.isNull(modCol)) c.getLong(modCol).coerceAtLeast(0L) * 1000L else 0L
+                    val takenMs = if (takenCol >= 0 && !c.isNull(takenCol)) c.getLong(takenCol).coerceAtLeast(0L) else 0L
                     val tsMs = if (takenMs > 0L) takenMs else modMs
                     results += ProfileMediaEntry(
                         uri = ContentUris.withAppendedId(collection, id),
@@ -482,7 +534,7 @@ private fun queryProfileMediaEntries(context: Context, sortByDay: Boolean): List
             }
         }
     }
-    return if (sortByDay) {
+    val sorted = if (sortByDay) {
         results.sortedWith(
             compareByDescending<ProfileMediaEntry> { it.timestampMs }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
@@ -490,6 +542,7 @@ private fun queryProfileMediaEntries(context: Context, sortByDay: Boolean): List
     } else {
         results.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
+    return ProfileMediaPage(sorted, hasMore)
 }
 
 /**
@@ -505,6 +558,7 @@ internal fun rememberDeviceStoragePicker(
     app: VaultApp,
     onPickedFiles: (List<File>) -> Unit,
     onPickedUris: (List<Uri>) -> Unit,
+    onPickedMixed: ((List<Uri>, List<File>) -> Unit)? = null,
 ): () -> Unit {
     val context = LocalContext.current
     var showBrowserSheet by remember { mutableStateOf(false) }
@@ -545,31 +599,49 @@ internal fun rememberDeviceStoragePicker(
             onDismiss = { showBrowserSheet = false },
             onRequestMediaPermission = {
                 app.autoLock.allowExternalActivity()
-                requestMediaPermissions.launch(mediaRuntimePermissions())
+                if (runCatching { requestMediaPermissions.launch(mediaRuntimePermissions()) }.isFailure) {
+                    app.autoLock.cancelExternalActivityAllowance()
+                }
             },
             onRequestAllFilesPermission = {
                 app.autoLock.allowExternalActivity()
+                var launched = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     for (candidate in allFilesAccessIntents(context.packageName)) {
                         if (runCatching { openAllFilesSettings.launch(candidate); true }.getOrDefault(false)) {
+                            launched = true
                             break
                         }
                     }
                 } else {
-                    requestReadLegacy.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    launched = runCatching {
+                        requestReadLegacy.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!launched) {
+                    app.autoLock.cancelExternalActivityAllowance()
                 }
             },
             onOpenAppChooser = {
                 app.autoLock.allowExternalActivity()
-                runCatching { pickViaProfileApp.launch(appContentChooserIntent(chooserTitle)) }
+                if (runCatching { pickViaProfileApp.launch(appContentChooserIntent(chooserTitle)) }.isFailure) {
+                    app.autoLock.cancelExternalActivityAllowance()
+                }
             },
-            onPickFiles = { selected ->
+            onPickSelection = { uris, files ->
                 showBrowserSheet = false
-                onPickedFiles(selected)
-            },
-            onPickUris = { uris ->
-                showBrowserSheet = false
-                onPickedUris(uris)
+                when {
+                    uris.isNotEmpty() && files.isNotEmpty() -> {
+                        if (onPickedMixed != null) onPickedMixed(uris, files)
+                        else {
+                            onPickedUris(uris)
+                            onPickedFiles(files)
+                        }
+                    }
+                    uris.isNotEmpty() -> onPickedUris(uris)
+                    files.isNotEmpty() -> onPickedFiles(files)
+                }
             },
         )
     }
@@ -586,13 +658,13 @@ private fun DeviceStoragePickerSheet(
     onRequestMediaPermission: () -> Unit,
     onRequestAllFilesPermission: () -> Unit,
     onOpenAppChooser: () -> Unit,
-    onPickFiles: (List<File>) -> Unit,
-    onPickUris: (List<Uri>) -> Unit,
+    onPickSelection: (List<Uri>, List<File>) -> Unit,
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val hasAllFiles = remember(permissionTick) { hasDirectStoragePermission(context) }
     val hasMedia = remember(permissionTick) { hasMediaReadPermission(context) }
+    val hasPartialMedia = remember(permissionTick) { hasPartialMediaReadPermission(context) }
     val zone = remember { ZoneId.systemDefault() }
     val today = remember(zone) { LocalDate.now(zone) }
 
@@ -604,10 +676,13 @@ private fun DeviceStoragePickerSheet(
 
     var folderEntries by remember { mutableStateOf<List<LocalBrowserEntry>>(emptyList()) }
     var mediaEntries by remember { mutableStateOf<List<ProfileMediaEntry>>(emptyList()) }
+    var mediaLimit by remember { mutableIntStateOf(MEDIA_BATCH_STEP) }
+    var hasMoreMedia by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
 
     var selectedFiles by remember { mutableStateOf<Map<String, File>>(emptyMap()) }
     var selectedMedia by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
+    val mediaListState = rememberLazyListState()
 
     val quickFolders = remember(rootDir, hasAllFiles) {
         if (!hasAllFiles) emptyList()
@@ -632,17 +707,20 @@ private fun DeviceStoragePickerSheet(
         }
     }
 
-    LaunchedEffect(activeTab, currentDir, groupByDay, hasAllFiles, hasMedia, permissionTick) {
+    LaunchedEffect(activeTab, currentDir, groupByDay, hasAllFiles, hasMedia, permissionTick, mediaLimit) {
         when (activeTab) {
             DevicePickerTab.Media -> {
                 if (!hasMedia) {
                     mediaEntries = emptyList()
+                    hasMoreMedia = false
                     loading = false
                 } else {
-                    loading = true
-                    mediaEntries = withContext(Dispatchers.IO) {
-                        queryProfileMediaEntries(context, groupByDay)
+                    if (mediaEntries.isEmpty()) loading = true
+                    val page = withContext(Dispatchers.IO) {
+                        queryProfileMediaEntries(context, groupByDay, mediaLimit)
                     }
+                    mediaEntries = page.entries
+                    hasMoreMedia = page.hasMore
                     loading = false
                 }
             }
@@ -728,11 +806,23 @@ private fun DeviceStoragePickerSheet(
     val allMediaSelected = remember(mediaEntries, selectedMedia) {
         mediaEntries.isNotEmpty() && mediaEntries.all { it.uri.toString() in selectedMedia }
     }
-    val activeSelectionCount = if (activeTab == DevicePickerTab.Media) selectedMedia.size else selectedFiles.size
+    val totalSelectionCount = selectedMedia.size + selectedFiles.size
     fun submitSelection() {
-        if (activeSelectionCount <= 0) return
-        if (activeTab == DevicePickerTab.Media) onPickUris(selectedMedia.values.toList())
-        else onPickFiles(selectedFiles.values.toList())
+        if (totalSelectionCount <= 0) return
+        onPickSelection(selectedMedia.values.toList(), selectedFiles.values.toList())
+    }
+
+    val mediaNearBottom by remember {
+        derivedStateOf {
+            val info = mediaListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+        }
+    }
+    LaunchedEffect(mediaNearBottom, hasMoreMedia, loading, activeTab) {
+        if (activeTab == DevicePickerTab.Media && mediaNearBottom && hasMoreMedia && !loading) {
+            mediaLimit += MEDIA_BATCH_STEP
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -758,9 +848,9 @@ private fun DeviceStoragePickerSheet(
                 )
                 Button(
                     onClick = ::submitSelection,
-                    enabled = activeSelectionCount > 0,
+                    enabled = totalSelectionCount > 0,
                 ) {
-                    Text(stringResource(R.string.device_picker_upload_selected, activeSelectionCount))
+                    Text(stringResource(R.string.device_picker_upload_selected, totalSelectionCount))
                 }
             }
 
@@ -770,15 +860,25 @@ private fun DeviceStoragePickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val mediaTabLabel = if (selectedMedia.isNotEmpty()) {
+                        "${stringResource(R.string.device_picker_tab_media)} (${selectedMedia.size})"
+                    } else {
+                        stringResource(R.string.device_picker_tab_media)
+                    }
+                    val foldersTabLabel = if (selectedFiles.isNotEmpty()) {
+                        "${stringResource(R.string.device_picker_tab_folders)} (${selectedFiles.size})"
+                    } else {
+                        stringResource(R.string.device_picker_tab_folders)
+                    }
                     FilterChip(
                         selected = activeTab == DevicePickerTab.Media,
                         onClick = { activeTab = DevicePickerTab.Media },
-                        label = { Text(stringResource(R.string.device_picker_tab_media)) },
+                        label = { Text(mediaTabLabel) },
                     )
                     FilterChip(
                         selected = activeTab == DevicePickerTab.Folders,
                         onClick = { activeTab = DevicePickerTab.Folders },
-                        label = { Text(stringResource(R.string.device_picker_tab_folders)) },
+                        label = { Text(foldersTabLabel) },
                     )
                 }
                 OutlinedButton(
@@ -877,6 +977,24 @@ private fun DeviceStoragePickerSheet(
                 }
             }
 
+            if (activeTab == DevicePickerTab.Media && hasPartialMedia) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onRequestMediaPermission,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.device_picker_select_more_media),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider()
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -901,7 +1019,7 @@ private fun DeviceStoragePickerSheet(
                         }
                     }
                     activeTab == DevicePickerTab.Media -> {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), state = mediaListState) {
                             if (mediaEntries.isEmpty()) {
                                 item {
                                     Text(
@@ -944,6 +1062,15 @@ private fun DeviceStoragePickerSheet(
                                         zone = zone,
                                         onToggle = { toggleMedia(item.uri) },
                                     )
+                                }
+                            }
+                            if (hasMoreMedia) {
+                                item(key = "media-load-more") {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        TextButton(onClick = { mediaLimit += MEDIA_BATCH_STEP }) {
+                                            Text(stringResource(R.string.load_more))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1016,16 +1143,16 @@ private fun DeviceStoragePickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (activeSelectionCount > 0) {
+                if (totalSelectionCount > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            stringResource(R.string.selected_count, activeSelectionCount),
+                            stringResource(R.string.selected_count, totalSelectionCount),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                         )
                         TextButton(onClick = {
-                            if (activeTab == DevicePickerTab.Media) selectedMedia = emptyMap()
-                            else selectedFiles = emptyMap()
+                            selectedMedia = emptyMap()
+                            selectedFiles = emptyMap()
                         }) {
                             Text(stringResource(R.string.clear))
                         }
@@ -1039,9 +1166,9 @@ private fun DeviceStoragePickerSheet(
                     }
                     Button(
                         onClick = ::submitSelection,
-                        enabled = activeSelectionCount > 0,
+                        enabled = totalSelectionCount > 0,
                     ) {
-                        Text(stringResource(R.string.device_picker_upload_selected, activeSelectionCount))
+                        Text(stringResource(R.string.device_picker_upload_selected, totalSelectionCount))
                     }
                 }
             }
@@ -1310,12 +1437,19 @@ private fun LocalEntryLeadingPreview(entry: LocalBrowserEntry) {
     }
 }
 
+internal fun calculateThumbSampleSize(width: Int, height: Int, targetPx: Int): Int {
+    if (width <= 0 || height <= 0 || targetPx <= 0) return 1
+    var sample = 1
+    val maxSide = maxOf(width, height)
+    while (maxSide / (sample * 2) >= targetPx) sample *= 2
+    return sample
+}
+
 private fun decodeLocalSquareThumb(file: File, targetPx: Int): ImageBitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     file.inputStream().use { BitmapFactory.decodeStream(it, null, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= targetPx) sample *= 2
+    val sample = calculateThumbSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     val bmp = file.inputStream().use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
     bmp.asImageBitmap()

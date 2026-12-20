@@ -23,7 +23,7 @@ use ssync_format::{
     record::{FileInfo, op::Kind},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::atomic::AtomicBool,
 };
 
@@ -67,6 +67,18 @@ CREATE TABLE IF NOT EXISTS deleted_meta(
     deleted_at_ms INTEGER NOT NULL,
     device_name TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS version_blobs(
+    node BLOB NOT NULL,
+    ver_seq INTEGER NOT NULL,
+    blob BLOB NOT NULL,
+    PRIMARY KEY(node, ver_seq, blob)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS version_blobs_id ON version_blobs(blob);
+CREATE TABLE IF NOT EXISTS trash_meta(
+    node BLOB PRIMARY KEY,
+    trashed_seq INTEGER NOT NULL,
+    trashed_at_ms INTEGER NOT NULL
+) WITHOUT ROWID;
 ";
 
 /// Deterministic 16-byte ID for the hidden root-level Trash container.
@@ -95,6 +107,75 @@ pub(crate) fn has_history_tables(db: &Connection) -> Result<bool> {
         [],
         |r| r.get(0),
     )?)
+}
+
+pub(crate) fn has_version_blobs_table(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='version_blobs')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+fn record_version_blobs_into(
+    tx: &Connection,
+    table: &str,
+    node: &Id,
+    ver_seq: u64,
+    file: &FileInfo,
+) -> Result<()> {
+    tx.prepare_cached(&format!(
+        "DELETE FROM {table} WHERE node=?1 AND ver_seq=?2"
+    ))?
+    .execute(params![node, ver_seq])?;
+    let mut stmt = tx.prepare_cached(&format!(
+        "INSERT OR IGNORE INTO {table}(node, ver_seq, blob) VALUES(?1, ?2, ?3)"
+    ))?;
+    for blob in file.chunk_ids.as_chunks::<32>().0 {
+        stmt.execute(params![node, ver_seq, blob])?;
+    }
+    if let Some(thumb) = &file.thumb {
+        stmt.execute(params![node, ver_seq, &thumb.blob_id])?;
+    }
+    Ok(())
+}
+
+/// True if `id` lies under `trash_root_id()` and neither `id` nor any ancestor up to
+/// `trash_root_id()` has `removed = 1` (i.e. currently in active soft-delete Trash).
+fn is_in_active_trash_tree(db: &Connection, id: &Id) -> Result<bool> {
+    if *id == ROOT_ID {
+        return Ok(false);
+    }
+    let trash = trash_root_id();
+    if *id == trash {
+        let vis: Option<bool> = db
+            .prepare_cached("SELECT NOT removed FROM nodes WHERE id=?")?
+            .query_row([trash], |r| r.get(0))
+            .optional()?;
+        return Ok(vis == Some(true));
+    }
+    let mut seen = HashSet::new();
+    let mut cursor = *id;
+    let mut stmt = db.prepare_cached("SELECT parent, removed FROM nodes WHERE id=?")?;
+    while cursor != ROOT_ID {
+        if !seen.insert(cursor) {
+            return Err(index::corrupt("cycle in trash ancestor check"));
+        }
+        let Some((parent, removed)) = stmt
+            .query_row([cursor], |r| Ok((r.get::<_, Id>(0)?, r.get::<_, bool>(1)?)))
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        if removed {
+            return Ok(false);
+        }
+        if cursor == trash {
+            return Ok(true);
+        }
+        cursor = parent;
+    }
+    Ok(false)
 }
 
 /// True if `id` is `trash_root_id()` or an internal origin bucket directly under `trash_root_id()`.
@@ -278,30 +359,67 @@ pub(crate) fn observe_record(
                     // Internal trash origin bucket directory; skip history indexing.
                     continue;
                 }
-                // Confirm the reducer actually accepted and applied this op.
-                let applied: Option<(Id, String, i32, i64, u64)> = tx
-                    .prepare_cached(
-                        "SELECT parent, name, kind, mtime, seq FROM nodes WHERE id=?",
+                // Confirm the reducer actually accepted and applied this op to `id`.
+                let applied: Option<(Id, String, i32, i64, u64, bool, Option<u64>, Option<u32>)> =
+                    tx.prepare_cached(
+                        "SELECT parent, name, kind, mtime, seq, removed, src, op
+                         FROM nodes WHERE id=?",
                     )?
                     .query_row([id], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
                     })
                     .optional()?;
-                let Some((node_parent, node_name, node_kind, node_mtime, node_seq)) = applied
+                let Some((
+                    node_parent,
+                    node_name,
+                    node_kind,
+                    node_mtime,
+                    node_seq,
+                    node_removed,
+                    node_src,
+                    node_op,
+                )) = applied
                 else {
                     continue;
                 };
                 if node_seq != entry.seq {
                     continue;
                 }
-
-                // Also seed any conflict copy created by this op at `created = entry.seq`.
-                if node_kind == 2 {
-                    seed_conflict_copies_at_seq(tx, entry.seq, &id, record)?;
+                if node_kind == 2
+                    && (node_src, node_op) != (Some(entry.seq), Some(op_idx as u32))
+                {
+                    // Another op in this record won on `id`, or this Put was rejected / diverted
+                    // to a conflict copy (`seed_conflict_copies_at_seq` handles conflict copies).
+                    continue;
                 }
 
-                let in_trash = is_in_trash_tree(tx, &id)?;
-                let eff_parent = logical_parent_id(tx, &id, &node_parent)?;
+                let in_trash = is_in_trash_tree(tx, &raw_parent)?;
+                let eff_parent = logical_parent_id(tx, &id, &raw_parent)?;
+
+                if !node_removed && is_in_active_trash_tree(tx, &id)? {
+                    let trashed_at = if record.created_at_ms > 0 {
+                        record.created_at_ms
+                    } else {
+                        put.mtime_ms
+                    };
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO trash_meta(node, trashed_seq, trashed_at_ms)
+                         VALUES(?1, ?2, ?3)",
+                    )?
+                    .execute(params![id, entry.seq, trashed_at])?;
+                } else {
+                    tx.prepare_cached("DELETE FROM trash_meta WHERE node=?")?
+                        .execute([id])?;
+                }
 
                 if node_kind == 2 {
                     let Some(file) = &put.file else {
@@ -322,7 +440,11 @@ pub(crate) fn observe_record(
                         // Metadata-only move / rename / trash / restore of identical content:
                         // keep the version slot and refresh its authenticated source pointer.
                         let keep_parent = if in_trash { prev_parent } else { eff_parent };
-                        let keep_name = if in_trash { prev_name } else { node_name };
+                        let keep_name = if in_trash {
+                            prev_name
+                        } else {
+                            put.name.clone()
+                        };
                         save_frame(tx, &mut frame_saved)?;
                         tx.prepare_cached(
                             "UPDATE node_versions
@@ -334,11 +456,12 @@ pub(crate) fn observe_record(
                             op_idx as u32,
                             keep_parent,
                             keep_name,
-                            node_mtime,
+                            put.mtime_ms,
                             has_thumb,
                             id,
                             ver_seq,
                         ])?;
+                        record_version_blobs_into(tx, "version_blobs", &id, ver_seq, file)?;
                         pruned = true;
                     } else {
                         save_frame(tx, &mut frame_saved)?;
@@ -354,14 +477,15 @@ pub(crate) fn observe_record(
                             entry.seq,
                             op_idx as u32,
                             eff_parent,
-                            node_name,
+                            &put.name,
                             file.size,
-                            node_mtime,
+                            put.mtime_ms,
                             record.created_at_ms,
                             record.device_name,
                             file.content_hash,
                             has_thumb,
                         ])?;
+                        record_version_blobs_into(tx, "version_blobs", &id, entry.seq, file)?;
                         let deleted = tx
                             .prepare_cached(
                                 "DELETE FROM node_versions WHERE node=?1 AND ver_seq NOT IN (
@@ -374,9 +498,13 @@ pub(crate) fn observe_record(
                             pruned = true;
                         }
                     }
-                    tx.prepare_cached("DELETE FROM deleted_meta WHERE node=?")?
-                        .execute([id])?;
+                    if !node_removed {
+                        tx.prepare_cached("DELETE FROM deleted_meta WHERE node=?")?
+                            .execute([id])?;
+                    }
                 } else if node_kind == 1 {
+                    let cur_in_trash = is_in_trash_tree(tx, &node_parent)?;
+                    let cur_eff_parent = logical_parent_id(tx, &id, &node_parent)?;
                     let prev: Option<(Id, String)> = tx
                         .prepare_cached(
                             "SELECT parent, name FROM node_versions
@@ -384,9 +512,9 @@ pub(crate) fn observe_record(
                         )?
                         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
-                    let (keep_parent, keep_name) = match (in_trash, prev) {
+                    let (keep_parent, keep_name) = match (cur_in_trash, prev) {
                         (true, Some((p, n))) => (p, n),
-                        _ => (eff_parent, node_name),
+                        _ => (cur_eff_parent, node_name),
                     };
                     tx.prepare_cached("DELETE FROM node_versions WHERE node=?")?
                         .execute([id])?;
@@ -406,8 +534,10 @@ pub(crate) fn observe_record(
                         record.created_at_ms,
                         record.device_name,
                     ])?;
-                    tx.prepare_cached("DELETE FROM deleted_meta WHERE node=?")?
-                        .execute([id])?;
+                    if !node_removed {
+                        tx.prepare_cached("DELETE FROM deleted_meta WHERE node=?")?
+                            .execute([id])?;
+                    }
                 }
             }
             Some(Kind::Remove(rem)) => {
@@ -418,7 +548,9 @@ pub(crate) fn observe_record(
                     continue;
                 }
                 let removed_now: bool = tx
-                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM nodes WHERE id=? AND removed=1 AND seq=?)")?
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=? AND removed=1 AND seq=?)",
+                    )?
                     .query_row(params![id, entry.seq], |r| r.get(0))?;
                 if removed_now {
                     tx.prepare_cached(
@@ -426,11 +558,15 @@ pub(crate) fn observe_record(
                          VALUES(?1, ?2, ?3, ?4)",
                     )?
                     .execute(params![id, entry.seq, record.created_at_ms, record.device_name])?;
+                    tx.prepare_cached("DELETE FROM trash_meta WHERE node=?")?
+                        .execute([id])?;
                 }
             }
             None => {}
         }
     }
+
+    seed_conflict_copies_at_seq(tx, entry, record)?;
 
     if pruned {
         prune_orphan_frames(tx)?;
@@ -440,16 +576,16 @@ pub(crate) fn observe_record(
 
 fn seed_conflict_copies_at_seq(
     tx: &Connection,
-    seq: u64,
-    primary_id: &Id,
+    entry: &ssync_net::LogEntry,
     record: &LogRecord,
 ) -> Result<()> {
+    let seq = entry.seq;
     let mut stmt = tx.prepare_cached(
         "SELECT id, parent, name, mtime, src, op, size, thumb IS NOT NULL
-         FROM nodes WHERE created=?1 AND kind=2 AND id!=?2",
+         FROM nodes WHERE created=?1 AND kind=2",
     )?;
     let copies = stmt
-        .query_map(params![seq, primary_id], |r| {
+        .query_map([seq], |r| {
             Ok((
                 r.get::<_, Id>(0)?,
                 r.get::<_, Id>(1)?,
@@ -472,12 +608,20 @@ fn seed_conflict_copies_at_seq(
         if exists {
             continue;
         }
+        let inline_file = (src_seq == seq)
+            .then(|| record.ops.get(src_op as usize))
+            .flatten()
+            .and_then(|o| match &o.kind {
+                Some(Kind::Put(p)) => p.file.as_ref(),
+                _ => None,
+            });
+        let content_hash = inline_file.map(|f| f.content_hash.as_slice());
         let eff_parent = logical_parent_id(tx, &cid, &parent)?;
         tx.prepare_cached(
             "INSERT OR IGNORE INTO node_versions(
                 node, ver_seq, src_seq, src_op, parent, name, kind, size,
                 mtime_ms, created_at_ms, device_name, content_hash, has_thumb
-             ) VALUES(?1,?2,?3,?4,?5,?6,2,?7,?8,?9,?10,NULL,?11)",
+             ) VALUES(?1,?2,?3,?4,?5,?6,2,?7,?8,?9,?10,?11,?12)",
         )?
         .execute(params![
             cid,
@@ -490,24 +634,122 @@ fn seed_conflict_copies_at_seq(
             mtime,
             record.created_at_ms,
             record.device_name,
+            content_hash,
             i32::from(has_thumb),
         ])?;
-        tx.prepare_cached(
-            "INSERT OR IGNORE INTO version_frames(seq, rid, payload)
-             SELECT seq, rid, payload FROM seen WHERE seq=? AND payload IS NOT NULL",
-        )?
-        .execute([src_seq])?;
+        if let Some(file) = inline_file {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO version_frames(seq, rid, payload) VALUES(?1, ?2, ?3)",
+            )?
+            .execute(params![entry.seq, entry.record_id, entry.payload])?;
+            record_version_blobs_into(tx, "version_blobs", &cid, seq, file)?;
+        } else {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO version_frames(seq, rid, payload)
+                 SELECT seq, rid, payload FROM seen WHERE seq=? AND payload IS NOT NULL",
+            )?
+            .execute([src_seq])?;
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO version_blobs(node, ver_seq, blob)
+                 SELECT ?1, ?2, blob FROM chunks WHERE node = ?1
+                 UNION
+                 SELECT ?1, ?2, thumb FROM nodes WHERE id = ?1 AND thumb IS NOT NULL",
+            )?
+            .execute(params![cid, seq])?;
+        }
     }
     Ok(())
 }
 
 fn prune_orphan_frames(tx: &Connection) -> Result<()> {
+    prune_orphan_frames_in(tx, "version_frames", "node_versions", "version_blobs")
+}
+
+fn prune_orphan_frames_in(
+    tx: &Connection,
+    frames_table: &str,
+    versions_table: &str,
+    blobs_table: &str,
+) -> Result<()> {
     tx.execute(
-        "DELETE FROM version_frames WHERE seq NOT IN (
-            SELECT DISTINCT src_seq FROM node_versions WHERE kind=2
-         )",
+        &format!(
+            "DELETE FROM {frames_table} WHERE seq NOT IN (
+                SELECT DISTINCT src_seq FROM {versions_table} WHERE kind=2
+             )"
+        ),
         [],
     )?;
+    tx.execute(
+        &format!(
+            "DELETE FROM {blobs_table} WHERE NOT EXISTS (
+                SELECT 1 FROM {versions_table} v
+                WHERE v.node = {blobs_table}.node AND v.ver_seq = {blobs_table}.ver_seq
+             )"
+        ),
+        [],
+    )?;
+    Ok(())
+}
+
+/// Populate any missing `version_blobs` entries for pre-existing `node_versions` rows so GC
+/// retains historical version chunks on stores upgraded in place.
+pub(crate) fn repair_missing_version_blobs(db: &Connection, keys: &(LogKey, Id)) -> Result<()> {
+    if !has_history_tables(db)? || !has_version_blobs_table(db)? {
+        return Ok(());
+    }
+    let needs_repair: bool = db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM node_versions nv
+            WHERE nv.kind = 2
+              AND (nv.size > 0 OR nv.has_thumb != 0)
+              AND NOT EXISTS (
+                  SELECT 1 FROM version_blobs vb
+                  WHERE vb.node = nv.node AND vb.ver_seq = nv.ver_seq
+              )
+         )",
+        [],
+        |r| r.get(0),
+    )?;
+    if !needs_repair {
+        return Ok(());
+    }
+    let missing: Vec<(Id, u64, u64, u32)> = {
+        let mut stmt = db.prepare(
+            "SELECT nv.node, nv.ver_seq, nv.src_seq, nv.src_op
+             FROM node_versions nv
+             WHERE nv.kind = 2
+               AND (nv.size > 0 OR nv.has_thumb != 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM version_blobs vb
+                   WHERE vb.node = nv.node AND vb.ver_seq = nv.ver_seq
+               )",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    let sources = index::Sources::default();
+    for (node, ver_seq, src_seq, src_op) in missing {
+        if let Ok(file) = load_file_info_in_tx(db, keys, &sources, src_seq, src_op as usize) {
+            record_version_blobs_into(db, "version_blobs", &node, ver_seq, &file)?;
+        } else {
+            let is_current: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND src=?2 AND op=?3)",
+                params![node, src_seq, src_op],
+                |r| r.get(0),
+            )?;
+            if is_current {
+                db.execute(
+                    "INSERT OR IGNORE INTO version_blobs(node, ver_seq, blob)
+                     SELECT ?1, ?2, blob FROM chunks WHERE node = ?1
+                     UNION
+                     SELECT ?1, ?2, thumb FROM nodes WHERE id = ?1 AND thumb IS NOT NULL",
+                    params![node, ver_seq],
+                )?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -527,13 +769,14 @@ fn seed_from_local_catalog(
         )
         .optional()?;
     if let Some((1, backfilled_from)) = state {
+        repair_missing_version_blobs(tx, keys)?;
         return Ok(backfilled_from);
     }
 
     let trash = trash_root_id();
     let sources = index::Sources::default();
     let mut stmt = tx.prepare(
-        "SELECT id, parent, name, kind, mtime, seq, src, op, size, thumb IS NOT NULL
+        "SELECT id, parent, name, kind, mtime, seq, src, op, size, thumb IS NOT NULL, removed
          FROM nodes ORDER BY seq ASC",
     )?;
     let mut rows = stmt.query([])?;
@@ -552,7 +795,16 @@ fn seed_from_local_catalog(
         let op: Option<u32> = r.get(7)?;
         let size: u64 = r.get(8)?;
         let has_thumb: bool = r.get(9)?;
+        let removed: bool = r.get(10)?;
         let eff_parent = logical_parent_id(tx, &id, &raw_parent)?;
+
+        if !removed && is_in_active_trash_tree(tx, &id)? {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO trash_meta(node, trashed_seq, trashed_at_ms)
+                 VALUES(?1, ?2, ?3)",
+            )?
+            .execute(params![id, seq, mtime])?;
+        }
 
         let already: bool = tx
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM node_versions WHERE node=?)")?
@@ -568,6 +820,7 @@ fn seed_from_local_catalog(
             let mut content_hash: Option<Vec<u8>> = None;
             let mut created_at_ms = mtime;
             let mut device_name = String::new();
+            let mut recorded_blobs = false;
             if let Some((rid, payload)) = tx
                 .prepare_cached(
                     "SELECT rid, payload FROM seen WHERE seq=? AND payload IS NOT NULL",
@@ -582,6 +835,8 @@ fn seed_from_local_catalog(
                     device_name = rec.device_name.clone();
                     if let Ok(f) = index::record_file(&rec, src_op as usize) {
                         content_hash = Some(f.content_hash.clone());
+                        record_version_blobs_into(tx, "version_blobs", &id, src_seq, f)?;
+                        recorded_blobs = true;
                     }
                 }
                 tx.prepare_cached(
@@ -591,7 +846,18 @@ fn seed_from_local_catalog(
             } else if let Ok(mut f) =
                 sources.file(tx, &keys.0, &keys.1, src_seq, src_op as usize)
             {
+                record_version_blobs_into(tx, "version_blobs", &id, src_seq, &f)?;
+                recorded_blobs = true;
                 content_hash = Some(std::mem::take(&mut f.content_hash));
+            }
+            if !recorded_blobs {
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO version_blobs(node, ver_seq, blob)
+                     SELECT ?1, ?2, blob FROM chunks WHERE node = ?1
+                     UNION
+                     SELECT ?1, ?2, thumb FROM nodes WHERE id = ?1 AND thumb IS NOT NULL",
+                )?
+                .execute(params![id, src_seq])?;
             }
             tx.prepare_cached(
                 "INSERT OR IGNORE INTO node_versions(
@@ -647,9 +913,73 @@ fn seed_from_local_catalog(
     Ok(backfilled_from)
 }
 
+const DROP_BACKFILL_STAGING: &str = "
+DROP TABLE IF EXISTS backfill_version_frames;
+DROP TABLE IF EXISTS backfill_node_versions;
+DROP TABLE IF EXISTS backfill_version_blobs;
+DROP TABLE IF EXISTS backfill_deleted_meta;
+DROP TABLE IF EXISTS backfill_trash_meta;
+";
+
+const CREATE_BACKFILL_STAGING: &str = "
+CREATE TABLE backfill_version_frames(
+    seq INTEGER PRIMARY KEY,
+    rid BLOB NOT NULL,
+    payload BLOB NOT NULL
+);
+CREATE TABLE backfill_node_versions(
+    node BLOB NOT NULL,
+    ver_seq INTEGER NOT NULL,
+    src_seq INTEGER NOT NULL,
+    src_op INTEGER NOT NULL,
+    parent BLOB NOT NULL,
+    name TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    mtime_ms INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    device_name TEXT NOT NULL,
+    content_hash BLOB,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(node, ver_seq)
+) WITHOUT ROWID;
+CREATE INDEX backfill_node_versions_src ON backfill_node_versions(src_seq);
+CREATE TABLE backfill_version_blobs(
+    node BLOB NOT NULL,
+    ver_seq INTEGER NOT NULL,
+    blob BLOB NOT NULL,
+    PRIMARY KEY(node, ver_seq, blob)
+) WITHOUT ROWID;
+CREATE TABLE backfill_deleted_meta(
+    node BLOB PRIMARY KEY,
+    deleted_seq INTEGER NOT NULL,
+    deleted_at_ms INTEGER NOT NULL,
+    device_name TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE backfill_trash_meta(
+    node BLOB PRIMARY KEY,
+    trashed_seq INTEGER NOT NULL,
+    trashed_at_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
+fn cleanup_backfill_staging(vault: &Vault, request: &Request) {
+    let _ = vault.work(
+        request,
+        |_| Ok(()),
+        |disk, (), _| {
+            disk.db.execute_batch(DROP_BACKFILL_STAGING)?;
+            Ok(())
+        },
+        |_, ()| Ok(()),
+    );
+}
+
 /// Replay a clean history pass over `1..=cursor` from the remote log when earlier frames
 /// were not observed locally (e.g. after `--trust-checkpoint` bootstrap or pre-upgrade sync).
-/// Best-effort on network errors: offline callers keep their locally seeded catalog versions.
+/// Processes one page at a time into encrypted SQLCipher staging tables so memory usage stays
+/// bounded regardless of vault log length. Best-effort on network errors: offline callers keep
+/// their locally seeded catalog versions.
 fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> {
     let (keys, cursor, backfilled_from) = vault.work(
         request,
@@ -668,34 +998,66 @@ fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> 
         return Ok(());
     }
 
-    // Stream pages 1..=cursor from the server outside the DB lock, authenticating each frame
-    // against `seen.rid` + AEAD, then rebuild `node_versions` in ascending `seq` order.
+    let ready = vault.work(
+        request,
+        |_| Ok(()),
+        move |disk, (), _| {
+            let now_cursor: u64 =
+                disk.db
+                    .query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
+            if now_cursor != cursor {
+                return Ok(false);
+            }
+            let tx = disk.db.transaction()?;
+            tx.execute_batch(DROP_BACKFILL_STAGING)?;
+            tx.execute_batch(CREATE_BACKFILL_STAGING)?;
+            tx.commit()?;
+            Ok(true)
+        },
+        |_, ok| Ok(ok),
+    )?;
+    if !ready {
+        return Ok(());
+    }
+
     let mut after = 0u64;
-    let mut authenticated_pages: Vec<Vec<(ssync_net::LogEntry, LogRecord)>> = Vec::new();
+    let mut mem = fmt::MemoryStore::new();
+    let mut bucket_origins: HashMap<Id, Id> = HashMap::new();
+
     while after < cursor {
-        let fetch_res = vault.remote_read(
+        let fetch_res = match vault.remote_read(
             || vault.resume(request).map(drop),
             || {
                 request
                     .remote
                     .read_log(after, ssync_net::MAX_LOG_LIMIT, index::LOG_PAGE_BYTES)
             },
-        )?;
+        ) {
+            Ok(res) => res,
+            Err(e) => {
+                cleanup_backfill_staging(vault, request);
+                return Err(e);
+            }
+        };
         let page = match fetch_res {
             Ok(p) => p,
             Err(
                 ssync_net::RemoteError::Network(_)
                 | ssync_net::RemoteError::RateLimited { .. },
             ) => {
-                // Offline or rate-limited: keep local seed and try again when online.
+                // Offline or rate-limited: drop staging and keep local seed.
+                cleanup_backfill_staging(vault, request);
                 return Ok(());
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                cleanup_backfill_staging(vault, request);
+                return Err(e.into());
+            }
         };
         if page.entries.is_empty() {
             break;
         }
-        let expected_rids: HashMap<u64, Id> = vault.query_for(request, |db, _| {
+        let expected_rids: HashMap<u64, Id> = match vault.query_for(request, |db, _| {
             let first = page.entries.first().map_or(0, |e| e.seq);
             let last = page.entries.last().map_or(0, |e| e.seq);
             let mut stmt =
@@ -706,7 +1068,13 @@ fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> 
                 })?
                 .collect::<rusqlite::Result<HashMap<_, _>>>()?;
             Ok(map)
-        })?;
+        }) {
+            Ok(m) => m,
+            Err(e) => {
+                cleanup_backfill_staging(vault, request);
+                return Err(e);
+            }
+        };
 
         let mut decoded = Vec::with_capacity(page.entries.len());
         for entry in page.entries {
@@ -718,6 +1086,7 @@ fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> 
                 continue;
             };
             if expected_rid != entry.record_id {
+                cleanup_backfill_staging(vault, request);
                 return Err(SsyncError::Corrupt(
                     "historical log record id mismatch".into(),
                 ));
@@ -726,219 +1095,297 @@ fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> 
                 decoded.push((entry, rec));
             }
         }
-        if !decoded.is_empty() {
-            authenticated_pages.push(decoded);
+        if decoded.is_empty() {
+            continue;
+        }
+
+        let step = vault.work(
+            request,
+            |_| Ok(()),
+            move |disk, (), stop| {
+                let now_cursor: u64 =
+                    disk.db
+                        .query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
+                if now_cursor != cursor {
+                    disk.db.execute_batch(DROP_BACKFILL_STAGING)?;
+                    return Ok((mem, bucket_origins, false));
+                }
+                let tx = disk.db.transaction()?;
+                replay_history_page_into_staging(
+                    &tx,
+                    &decoded,
+                    &mut mem,
+                    &mut bucket_origins,
+                    stop,
+                )?;
+                tx.commit()?;
+                Ok((mem, bucket_origins, true))
+            },
+            |_, out| Ok(out),
+        );
+        match step {
+            Ok((next_mem, next_buckets, true)) => {
+                mem = next_mem;
+                bucket_origins = next_buckets;
+            }
+            Ok((_, _, false)) => return Ok(()),
+            Err(e) => {
+                cleanup_backfill_staging(vault, request);
+                return Err(e);
+            }
         }
     }
 
-    vault.work(
+    drop(mem);
+    drop(bucket_origins);
+
+    let finish = vault.work(
         request,
         |_| Ok(()),
-        move |disk, (), stop| {
-            let now_cursor: u64 =
-                disk.db
-                    .query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
-            if now_cursor != cursor {
-                return Ok(());
-            }
+        move |disk, (), _| {
             let tx = disk.db.transaction()?;
-            replay_history_entries(&tx, &authenticated_pages, stop)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO version_index_state(singleton, seeded, backfilled_from_seq)
-                 VALUES(1, 1, 1)",
-                [],
-            )?;
+            let now_cursor: u64 = tx.query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
+            if now_cursor == cursor {
+                tx.execute_batch(
+                    "DELETE FROM node_versions;
+                     DELETE FROM version_frames;
+                     DELETE FROM version_blobs;
+                     DELETE FROM deleted_meta;
+                     DELETE FROM trash_meta;
+                     INSERT INTO node_versions SELECT * FROM backfill_node_versions;
+                     INSERT INTO version_frames SELECT * FROM backfill_version_frames;
+                     INSERT INTO version_blobs SELECT * FROM backfill_version_blobs;
+                     INSERT INTO deleted_meta SELECT * FROM backfill_deleted_meta;
+                     INSERT INTO trash_meta SELECT * FROM backfill_trash_meta;
+                     INSERT OR REPLACE INTO version_index_state(singleton, seeded, backfilled_from_seq)
+                     VALUES(1, 1, 1);",
+                )?;
+            }
+            tx.execute_batch(DROP_BACKFILL_STAGING)?;
             tx.commit()?;
             Ok(())
         },
         |_, ()| Ok(()),
-    )
+    );
+    if finish.is_err() {
+        cleanup_backfill_staging(vault, request);
+    }
+    finish
 }
 
-/// Reconstruct `node_versions`, `version_frames` and `deleted_meta` deterministically from
-/// authenticated `(LogEntry, LogRecord)` pages `1..=cursor` using a lightweight in-memory
-/// reducer mirror so intermediate versions overwritten long ago are captured accurately.
-fn replay_history_entries(
+/// Apply a single authenticated `(LogEntry, LogRecord)` page into the `backfill_*` staging
+/// tables using the running in-memory reducer mirror, pruning evicted frames/blobs per page.
+fn replay_history_page_into_staging(
     tx: &Connection,
-    pages: &[Vec<(ssync_net::LogEntry, LogRecord)>],
+    page: &[(ssync_net::LogEntry, LogRecord)],
+    mem: &mut fmt::MemoryStore,
+    bucket_origins: &mut HashMap<Id, Id>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    tx.execute("DELETE FROM node_versions", [])?;
-    tx.execute("DELETE FROM version_frames", [])?;
-    tx.execute("DELETE FROM deleted_meta", [])?;
-
     let trash = trash_root_id();
-    let mut mem = fmt::MemoryStore::new();
-    let mut bucket_origins: HashMap<Id, Id> = HashMap::new();
 
-    for page in pages {
-        for (entry, record) in page {
-            work::check(stop)?;
-            let mut frame_saved = false;
-            for (op_idx, op) in record.ops.iter().enumerate() {
-                let outcome = match fmt::apply_op(&mut mem, entry.seq, op) {
-                    Ok(o) => o,
-                    Err(_) => continue,
-                };
-                match (op.kind.as_ref(), outcome) {
-                    (
-                        Some(Kind::Put(put)),
-                        fmt::index::OpOutcome::Created { id, .. }
-                        | fmt::index::OpOutcome::Replaced { id, .. }
-                        | fmt::index::OpOutcome::Conflict { id, .. },
-                    ) => {
-                        if id == ROOT_ID || id == trash {
-                            continue;
+    for (entry, record) in page {
+        work::check(stop)?;
+        let mut frame_saved = false;
+        for (op_idx, op) in record.ops.iter().enumerate() {
+            let outcome = match fmt::apply_op(mem, entry.seq, op) {
+                Ok(o) => o,
+                Err(_) => continue,
+            };
+            match (op.kind.as_ref(), outcome) {
+                (
+                    Some(Kind::Put(put)),
+                    fmt::index::OpOutcome::Created { id, .. }
+                    | fmt::index::OpOutcome::Replaced { id, .. }
+                    | fmt::index::OpOutcome::Conflict { id, .. },
+                ) => {
+                    if id == ROOT_ID || id == trash {
+                        continue;
+                    }
+                    let Some(cur) = fmt::NodeStore::get(mem, &id).ok().flatten() else {
+                        continue;
+                    };
+                    if cur.parent_id == trash && cur.kind == fmt::NodeKind::Dir {
+                        let mut origin = [0u8; 16];
+                        if cur.name.len() == 32
+                            && !cur.name.bytes().any(|b| b.is_ascii_uppercase())
+                            && hex::decode_to_slice(&cur.name, &mut origin).is_ok()
+                        {
+                            bucket_origins.insert(id, origin);
                         }
-                        let Some(cur) = fmt::NodeStore::get(&mem, &id).ok().flatten() else {
+                        continue;
+                    }
+                    let in_trash = is_mem_in_trash(mem, &id, &trash);
+                    if in_trash {
+                        let trashed_at = if record.created_at_ms > 0 {
+                            record.created_at_ms
+                        } else {
+                            cur.mtime_ms
+                        };
+                        tx.prepare_cached(
+                            "INSERT OR REPLACE INTO backfill_trash_meta(node, trashed_seq, trashed_at_ms)
+                             VALUES(?1, ?2, ?3)",
+                        )?
+                        .execute(params![id, entry.seq, trashed_at])?;
+                    } else {
+                        tx.prepare_cached("DELETE FROM backfill_trash_meta WHERE node=?")?
+                            .execute([id])?;
+                    }
+                    let eff_parent = bucket_origins
+                        .get(&cur.parent_id)
+                        .copied()
+                        .unwrap_or(if cur.parent_id == trash {
+                            ROOT_ID
+                        } else {
+                            cur.parent_id
+                        });
+
+                    if cur.kind == fmt::NodeKind::File {
+                        let Some(file) = cur.file.as_ref().or(put.file.as_ref()) else {
                             continue;
                         };
-                        if cur.parent_id == trash && cur.kind == fmt::NodeKind::Dir {
-                            let mut origin = [0u8; 16];
-                            if cur.name.len() == 32
-                                && !cur.name.bytes().any(|b| b.is_ascii_uppercase())
-                                && hex::decode_to_slice(&cur.name, &mut origin).is_ok()
-                            {
-                                bucket_origins.insert(id, origin);
-                            }
-                            continue;
-                        }
-                        let in_trash = is_mem_in_trash(&mem, &id, &trash);
-                        let eff_parent = bucket_origins
-                            .get(&cur.parent_id)
-                            .copied()
-                            .unwrap_or(if cur.parent_id == trash {
-                                ROOT_ID
-                            } else {
-                                cur.parent_id
-                            });
-
-                        if cur.kind == fmt::NodeKind::File {
-                            let Some(file) = &put.file else {
-                                continue;
-                            };
-                            if !frame_saved {
-                                tx.prepare_cached(
-                                    "INSERT OR REPLACE INTO version_frames(seq, rid, payload) VALUES(?1,?2,?3)",
-                                )?
-                                .execute(params![entry.seq, entry.record_id, entry.payload])?;
-                                frame_saved = true;
-                            }
-                            let has_thumb = i32::from(file.thumb.is_some());
-                            let latest: Option<(u64, Option<Vec<u8>>, Id, String)> = tx
-                                .prepare_cached(
-                                    "SELECT ver_seq, content_hash, parent, name FROM node_versions
-                                     WHERE node=? ORDER BY ver_seq DESC LIMIT 1",
-                                )?
-                                .query_row([id], |r| {
-                                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                                })
-                                .optional()?;
-                            if let Some((ver_seq, Some(prev_hash), prev_parent, prev_name)) = latest
-                                && prev_hash.as_slice() == file.content_hash.as_slice()
-                            {
-                                let keep_parent = if in_trash { prev_parent } else { eff_parent };
-                                let keep_name = if in_trash { prev_name } else { cur.name };
-                                tx.prepare_cached(
-                                    "UPDATE node_versions
-                                     SET src_seq=?1, src_op=?2, parent=?3, name=?4, mtime_ms=?5, has_thumb=?6
-                                     WHERE node=?7 AND ver_seq=?8",
-                                )?
-                                .execute(params![
-                                    entry.seq,
-                                    op_idx as u32,
-                                    keep_parent,
-                                    keep_name,
-                                    cur.mtime_ms,
-                                    has_thumb,
-                                    id,
-                                    ver_seq,
-                                ])?;
-                            } else {
-                                tx.prepare_cached(
-                                    "INSERT OR REPLACE INTO node_versions(
-                                        node, ver_seq, src_seq, src_op, parent, name, kind, size,
-                                        mtime_ms, created_at_ms, device_name, content_hash, has_thumb
-                                     ) VALUES(?1,?2,?3,?4,?5,?6,2,?7,?8,?9,?10,?11,?12)",
-                                )?
-                                .execute(params![
-                                    id,
-                                    entry.seq,
-                                    entry.seq,
-                                    op_idx as u32,
-                                    eff_parent,
-                                    cur.name,
-                                    file.size,
-                                    cur.mtime_ms,
-                                    record.created_at_ms,
-                                    record.device_name,
-                                    file.content_hash,
-                                    has_thumb,
-                                ])?;
-                                tx.prepare_cached(
-                                    "DELETE FROM node_versions WHERE node=?1 AND ver_seq NOT IN (
-                                        SELECT ver_seq FROM node_versions WHERE node=?1
-                                        ORDER BY ver_seq DESC LIMIT ?2
-                                     )",
-                                )?
-                                .execute(params![id, MAX_VERSION_HISTORY_LIMIT])?;
-                            }
-                            tx.prepare_cached("DELETE FROM deleted_meta WHERE node=?")?
-                                .execute([id])?;
-                        } else if cur.kind == fmt::NodeKind::Dir {
-                            let prev: Option<(Id, String)> = tx
-                                .prepare_cached(
-                                    "SELECT parent, name FROM node_versions
-                                     WHERE node=? ORDER BY ver_seq DESC LIMIT 1",
-                                )?
-                                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-                                .optional()?;
-                            let (keep_parent, keep_name) = match (in_trash, prev) {
-                                (true, Some((p, n))) => (p, n),
-                                _ => (eff_parent, cur.name),
-                            };
-                            tx.prepare_cached("DELETE FROM node_versions WHERE node=?")?
-                                .execute([id])?;
+                        if !frame_saved {
                             tx.prepare_cached(
-                                "INSERT INTO node_versions(
-                                    node, ver_seq, src_seq, src_op, parent, name, kind, size,
-                                    mtime_ms, created_at_ms, device_name, content_hash, has_thumb
-                                 ) VALUES(?1,?2,?2,?3,?4,?5,1,0,?6,?7,?8,NULL,0)",
+                                "INSERT OR REPLACE INTO backfill_version_frames(seq, rid, payload) VALUES(?1,?2,?3)",
+                            )?
+                            .execute(params![entry.seq, entry.record_id, entry.payload])?;
+                            frame_saved = true;
+                        }
+                        let has_thumb = i32::from(file.thumb.is_some());
+                        let latest: Option<(u64, Option<Vec<u8>>, Id, String)> = tx
+                            .prepare_cached(
+                                "SELECT ver_seq, content_hash, parent, name FROM backfill_node_versions
+                                 WHERE node=? ORDER BY ver_seq DESC LIMIT 1",
+                            )?
+                            .query_row([id], |r| {
+                                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                            })
+                            .optional()?;
+                        if let Some((ver_seq, Some(prev_hash), prev_parent, prev_name)) = latest
+                            && prev_hash.as_slice() == file.content_hash.as_slice()
+                        {
+                            let keep_parent = if in_trash { prev_parent } else { eff_parent };
+                            let keep_name = if in_trash { prev_name } else { cur.name };
+                            tx.prepare_cached(
+                                "UPDATE backfill_node_versions
+                                 SET src_seq=?1, src_op=?2, parent=?3, name=?4, mtime_ms=?5, has_thumb=?6
+                                 WHERE node=?7 AND ver_seq=?8",
                             )?
                             .execute(params![
-                                id,
                                 entry.seq,
                                 op_idx as u32,
                                 keep_parent,
                                 keep_name,
                                 cur.mtime_ms,
+                                has_thumb,
+                                id,
+                                ver_seq,
+                            ])?;
+                            record_version_blobs_into(
+                                tx,
+                                "backfill_version_blobs",
+                                &id,
+                                ver_seq,
+                                file,
+                            )?;
+                        } else {
+                            tx.prepare_cached(
+                                "INSERT OR REPLACE INTO backfill_node_versions(
+                                    node, ver_seq, src_seq, src_op, parent, name, kind, size,
+                                    mtime_ms, created_at_ms, device_name, content_hash, has_thumb
+                                 ) VALUES(?1,?2,?3,?4,?5,?6,2,?7,?8,?9,?10,?11,?12)",
+                            )?
+                            .execute(params![
+                                id,
+                                entry.seq,
+                                entry.seq,
+                                op_idx as u32,
+                                eff_parent,
+                                cur.name,
+                                file.size,
+                                cur.mtime_ms,
                                 record.created_at_ms,
                                 record.device_name,
+                                file.content_hash,
+                                has_thumb,
                             ])?;
-                            tx.prepare_cached("DELETE FROM deleted_meta WHERE node=?")?
-                                .execute([id])?;
+                            record_version_blobs_into(
+                                tx,
+                                "backfill_version_blobs",
+                                &id,
+                                entry.seq,
+                                file,
+                            )?;
+                            tx.prepare_cached(
+                                "DELETE FROM backfill_node_versions WHERE node=?1 AND ver_seq NOT IN (
+                                    SELECT ver_seq FROM backfill_node_versions WHERE node=?1
+                                    ORDER BY ver_seq DESC LIMIT ?2
+                                 )",
+                            )?
+                            .execute(params![id, MAX_VERSION_HISTORY_LIMIT])?;
                         }
-                    }
-                    (Some(Kind::Remove(_)), fmt::index::OpOutcome::Removed { id })
-                        if id != ROOT_ID && id != trash && !bucket_origins.contains_key(&id) =>
-                    {
+                        tx.prepare_cached("DELETE FROM backfill_deleted_meta WHERE node=?")?
+                            .execute([id])?;
+                    } else if cur.kind == fmt::NodeKind::Dir {
+                        let prev: Option<(Id, String)> = tx
+                            .prepare_cached(
+                                "SELECT parent, name FROM backfill_node_versions
+                                 WHERE node=? ORDER BY ver_seq DESC LIMIT 1",
+                            )?
+                            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                            .optional()?;
+                        let (keep_parent, keep_name) = match (in_trash, prev) {
+                            (true, Some((p, n))) => (p, n),
+                            _ => (eff_parent, cur.name),
+                        };
+                        tx.prepare_cached("DELETE FROM backfill_node_versions WHERE node=?")?
+                            .execute([id])?;
                         tx.prepare_cached(
-                            "INSERT OR REPLACE INTO deleted_meta(node, deleted_seq, deleted_at_ms, device_name)
-                             VALUES(?1, ?2, ?3, ?4)",
+                            "INSERT INTO backfill_node_versions(
+                                node, ver_seq, src_seq, src_op, parent, name, kind, size,
+                                mtime_ms, created_at_ms, device_name, content_hash, has_thumb
+                             ) VALUES(?1,?2,?2,?3,?4,?5,1,0,?6,?7,?8,NULL,0)",
                         )?
                         .execute(params![
                             id,
                             entry.seq,
+                            op_idx as u32,
+                            keep_parent,
+                            keep_name,
+                            cur.mtime_ms,
                             record.created_at_ms,
                             record.device_name,
                         ])?;
+                        tx.prepare_cached("DELETE FROM backfill_deleted_meta WHERE node=?")?
+                            .execute([id])?;
                     }
-                    _ => {}
                 }
+                (Some(Kind::Remove(_)), fmt::index::OpOutcome::Removed { id })
+                    if id != ROOT_ID && id != trash && !bucket_origins.contains_key(&id) =>
+                {
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO backfill_deleted_meta(node, deleted_seq, deleted_at_ms, device_name)
+                         VALUES(?1, ?2, ?3, ?4)",
+                    )?
+                    .execute(params![
+                        id,
+                        entry.seq,
+                        record.created_at_ms,
+                        record.device_name,
+                    ])?;
+                    tx.prepare_cached("DELETE FROM backfill_trash_meta WHERE node=?")?
+                        .execute([id])?;
+                }
+                _ => {}
             }
         }
     }
-    prune_orphan_frames(tx)?;
+    prune_orphan_frames_in(
+        tx,
+        "backfill_version_frames",
+        "backfill_node_versions",
+        "backfill_version_blobs",
+    )?;
     Ok(())
 }
 
@@ -1065,6 +1512,9 @@ fn unique_live_name(
 ) -> Result<String> {
     let base_name = preflight::normalize(desired_name)?;
     let is_taken = |candidate: &str| -> Result<bool> {
+        if *dest_parent == ROOT_ID && candidate == TRASH_DIR_NAME {
+            return Ok(true);
+        }
         if reserved.contains(candidate) {
             return Ok(true);
         }
@@ -1140,16 +1590,90 @@ fn resolve_live_restore_parent(db: &Connection, desired_parent: &Id) -> Result<I
 
 fn node_lifecycle(db: &Connection, id: &Id, removed: bool, visible: bool) -> Result<NodeLifecycle> {
     if removed || !visible {
-        if is_in_trash_tree(db, id)? && !removed {
+        if !removed && is_in_active_trash_tree(db, id)? {
             Ok(NodeLifecycle::Trashed)
         } else {
             Ok(NodeLifecycle::Purged)
         }
-    } else if is_in_trash_tree(db, id)? {
+    } else if is_in_active_trash_tree(db, id)? {
         Ok(NodeLifecycle::Trashed)
     } else {
         Ok(NodeLifecycle::Live)
     }
+}
+
+/// Verify that all encrypted content chunks (and optional thumbnail blob) referenced by `file`
+/// still exist on the remote server before restoring `file` as a live Head manifest.
+fn ensure_file_blobs_present(vault: &Vault, request: &Request, file: &FileInfo) -> Result<()> {
+    let mut unique: HashSet<fmt::Hash> = HashSet::new();
+    for chunk in file.chunk_ids.as_chunks::<32>().0 {
+        unique.insert(*chunk);
+    }
+    if let Some(thumb) = &file.thumb
+        && let Ok(blob_id) = fmt::Hash::try_from(thumb.blob_id.as_slice())
+    {
+        unique.insert(blob_id);
+    }
+    if unique.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<fmt::Hash> = unique.into_iter().collect();
+    for batch in ids.chunks(ssync_net::MAX_MISSING_IDS) {
+        let check = || vault.resume(request).map(drop);
+        match vault.remote_read(check, || request.remote.missing_blobs(batch))? {
+            Ok(missing) => {
+                if !missing.is_empty() {
+                    return Err(SsyncError::NotFound);
+                }
+            }
+            Err(ssync_net::RemoteError::NotFound) => {
+                for id in batch {
+                    if !vault.remote_read(check, || request.remote.has_blob(id))?? {
+                        return Err(SsyncError::NotFound);
+                    }
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Find the nearest removed ancestor's `(seq, deleted_at_ms, device_name)` for a node that became
+/// hidden (`removed = 0, visible = 0`) because an ancestor directory was removed directly.
+fn nearest_removed_ancestor_meta(
+    db: &Connection,
+    mut parent: Id,
+) -> Result<Option<(u64, Option<i64>, Option<String>)>> {
+    let trash = trash_root_id();
+    let mut seen = HashSet::new();
+    let mut stmt = db.prepare_cached(
+        "SELECT n.parent, n.removed, n.seq, d.deleted_at_ms, d.device_name
+         FROM nodes n
+         LEFT JOIN deleted_meta d ON d.node = n.id
+         WHERE n.id = ?1",
+    )?;
+    while parent != ROOT_ID && parent != trash && seen.insert(parent) {
+        let Some((next_parent, removed, seq, deleted_at, device)): Option<(
+            Id,
+            bool,
+            u64,
+            Option<i64>,
+            Option<String>,
+        )> = stmt
+            .query_row([parent], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?
+        else {
+            break;
+        };
+        if removed {
+            return Ok(Some((seq, deleted_at, device)));
+        }
+        parent = next_parent;
+    }
+    Ok(None)
 }
 
 fn check_file_writer_limits(p: &mutations::Plan<'_>, file: &FileInfo) -> Result<()> {
@@ -1212,29 +1736,6 @@ impl Vault {
         if ids.is_empty() {
             return Ok(0);
         }
-
-        // Clear local pins on any node moving into Trash before appending.
-        let ids_for_unpin = ids.clone();
-        self.work(
-            &request,
-            |_| Ok(()),
-            move |disk, (), stop| {
-                let tx = disk.db.transaction()?;
-                for id in &ids_for_unpin {
-                    tx.execute(
-                        "WITH RECURSIVE tree(id) AS (
-                            VALUES(?1) UNION ALL
-                            SELECT n.id FROM nodes n JOIN tree t ON n.parent=t.id
-                         ) DELETE FROM pins WHERE id IN (SELECT id FROM tree)",
-                        [id],
-                    )?;
-                }
-                crate::rank::flush(&tx, stop)?;
-                tx.commit()?;
-                Ok(())
-            },
-            |_, ()| Ok(()),
-        )?;
 
         let trash_id = trash_root_id();
         let mut start = 0usize;
@@ -1373,14 +1874,31 @@ impl Vault {
         }
         let trash = trash_root_id();
         self.query(|db, stop| {
-            let sql = format!(
-                "SELECT {}, n.seq, b.name FROM nodes n
-                 JOIN nodes b ON n.parent = b.id
-                 WHERE b.parent = ?1 AND b.visible = 1 AND b.kind = 1 AND n.visible = 1
-                 ORDER BY n.seq DESC, n.display ASC, n.id ASC
-                 LIMIT ?2 OFFSET ?3",
-                browse::FIELDS
-            );
+            let has_trash_meta: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trash_meta')",
+                [],
+                |r| r.get(0),
+            )?;
+            let sql = if has_trash_meta {
+                format!(
+                    "SELECT {}, n.seq, b.name, tm.trashed_seq, tm.trashed_at_ms FROM nodes n
+                     JOIN nodes b ON n.parent = b.id
+                     LEFT JOIN trash_meta tm ON tm.node = n.id
+                     WHERE b.parent = ?1 AND b.visible = 1 AND b.kind = 1 AND n.visible = 1
+                     ORDER BY n.seq DESC, n.display ASC, n.id ASC
+                     LIMIT ?2 OFFSET ?3",
+                    browse::FIELDS
+                )
+            } else {
+                format!(
+                    "SELECT {}, n.seq, b.name, NULL, NULL FROM nodes n
+                     JOIN nodes b ON n.parent = b.id
+                     WHERE b.parent = ?1 AND b.visible = 1 AND b.kind = 1 AND n.visible = 1
+                     ORDER BY n.seq DESC, n.display ASC, n.id ASC
+                     LIMIT ?2 OFFSET ?3",
+                    browse::FIELDS
+                )
+            };
             let mut stmt = db.prepare_cached(&sql)?;
             let mut rows = stmt.query(params![trash, limit, offset])?;
             let mut out = Vec::new();
@@ -1389,6 +1907,12 @@ impl Vault {
                 let node = browse::decode_node(r)?;
                 let trashed_seq: u64 = r.get(16)?;
                 let bucket_name: String = r.get(17)?;
+                let meta_seq: Option<u64> = r.get(18)?;
+                let meta_at_ms: Option<i64> = r.get(19)?;
+                let trashed_at_ms = match (meta_seq, meta_at_ms) {
+                    (Some(s), Some(ts)) if s == trashed_seq && ts > 0 => ts,
+                    _ => node.mtime_ms,
+                };
                 let mut orig_parent = ROOT_ID;
                 if bucket_name.len() == 32
                     && !bucket_name.bytes().any(|b| b.is_ascii_uppercase())
@@ -1397,7 +1921,7 @@ impl Vault {
                 }
                 let orig_path = format_parent_path(db, orig_parent)?;
                 out.push(TrashItem {
-                    trashed_at_ms: node.mtime_ms,
+                    trashed_at_ms,
                     node,
                     original_parent_id: hex::encode(orig_parent),
                     original_parent_path: orig_path,
@@ -1412,7 +1936,52 @@ impl Vault {
     pub fn restore_trash_nodes(&self, ids: Vec<String>) -> Result<Vec<Node>> {
         let request = self.unlocked()?.request()?;
         let ids = mutations::selection(ids)?;
+        self.sync_request(&request)?;
         let trash = trash_root_id();
+
+        let file_sources: Vec<(Id, u64, usize)> = self.query_for(&request, |db, _| {
+            let mut out = Vec::new();
+            for &id in &ids {
+                let row = db
+                    .query_row(
+                        "SELECT parent, kind, src, op, visible FROM nodes WHERE id=?",
+                        [id],
+                        |r| {
+                            Ok((
+                                r.get::<_, Id>(0)?,
+                                r.get::<_, i32>(1)?,
+                                r.get::<_, Option<u64>>(2)?,
+                                r.get::<_, Option<usize>>(3)?,
+                                r.get::<_, bool>(4)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((bucket_id, kind_raw, src, op, true)) = row else {
+                    return Err(SsyncError::NotFound);
+                };
+                if id == trash || bucket_id == trash || !is_in_active_trash_tree(db, &id)? {
+                    return Err(SsyncError::InvalidArgument(
+                        "node is not a restorable trash item".into(),
+                    ));
+                }
+                if kind_raw == 2 {
+                    let (s_seq, s_op) = src
+                        .zip(op)
+                        .ok_or_else(|| index::corrupt("missing trashed file source"))?;
+                    out.push((id, s_seq, s_op));
+                }
+            }
+            Ok(out)
+        })?;
+
+        let mut preloaded_files: HashMap<Id, FileInfo> = HashMap::with_capacity(file_sources.len());
+        for (id, s_seq, s_op) in file_sources {
+            let f = load_version_file_info(self, &request, s_seq, s_op)?;
+            ensure_file_blobs_present(self, &request, &f)?;
+            preloaded_files.insert(id, f);
+        }
+
         let mut start = 0usize;
         while start < ids.len() {
             start += self.mutation(
@@ -1451,7 +2020,10 @@ impl Vault {
                         else {
                             return Err(SsyncError::NotFound);
                         };
-                        if id == trash || bucket_id == trash || !is_in_trash_tree(p.db, &id)? {
+                        if id == trash
+                            || bucket_id == trash
+                            || !is_in_active_trash_tree(p.db, &id)?
+                        {
                             return Err(SsyncError::InvalidArgument(
                                 "node is not a restorable trash item".into(),
                             ));
@@ -1462,10 +2034,14 @@ impl Vault {
                         let dest_name = unique_live_name(p.db, &dest_parent, &id, &name, taken)?;
 
                         let file = if kind_raw == 2 {
-                            let (s_seq, s_op) = src
-                                .zip(op)
-                                .ok_or_else(|| index::corrupt("missing trashed file source"))?;
-                            let f = load_file_info_in_tx(p.db, p.keys, &p.frames, s_seq, s_op)?;
+                            let f = if let Some(cached) = preloaded_files.get(&id) {
+                                cached.clone()
+                            } else {
+                                let (s_seq, s_op) = src
+                                    .zip(op)
+                                    .ok_or_else(|| index::corrupt("missing trashed file source"))?;
+                                load_file_info_in_tx(p.db, p.keys, &p.frames, s_seq, s_op)?
+                            };
                             check_file_writer_limits(p, &f)?;
                             Some(f)
                         } else {
@@ -1758,15 +2334,15 @@ impl Vault {
         })
     }
 
-    /// Count permanently deleted / Empty-Trashed nodes (`removed = 1`), optionally scoped to
-    /// an original parent directory.
+    /// Count permanently deleted / Empty-Trashed nodes (`removed = 1` or hidden under a removed
+    /// directory), optionally scoped to an original parent directory.
     pub fn deleted_node_count(&self, parent_id: Option<String>) -> Result<u64> {
         let request = self.unlocked()?.request()?;
         let filter_parent = parent_id.as_deref().map(browse::parse).transpose()?;
         let trash = trash_root_id();
         self.query_for(&request, |db, stop| {
             let mut stmt = db.prepare_cached(
-                "SELECT id, parent FROM nodes WHERE removed = 1 AND id != ?1",
+                "SELECT id, parent, removed FROM nodes WHERE (removed = 1 OR visible = 0) AND id != ?1",
             )?;
             let mut rows = stmt.query([trash])?;
             let mut count = 0u64;
@@ -1774,7 +2350,11 @@ impl Vault {
                 work::check(stop)?;
                 let id: Id = r.get(0)?;
                 let raw_parent: Id = r.get(1)?;
-                if raw_parent == trash {
+                let removed: bool = r.get(2)?;
+                if raw_parent == trash || is_trash_internal_dir(db, &id)? {
+                    continue;
+                }
+                if !removed && is_in_active_trash_tree(db, &id)? {
                     continue;
                 }
                 if let Some(target_parent) = filter_parent {
@@ -1789,8 +2369,8 @@ impl Vault {
         })
     }
 
-    /// List permanently deleted / Empty-Trashed nodes (`removed = 1`) so their versions can
-    /// be viewed and restored back to Head.
+    /// List permanently deleted / Empty-Trashed nodes (`removed = 1` or hidden under a removed
+    /// directory) so their versions can be viewed and restored back to Head.
     pub fn list_deleted_nodes(
         &self,
         parent_id: Option<String>,
@@ -1817,12 +2397,12 @@ impl Vault {
         self.query_for(&request, |db, stop| {
             let history_cap = read_history_limit(db)?;
             let mut stmt = db.prepare_cached(
-                "SELECT n.id, n.parent, n.name, n.folded, n.kind, n.size, n.mtime, n.seq,
+                "SELECT n.id, n.parent, n.name, n.folded, n.kind, n.size, n.mtime, n.seq, n.removed,
                         d.deleted_at_ms, d.device_name,
                         (SELECT count(*) FROM node_versions v WHERE v.node = n.id)
                  FROM nodes n
                  LEFT JOIN deleted_meta d ON d.node = n.id
-                 WHERE n.removed = 1 AND n.id != ?1
+                 WHERE (n.removed = 1 OR n.visible = 0) AND n.id != ?1
                  ORDER BY n.seq DESC, n.name ASC, n.id ASC",
             )?;
             let mut rows = stmt.query([trash])?;
@@ -1832,7 +2412,11 @@ impl Vault {
                 work::check(stop)?;
                 let id: Id = r.get(0)?;
                 let raw_parent: Id = r.get(1)?;
-                if raw_parent == trash {
+                let removed: bool = r.get(8)?;
+                if raw_parent == trash || is_trash_internal_dir(db, &id)? {
+                    continue;
+                }
+                if !removed && is_in_active_trash_tree(db, &id)? {
                     continue;
                 }
                 let folded: String = r.get(3)?;
@@ -1853,10 +2437,23 @@ impl Vault {
                 let kind_raw: i32 = r.get(4)?;
                 let size: u64 = r.get(5)?;
                 let mtime_ms: i64 = r.get(6)?;
-                let deleted_seq: u64 = r.get(7)?;
-                let deleted_at_ms: Option<i64> = r.get(8)?;
-                let device_name: Option<String> = r.get(9)?;
-                let raw_ver_count: u32 = r.get(10)?;
+                let node_seq: u64 = r.get(7)?;
+                let own_deleted_at: Option<i64> = r.get(9)?;
+                let own_device: Option<String> = r.get(10)?;
+                let raw_ver_count: u32 = r.get(11)?;
+                let (deleted_seq, deleted_at_ms, device_name) = if removed {
+                    (node_seq, own_deleted_at, own_device)
+                } else if let Some((anc_seq, anc_at, anc_dev)) =
+                    nearest_removed_ancestor_meta(db, raw_parent)?
+                {
+                    (
+                        anc_seq.max(node_seq),
+                        own_deleted_at.or(anc_at),
+                        own_device.or(anc_dev),
+                    )
+                } else {
+                    (node_seq, own_deleted_at, own_device)
+                };
                 let orig_path = format_parent_path(db, orig_parent)?;
 
                 out.push(DeletedNode {
@@ -1900,62 +2497,124 @@ impl Vault {
 
         // Resolve the target version's authenticated FileInfo (for files) or directory info
         // before opening the mutation transaction (in case the historical frame needs a fetch).
-        let (node_kind, resolved_src, ver_mtime, ver_name, ver_parent) =
-            self.query_for(&request, |db, _| {
-                if is_trash_internal_dir(db, &node_id)? {
-                    return Err(SsyncError::NotFound);
-                }
-                let cur = db
-                    .prepare_cached(
-                        "SELECT parent, name, kind, mtime, src, op FROM nodes WHERE id=?",
-                    )?
-                    .query_row([node_id], |r| {
-                        Ok((
-                            r.get::<_, Id>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, i32>(2)?,
-                            r.get::<_, i64>(3)?,
-                            r.get::<_, Option<u64>>(4)?,
-                            r.get::<_, Option<u32>>(5)?,
-                        ))
-                    })
-                    .optional()?;
-                let Some((cur_parent, cur_name, kind_raw, cur_mtime, cur_src, cur_op)) = cur else {
-                    return Err(SsyncError::NotFound);
-                };
-                let kind = if kind_raw == 1 {
-                    NodeKind::Dir
-                } else {
-                    NodeKind::File
-                };
-                let ver_row: Option<(u64, u32, Id, String, i64)> = db
-                    .prepare_cached(
-                        "SELECT src_seq, src_op, parent, name, mtime_ms
-                         FROM node_versions WHERE node=?1 AND ver_seq=?2",
-                    )?
-                    .query_row(params![node_id, version_seq], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                    })
-                    .optional()?;
-                if let Some((s_seq, s_op, v_par, v_name, v_mtime)) = ver_row {
-                    Ok((kind, Some((s_seq, s_op as usize)), v_mtime, v_name, v_par))
-                } else if kind == NodeKind::Dir {
-                    let eff = logical_parent_id(db, &node_id, &cur_parent)?;
-                    Ok((kind, None, cur_mtime, cur_name, eff))
-                } else if let Some((s_seq, s_op)) = cur_src.zip(cur_op)
-                    && s_seq == version_seq
-                {
-                    let eff = logical_parent_id(db, &node_id, &cur_parent)?;
-                    Ok((kind, Some((s_seq, s_op as usize)), cur_mtime, cur_name, eff))
-                } else {
-                    Err(SsyncError::NotFound)
-                }
-            })?;
+        let (
+            node_kind,
+            resolved_src,
+            ver_mtime,
+            ver_name,
+            ver_parent,
+            root_was_removed,
+            root_last_put_seq,
+            root_deleted_seq,
+            root_deleted_at_ms,
+        ) = self.query_for(&request, |db, _| {
+            if is_trash_internal_dir(db, &node_id)? {
+                return Err(SsyncError::NotFound);
+            }
+            let cur = db
+                .prepare_cached(
+                    "SELECT n.parent, n.name, n.kind, n.mtime, n.src, n.op, n.removed, n.seq,
+                            d.deleted_at_ms,
+                            COALESCE((SELECT MAX(ver_seq) FROM node_versions WHERE node = n.id), 0)
+                     FROM nodes n
+                     LEFT JOIN deleted_meta d ON d.node = n.id
+                     WHERE n.id = ?1",
+                )?
+                .query_row([node_id], |r| {
+                    Ok((
+                        r.get::<_, Id>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i32>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<u64>>(4)?,
+                        r.get::<_, Option<u32>>(5)?,
+                        r.get::<_, bool>(6)?,
+                        r.get::<_, u64>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
+                        r.get::<_, u64>(9)?,
+                    ))
+                })
+                .optional()?;
+            let Some((
+                cur_parent,
+                cur_name,
+                kind_raw,
+                cur_mtime,
+                cur_src,
+                cur_op,
+                cur_removed,
+                cur_seq,
+                cur_deleted_at_ms,
+                last_put_seq,
+            )) = cur
+            else {
+                return Err(SsyncError::NotFound);
+            };
+            let kind = if kind_raw == 1 {
+                NodeKind::Dir
+            } else {
+                NodeKind::File
+            };
+            let ver_row: Option<(u64, u32, Id, String, i64)> = db
+                .prepare_cached(
+                    "SELECT src_seq, src_op, parent, name, mtime_ms
+                     FROM node_versions WHERE node=?1 AND ver_seq=?2",
+                )?
+                .query_row(params![node_id, version_seq], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .optional()?;
+            if let Some((s_seq, s_op, v_par, v_name, v_mtime)) = ver_row {
+                Ok((
+                    kind,
+                    Some((s_seq, s_op as usize)),
+                    v_mtime,
+                    v_name,
+                    v_par,
+                    cur_removed,
+                    last_put_seq,
+                    cur_seq,
+                    cur_deleted_at_ms,
+                ))
+            } else if kind == NodeKind::Dir {
+                let eff = logical_parent_id(db, &node_id, &cur_parent)?;
+                Ok((
+                    kind,
+                    None,
+                    cur_mtime,
+                    cur_name,
+                    eff,
+                    cur_removed,
+                    last_put_seq,
+                    cur_seq,
+                    cur_deleted_at_ms,
+                ))
+            } else if let Some((s_seq, s_op)) = cur_src.zip(cur_op)
+                && s_seq == version_seq
+            {
+                let eff = logical_parent_id(db, &node_id, &cur_parent)?;
+                Ok((
+                    kind,
+                    Some((s_seq, s_op as usize)),
+                    cur_mtime,
+                    cur_name,
+                    eff,
+                    cur_removed,
+                    last_put_seq,
+                    cur_seq,
+                    cur_deleted_at_ms,
+                ))
+            } else {
+                Err(SsyncError::NotFound)
+            }
+        })?;
 
         let target_file = if node_kind == NodeKind::File {
             let (s_seq, s_op) =
                 resolved_src.ok_or_else(|| index::corrupt("missing version source"))?;
-            Some(load_version_file_info(self, &request, s_seq, s_op)?)
+            let file = load_version_file_info(self, &request, s_seq, s_op)?;
+            ensure_file_blobs_present(self, &request, &file)?;
+            Some(file)
         } else {
             None
         };
@@ -1991,6 +2650,7 @@ impl Vault {
                 }
 
                 let mut ops = Vec::new();
+                let mut reserved_by_parent: HashMap<Id, HashSet<String>> = HashMap::new();
                 let (dest_parent, dest_name) = match lifecycle {
                     NodeLifecycle::Live => (cur_parent, cur_name),
                     NodeLifecycle::Trashed | NodeLifecycle::Purged => {
@@ -2001,22 +2661,28 @@ impl Vault {
                         } else {
                             logical_parent_id(p.db, &node_id, &cur_parent)?
                         };
-                        // If desired_parent or its ancestors were also purged (`removed = 1`),
-                        // revive them in top-down order so the node lands at its original path.
-                        let revived_parent =
-                            revive_purged_ancestors(p, desired_parent, &mut ops)?;
+                        // If desired_parent or its ancestors were also purged, revive them in
+                        // top-down order so the node lands at its original path.
+                        let revived_parent = revive_purged_ancestors(
+                            p,
+                            desired_parent,
+                            &mut ops,
+                            &mut reserved_by_parent,
+                        )?;
                         let desired_name = if !is_in_trash_tree(p.db, &cur_parent)? {
                             cur_name.as_str()
                         } else {
                             ver_name.as_str()
                         };
+                        let taken = reserved_by_parent.entry(revived_parent).or_default();
                         let safe_name = unique_live_name(
                             p.db,
                             &revived_parent,
                             &node_id,
                             desired_name,
-                            &HashSet::new(),
+                            taken,
                         )?;
+                        taken.insert(safe_name.clone());
                         (revived_parent, safe_name)
                     }
                 };
@@ -2038,38 +2704,141 @@ impl Vault {
             },
         )?;
 
-        // If we restored a purged directory, also revive any purged descendants that fit cleanly.
-        if node_kind == NodeKind::Dir {
-            self.revive_purged_descendants(&request, node_id)?;
+        // Only when restoring a purged directory (`root_was_removed`), revive descendants that
+        // belonged to the directory's purge cohort and still have intact server blobs.
+        if node_kind == NodeKind::Dir && root_was_removed {
+            self.revive_purged_descendants(
+                &request,
+                node_id,
+                root_last_put_seq,
+                root_deleted_seq,
+                root_deleted_at_ms,
+            )?;
         }
 
         self.result_node(&request, node_id)
     }
 
-    fn revive_purged_descendants(&self, request: &Request, root_dir: Id) -> Result<()> {
-        let descendants: Vec<Id> = self.query_for(request, |db, stop| {
-            let mut queue = vec![root_dir];
-            let mut seen = HashSet::from([root_dir]);
-            let mut out = Vec::new();
-            let mut stmt = db.prepare_cached(
-                "SELECT id, kind FROM nodes WHERE parent=? AND removed=1 ORDER BY kind ASC, id ASC",
-            )?;
-            while let Some(dir) = queue.pop() {
-                work::check(stop)?;
-                let children: Vec<(Id, i32)> = stmt
-                    .query_map([dir], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?;
-                for (cid, ckind) in children {
-                    if cid != trash_root_id() && seen.insert(cid) {
-                        out.push(cid);
+    fn revive_purged_descendants(
+        &self,
+        request: &Request,
+        root_dir: Id,
+        root_last_put_seq: u64,
+        root_deleted_seq: u64,
+        root_deleted_at_ms: Option<i64>,
+    ) -> Result<()> {
+        let candidates: Vec<(Id, i32, Option<(u64, usize)>)> =
+            self.query_for(request, |db, stop| {
+                let mut queue = VecDeque::from([root_dir]);
+                let mut seen = HashSet::from([root_dir]);
+                let mut out = Vec::new();
+                let mut stmt = db.prepare_cached(
+                    "SELECT n.id, n.kind, n.name, n.seq, n.src, n.op, d.deleted_at_ms
+                     FROM nodes n
+                     LEFT JOIN deleted_meta d ON d.node = n.id
+                     WHERE n.parent = ?1 AND n.removed = 1
+                     ORDER BY n.kind ASC, n.id ASC",
+                )?;
+                let mut superseded_stmt = db.prepare_cached(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM nodes s
+                         WHERE s.parent = ?1 AND s.name = ?2 AND s.id != ?3 AND s.seq > ?4
+                     )",
+                )?;
+                while let Some(dir) = queue.pop_front() {
+                    work::check(stop)?;
+                    let children: Vec<(
+                        Id,
+                        i32,
+                        String,
+                        u64,
+                        Option<u64>,
+                        Option<usize>,
+                        Option<i64>,
+                    )> = stmt
+                        .query_map([dir], |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                            ))
+                        })?
+                        .collect::<rusqlite::Result<_>>()?;
+                    for (cid, ckind, cname, cseq, csrc, cop, c_deleted_at) in children {
+                        if cid == trash_root_id() || !seen.insert(cid) {
+                            continue;
+                        }
+                        // Exclude children purged before the directory's last Put (e.g. deleted
+                        // prior to moving the directory into Trash) or after the directory's purge.
+                        if cseq < root_last_put_seq || cseq > root_deleted_seq {
+                            continue;
+                        }
+                        // Exclude children purged more than 60s before the directory itself.
+                        if cseq < root_deleted_seq
+                            && let (Some(r_ms), Some(c_ms)) = (root_deleted_at_ms, c_deleted_at)
+                            && r_ms > 0
+                            && c_ms > 0
+                            && r_ms.saturating_sub(c_ms) > 60_000
+                        {
+                            continue;
+                        }
+                        // Exclude an older deleted file that was already superseded by a newer
+                        // same-named sibling before the directory was purged.
+                        if cseq < root_deleted_seq {
+                            let superseded: bool = superseded_stmt.query_row(
+                                params![dir, cname, cid, cseq],
+                                |r| r.get(0),
+                            )?;
+                            if superseded {
+                                continue;
+                            }
+                        }
+                        let file_src = if ckind == 2 { csrc.zip(cop) } else { None };
+                        if ckind == 2 && file_src.is_none() {
+                            continue;
+                        }
+                        out.push((cid, ckind, file_src));
                         if ckind == 1 {
-                            queue.push(cid);
+                            queue.push_back(cid);
                         }
                     }
                 }
+                Ok(out)
+            })?;
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        // Preload file manifests (from local cache or remote log) and confirm all referenced
+        // blobs still exist on the server before reviving them into the live tree.
+        let mut verified_files: HashMap<Id, FileInfo> = HashMap::new();
+        let mut descendants: Vec<Id> = Vec::with_capacity(candidates.len());
+        for (cid, ckind, file_src) in candidates {
+            if ckind == 2 {
+                let Some((s_seq, s_op)) = file_src else {
+                    continue;
+                };
+                let file = match load_version_file_info(self, request, s_seq, s_op) {
+                    Ok(f) => f,
+                    Err(SsyncError::NotFound) => continue,
+                    Err(e) => return Err(e),
+                };
+                match ensure_file_blobs_present(self, request, &file) {
+                    Ok(()) => {
+                        verified_files.insert(cid, file);
+                        descendants.push(cid);
+                    }
+                    Err(SsyncError::NotFound) => continue,
+                    Err(e) => return Err(e),
+                }
+            } else {
+                descendants.push(cid);
             }
-            Ok(out)
-        })?;
+        }
         if descendants.is_empty() {
             return Ok(());
         }
@@ -2084,12 +2853,15 @@ impl Vault {
                     let mut used = 0usize;
                     let mut v2 = false;
                     let mut consumed = 0usize;
+                    let mut reserved_names: HashMap<Id, HashSet<String>> = HashMap::new();
+                    let mut revived_dirs_in_batch: HashSet<Id> = HashSet::new();
+
                     for &cid in &descendants[start..] {
                         work::check(p.stop)?;
                         let row = p
                             .db
                             .query_row(
-                                "SELECT parent, name, kind, mtime, seq, removed, src, op
+                                "SELECT parent, name, kind, mtime, seq, removed
                                  FROM nodes WHERE id=?",
                                 [cid],
                                 |r| {
@@ -2100,24 +2872,26 @@ impl Vault {
                                         r.get::<_, i64>(3)?,
                                         r.get::<_, u64>(4)?,
                                         r.get::<_, bool>(5)?,
-                                        r.get::<_, Option<u64>>(6)?,
-                                        r.get::<_, Option<usize>>(7)?,
                                     ))
                                 },
                             )
                             .optional()?;
-                        let Some((parent, name, kind_raw, mtime, seq, true, src, op)) = row else {
+                        let Some((parent, name, kind_raw, mtime, seq, true)) = row else {
                             consumed += 1;
                             continue;
                         };
+                        let parent_live = revived_dirs_in_batch.contains(&parent)
+                            || p.db.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=? AND kind=1 AND removed=0 AND visible=1)",
+                                [parent],
+                                |r| r.get::<_, bool>(0),
+                            )?;
+                        if !parent_live {
+                            consumed += 1;
+                            continue;
+                        }
                         let file = if kind_raw == 2 {
-                            let Some((s_seq, s_op)) = src.zip(op) else {
-                                consumed += 1;
-                                continue;
-                            };
-                            let Ok(f) =
-                                load_file_info_in_tx(p.db, p.keys, &p.frames, s_seq, s_op)
-                            else {
+                            let Some(f) = verified_files.get(&cid).cloned() else {
                                 consumed += 1;
                                 continue;
                             };
@@ -2126,11 +2900,13 @@ impl Vault {
                         } else {
                             None
                         };
+                        let taken = reserved_names.entry(parent).or_default();
+                        let safe_name = unique_live_name(p.db, &parent, &cid, &name, taken)?;
                         let is_v2 = file.as_ref().is_some_and(FileInfo::is_v2);
                         let put_op = Op::put(PutNode {
                             id: cid.to_vec(),
                             parent_id: parent.to_vec(),
-                            name,
+                            name: safe_name.clone(),
                             kind: if kind_raw == 1 {
                                 fmt::NodeKind::Dir
                             } else {
@@ -2153,6 +2929,10 @@ impl Vault {
                                 ));
                             }
                             break;
+                        }
+                        taken.insert(safe_name);
+                        if kind_raw == 1 {
+                            revived_dirs_in_batch.insert(cid);
                         }
                         ops.push(put_op);
                         used += len;
@@ -2258,6 +3038,7 @@ fn revive_purged_ancestors(
     p: &mutations::Plan<'_>,
     desired_parent: Id,
     ops: &mut Vec<Op>,
+    reserved_by_parent: &mut HashMap<Id, HashSet<String>>,
 ) -> Result<Id> {
     if desired_parent == ROOT_ID || is_trash_internal_dir(p.db, &desired_parent)? {
         return Ok(ROOT_ID);
@@ -2290,12 +3071,12 @@ fn revive_purged_ancestors(
         let Some((raw_parent, name, 1, mtime, seq, removed, visible)) = row else {
             return Ok(ROOT_ID);
         };
-        if visible && !is_in_trash_tree(p.db, &cursor)? {
-            break;
-        }
-        if !removed {
+        if !removed && is_in_active_trash_tree(p.db, &cursor)? {
             // Ancestor is currently inside active Trash; do not implicitly untrash it.
             return Ok(ROOT_ID);
+        }
+        if visible && !is_in_trash_tree(p.db, &cursor)? {
+            break;
         }
         let eff_parent = logical_parent_id(p.db, &cursor, &raw_parent)?;
         chain.push((cursor, eff_parent, name, mtime, seq));
@@ -2304,7 +3085,9 @@ fn revive_purged_ancestors(
     chain.reverse();
     let mut active_parent = cursor;
     for (dir_id, _, name, mtime, seq) in chain {
-        let safe_name = unique_live_name(p.db, &active_parent, &dir_id, &name, &HashSet::new())?;
+        let taken = reserved_by_parent.entry(active_parent).or_default();
+        let safe_name = unique_live_name(p.db, &active_parent, &dir_id, &name, taken)?;
+        taken.insert(safe_name.clone());
         ops.push(Op::put(PutNode {
             id: dir_id.to_vec(),
             parent_id: active_parent.to_vec(),
@@ -2523,5 +3306,254 @@ mod tests {
         let vb_versions = vb.list_node_versions(report.id.clone()).unwrap();
         assert_eq!(vb_versions.len(), 5);
         assert!(vb_versions[0].is_current_head);
+    }
+
+    #[test]
+    fn reserved_trash_dir_name_is_rejected_at_root_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display().to_string();
+        let remote = MemoryRemote::new();
+        let v = Vault::open_with_remote(path.clone(), path, Box::new(remote)).unwrap();
+        v.create_vault("memory".into(), "token".into(), "Mac".into(), "pw".into())
+            .unwrap();
+
+        assert!(matches!(
+            v.create_folder(ROOT.into(), TRASH_DIR_NAME.into()),
+            Err(SsyncError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            v.upload_stream(
+                UploadRequest {
+                    parent_id: ROOT.into(),
+                    name: TRASH_DIR_NAME.into(),
+                    mime: "text/plain".into(),
+                    size: 2,
+                    mtime_ms: 1000,
+                    taken_at_ms: 0,
+                    width: 0,
+                    height: 0,
+                    duration_ms: 0,
+                    thumb: None,
+                    conflict_policy: ConflictPolicy::Overwrite,
+                },
+                &MemSource(b"hi".to_vec()),
+                &NoProgress,
+                &CancelToken::new(),
+            ),
+            Err(SsyncError::InvalidArgument(_))
+        ));
+
+        let sub = v.create_folder(ROOT.into(), "Sub".into()).unwrap();
+        assert!(matches!(
+            v.rename_node(sub.id.clone(), TRASH_DIR_NAME.into()),
+            Err(SsyncError::InvalidArgument(_))
+        ));
+
+        // Inside a non-root folder, `.ssync-trash` is permitted, but moving it to root is rejected.
+        let nested = v.create_folder(sub.id, TRASH_DIR_NAME.into()).unwrap();
+        assert!(matches!(
+            v.move_nodes(vec![nested.id], ROOT.into()),
+            Err(SsyncError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn gc_declares_retained_version_blobs_and_restore_rejects_missing_server_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display().to_string();
+        let remote = MemoryRemote::new();
+        remote.set_storage_features(Some(ssync_net::StorageFeatures {
+            checkpoint: true,
+            max_checkpoint_bytes: Some(16 * 1024 * 1024),
+            gc: Some(ssync_net::GcMode::Plan),
+        }));
+        let v = Vault::open_with_remote(path.clone(), path, Box::new(remote.clone())).unwrap();
+        v.create_vault("memory".into(), "token".into(), "Mac".into(), "pw".into())
+            .unwrap();
+
+        let n1 = upload(&v, ROOT, "notes.txt", b"first revision", 1000);
+        let v1_blobs = remote.blob_ids();
+        assert_eq!(v1_blobs.len(), 1);
+        let v1_blob = v1_blobs[0];
+
+        let _ = upload(&v, ROOT, "notes.txt", b"second revision", 2000);
+        let _ = upload(&v, ROOT, "notes.txt", b"third revision", 3000);
+        assert_eq!(remote.blob_ids().len(), 3);
+
+        // GC live preview & declaration must cover all 3 retained versions' blobs, not only Head.
+        let preview = v.gc_live_preview().unwrap();
+        assert_eq!(preview.live_ids, 3);
+        let crate::GcInspection::Done(report) = v.gc_declare().unwrap() else {
+            panic!("expected GcInspection::Done");
+        };
+        assert_eq!(report.declared_ids, 3);
+        assert_eq!(report.candidate_count, 0);
+
+        let versions = v.list_node_versions(n1.id.clone()).unwrap();
+        assert_eq!(versions.len(), 3);
+        let v1_seq = versions[2].version_seq;
+        let v2_seq = versions[1].version_seq;
+
+        // Simulate v1's blob missing on the server (e.g. swept earlier): restore_node_version
+        // must fail cleanly with NotFound and leave current Head ("third revision") intact.
+        remote.remove_blob(&v1_blob);
+        assert!(matches!(
+            v.restore_node_version(n1.id.clone(), v1_seq),
+            Err(SsyncError::NotFound)
+        ));
+        assert_eq!(v.read_file(n1.id.clone(), 0, 1024).unwrap(), b"third revision");
+
+        // Version 2 still has its server blob and restores cleanly.
+        let restored = v.restore_node_version(n1.id.clone(), v2_seq).unwrap();
+        assert_eq!(restored.id, n1.id);
+        assert_eq!(v.read_file(n1.id, 0, 1024).unwrap(), b"second revision");
+    }
+
+    #[test]
+    fn trash_records_trashed_timestamp_and_failed_trash_preserves_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display().to_string();
+        let remote = MemoryRemote::new();
+        let v = Vault::open_with_remote(path.clone(), path, Box::new(remote.clone())).unwrap();
+        v.create_vault("memory".into(), "token".into(), "Mac".into(), "pw".into())
+            .unwrap();
+
+        let old_mtime = 123_456i64;
+        let f = upload(&v, ROOT, "pinned.txt", b"important", old_mtime);
+        v.set_pinned(f.id.clone(), true).unwrap();
+        assert_eq!(v.pin_count().unwrap(), 1);
+
+        // Force remote failure during trash_nodes: local pin must remain intact!
+        remote.fail_after(0, 10, ssync_net::RemoteError::Network("offline".into()));
+        assert!(v.trash_nodes(vec![f.id.clone()]).is_err());
+        remote.fail_after(0, 0, ssync_net::RemoteError::Network("clear".into()));
+        assert_eq!(v.pin_count().unwrap(), 1);
+
+        // Now trash succeeds: pin is cleared atomically and trashed_at_ms reflects wall-clock trash time.
+        let before_ms = now_ms();
+        assert_eq!(v.trash_nodes(vec![f.id.clone()]).unwrap(), 1);
+        assert_eq!(v.pin_count().unwrap(), 0);
+        let items = v.list_trash(0, 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].node.mtime_ms, old_mtime);
+        assert!(
+            items[0].trashed_at_ms >= before_ms.saturating_sub(1_000),
+            "expected trashed_at_ms ({}) >= {before_ms}, not old mtime {old_mtime}",
+            items[0].trashed_at_ms
+        );
+    }
+
+    #[test]
+    fn directory_revival_cohort_and_direct_delete_hidden_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display().to_string();
+        let remote = MemoryRemote::new();
+        let v = Vault::open_with_remote(path.clone(), path, Box::new(remote)).unwrap();
+        v.create_vault("memory".into(), "token".into(), "Mac".into(), "pw".into())
+            .unwrap();
+
+        // Part A: Folder moved to Trash after `early_purged.txt` was already permanently deleted.
+        let proj = v.create_folder(ROOT.into(), "Project".into()).unwrap();
+        let early = upload(&v, &proj.id, "early_purged.txt", b"do not resurrect", 1000);
+        let keep = upload(&v, &proj.id, "keep.txt", b"restore me", 2000);
+        v.delete_nodes(vec![early.id.clone()]).unwrap();
+
+        v.trash_nodes(vec![proj.id.clone()]).unwrap();
+        v.empty_trash().unwrap();
+
+        let proj_versions = v.list_node_versions(proj.id.clone()).unwrap();
+        v.restore_node_version(proj.id.clone(), proj_versions[0].version_seq)
+            .unwrap();
+        let children = v
+            .list_children(proj.id.clone(), SortKey::Name, false, 0, 50)
+            .unwrap();
+        let child_names: Vec<&str> = children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(child_names, vec!["keep.txt"]);
+        assert_eq!(v.read_file(keep.id, 0, 1024).unwrap(), b"restore me");
+
+        // Part B: Direct `delete_nodes` on a folder containing `nested.txt` (child stays removed=0, visible=0).
+        let direct_dir = v.create_folder(ROOT.into(), "DirectRemoved".into()).unwrap();
+        let nested = upload(&v, &direct_dir.id, "nested.txt", b"nested payload", 3000);
+        v.delete_nodes(vec![direct_dir.id.clone()]).unwrap();
+
+        let deleted_under_dir = v
+            .list_deleted_nodes(Some(direct_dir.id.clone()), None, 0, 50)
+            .unwrap();
+        assert_eq!(deleted_under_dir.len(), 1);
+        assert_eq!(deleted_under_dir[0].id, nested.id);
+        assert_eq!(
+            v.deleted_node_count(Some(direct_dir.id.clone())).unwrap(),
+            1
+        );
+
+        let nested_versions = v.list_node_versions(nested.id.clone()).unwrap();
+        let revived_nested = v
+            .restore_node_version(nested.id.clone(), nested_versions[0].version_seq)
+            .unwrap();
+        assert_eq!(revived_nested.parent_id, direct_dir.id);
+        assert_eq!(v.read_file(nested.id, 0, 1024).unwrap(), b"nested payload");
+    }
+
+    #[test]
+    fn checkpoint_bootstrap_restores_trash_and_backfills_history_cleanly() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let path_a = dir_a.path().display().to_string();
+        let remote = MemoryRemote::new();
+        remote.set_storage_features(Some(ssync_net::StorageFeatures {
+            checkpoint: true,
+            max_checkpoint_bytes: Some(16 * 1024 * 1024),
+            gc: Some(ssync_net::GcMode::Plan),
+        }));
+        let va = Vault::open_with_remote(path_a.clone(), path_a, Box::new(remote.clone())).unwrap();
+        let rk = va
+            .create_vault("memory".into(), "token".into(), "Mac".into(), "pw".into())
+            .unwrap();
+
+        let mut doc = None;
+        for i in 1..=4 {
+            doc = Some(upload(
+                &va,
+                ROOT,
+                "history.txt",
+                format!("rev-{i}").as_bytes(),
+                i * 1000,
+            ));
+        }
+        let doc = doc.unwrap();
+        let trashed_file = upload(&va, ROOT, "in_trash.txt", b"trashed before ckpt", 5000);
+        va.trash_nodes(vec![trashed_file.id.clone()]).unwrap();
+
+        // Publish checkpoint on Device A.
+        assert!(matches!(
+            va.publish_checkpoint().unwrap(),
+            crate::PublishOutcome::Published { .. }
+        ));
+
+        // Device B bootstraps from checkpoint (`seen.payload` is NULL for pre-checkpoint records).
+        let dir_b = tempfile::tempdir().unwrap();
+        let path_b = dir_b.path().display().to_string();
+        let vb = Vault::open_with_remote(path_b.clone(), path_b, Box::new(remote)).unwrap();
+        vb.configure("memory".into(), "token".into(), "iPad".into())
+            .unwrap();
+        vb.unlock_with_recovery_key(rk).unwrap();
+        vb.set_checkpoint_trust(true);
+        vb.sync_now().unwrap();
+
+        // Restoring the pre-checkpoint trashed file fetches its historical frame seamlessly.
+        let restored = vb.restore_trash_nodes(vec![trashed_file.id.clone()]).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(
+            vb.read_file(trashed_file.id, 0, 1024).unwrap(),
+            b"trashed before ckpt"
+        );
+
+        // Listing versions backfills all 4 revisions page-by-page via staging tables.
+        let versions = vb.list_node_versions(doc.id.clone()).unwrap();
+        assert_eq!(versions.len(), 4);
+        assert_eq!(
+            vb.read_node_version_range(doc.id, versions[3].version_seq, 0, 1024)
+                .unwrap(),
+            b"rev-1"
+        );
     }
 }

@@ -128,19 +128,17 @@ public enum PhotoDayGrouping {
         results.reserveCapacity(rawNames.count)
 
         for (idx, raw) in rawNames.enumerated() {
-            let cleaned = raw
-                .replacingOccurrences(of: "/", with: "_")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let baseValid = (try? NameValidator.validate(cleaned)) ?? "media-\(idx + 1)"
+            let baseValid = sanitizedValidFilename(raw, fallbackIndex: idx + 1)
             var candidate = baseValid
             if usedLowercased.contains(candidate.lowercased()) {
-                let ns = baseValid as NSString
-                let ext = ns.pathExtension
-                let stem = ext.isEmpty ? baseValid : ns.deletingPathExtension
                 var n = 2
                 repeat {
-                    let next = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
-                    candidate = (try? NameValidator.validate(next)) ?? next
+                    let next = NameValidator.collisionCandidate(
+                        baseValid,
+                        index: n,
+                        maxUTF8Bytes: NameValidator.maxLength
+                    )
+                    candidate = (try? NameValidator.validate(next)) ?? "media-\(idx + 1)-\(n)"
                     n += 1
                 } while usedLowercased.contains(candidate.lowercased())
             }
@@ -148,5 +146,80 @@ public enum PhotoDayGrouping {
             results.append(candidate)
         }
         return results
+    }
+
+    private static func sanitizedValidFilename(_ raw: String, fallbackIndex: Int) -> String {
+        let cleaned = raw
+            .precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "/", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let valid = try? NameValidator.validate(cleaned) {
+            return valid
+        }
+        let fallbackStem = "media-\(fallbackIndex)"
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else {
+            return fallbackStem
+        }
+        var stem = cleaned[...]
+        var ext = ""[...]
+        if let dot = cleaned.lastIndex(of: "."),
+           dot != cleaned.startIndex,
+           cleaned.index(after: dot) != cleaned.endIndex {
+            let candidateExt = cleaned[dot...]
+            // Preserve valid extensions within a sensible byte budget so MIME/viewer detection stays intact.
+            if candidateExt.utf8.count <= 64 {
+                stem = cleaned[..<dot]
+                ext = candidateExt
+            }
+        }
+        let maxStemBytes = NameValidator.maxLength - ext.utf8.count
+        var end = stem.startIndex
+        var remaining = max(0, maxStemBytes)
+        while end < stem.endIndex {
+            let next = stem.index(after: end)
+            let bytes = stem[end..<next].utf8.count
+            guard bytes <= remaining else { break }
+            remaining -= bytes
+            end = next
+        }
+        let truncatedStem = stem[..<end]
+        let rebuilt = (truncatedStem.isEmpty ? fallbackStem[...] : truncatedStem) + ext
+        if let valid = try? NameValidator.validate(String(rebuilt)) {
+            return valid
+        }
+        if !ext.isEmpty, let validFallbackWithExt = try? NameValidator.validate(fallbackStem + ext) {
+            return validFallbackWithExt
+        }
+        return fallbackStem
+    }
+
+    /// Maps PhotoKit / iCloud Photo Library / NSURL errors to typed `SsyncClientError` or `CancellationError`
+    /// so offline iCloud fetches surface `.network` instead of generic `"Local storage I/O failed."`.
+    public static func mapPhotoAssetError(_ error: Error) -> Error {
+        if error is CancellationError { return error }
+        if let typed = error as? SsyncClientError { return typed }
+
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let ns = current, depth < 5 {
+            if (ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError)
+                || (ns.domain == "PHPhotosErrorDomain" && ns.code == 3072) {
+                return CancellationError()
+            }
+            if ns.domain == NSURLErrorDomain
+                || ns.domain == "CloudPhotoLibraryErrorDomain"
+                || ns.domain == "CKErrorDomain"
+                || (ns.domain == "PHPhotosErrorDomain" && (ns.code == 3164 || ns.code == 3303)) {
+                return SsyncClientError.network
+            }
+            if (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError)
+                || (ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC)) {
+                return SsyncClientError.noSpace
+            }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return SsyncClientError.io
     }
 }

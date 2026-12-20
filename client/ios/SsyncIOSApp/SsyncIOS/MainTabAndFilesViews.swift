@@ -599,7 +599,7 @@ private struct GalleryGridTile: View {
             thumbnail = nil
             if node.hasThumb {
                 await container.browser.loadThumbnail(for: node)
-            } else if node.isVideo {
+            } else if node.isVideo || node.viewableKind == .image {
                 await container.browser.loadVideoPosterIfNeeded(for: node)
             }
             if !Task.isCancelled { thumbnail = container.browser.thumbnail(for: node).map { UIImage(cgImage: $0) } }
@@ -640,7 +640,7 @@ private struct NodeIcon: View {
             thumbnail = nil
             if node.hasThumb {
                 await container.browser.loadThumbnail(for: node)
-            } else if node.isVideo {
+            } else if node.isVideo || node.viewableKind == .image {
                 await container.browser.loadVideoPosterIfNeeded(for: node)
             }
             if !Task.isCancelled { thumbnail = container.browser.thumbnail(for: node).map { UIImage(cgImage: $0) } }

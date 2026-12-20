@@ -1294,9 +1294,25 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
         try requireWritable()
         guard !ids.isEmpty else { throw SsyncClientError.invalidArgument }
         return try await withSession {
-            var count: UInt64 = 0
+            var uniqueIDs: [String] = []
+            var seen = Set<String>()
             for id in ids {
-                guard id != VaultNode.rootID, let node = nodes[id] else { throw SsyncClientError.notFound }
+                guard id != VaultNode.rootID, nodes[id] != nil else { throw SsyncClientError.notFound }
+                if seen.insert(id).inserted {
+                    uniqueIDs.append(id)
+                }
+            }
+            let topLevelIDs = uniqueIDs.filter { id in
+                var currentParent = nodes[id]?.parentID
+                while let pid = currentParent, pid != VaultNode.rootID {
+                    if seen.contains(pid) { return false }
+                    currentParent = nodes[pid]?.parentID
+                }
+                return true
+            }
+            var count: UInt64 = 0
+            for id in topLevelIDs {
+                guard let node = nodes[id] else { continue }
                 let origPath = parentPathLocked(node.parentID)
                 var subtree: [String: VaultNode] = [:]
                 for subID in subtreeIDs(id) {
@@ -1469,7 +1485,7 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
         try requireWritable()
         return try await withSession {
             let snaps = versionLog[id] ?? []
-            guard let snap = snaps.first(where: { $0.versionSeq == versionSeq }) ?? snaps.last else {
+            guard let snap = snaps.first(where: { $0.versionSeq == versionSeq }) else {
                 throw SsyncClientError.notFound
             }
             let wasLive = nodes[id] != nil
@@ -1477,6 +1493,9 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
                 for (subID, subNode) in trashed.subtree where subID != id {
                     nodes[subID] = subNode
                 }
+            }
+            for ancestorID in Array(trashedNodes.keys) {
+                trashedNodes[ancestorID]?.subtree.removeValue(forKey: id)
             }
             let purged = purgedNodes.removeValue(forKey: id)
             var destParent = wasLive ? (nodes[id]?.parentID ?? snap.parentID) : (purged?.originalParentID ?? snap.parentID)

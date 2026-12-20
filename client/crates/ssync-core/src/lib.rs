@@ -640,6 +640,7 @@ impl Shell {
         header.verify_with_master_key(&key, header.vault_id())?;
         db.execute_batch(upload::writer::SCHEMA)?;
         db.execute_batch(history::SCHEMA)?;
+        history::repair_missing_version_blobs(&db, &(key.log_key(), *header.vault_id()))?;
         let ro = open_store(&path, &local, OpenFlags::SQLITE_OPEN_READ_ONLY, from_wrap)?;
         let cache_fd = self.cache_fd()?;
         let (uses, staged) = uses::Journal::open(&path, local)?;

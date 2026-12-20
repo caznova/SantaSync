@@ -34,7 +34,12 @@ public static class ConcealedClipboard
         unsafe { bytes.CopyTo(new Span<byte>((void*)p, bytes.Length)); }
         GlobalUnlock(h);
         if (SetClipboardData(format, h) != IntPtr.Zero) return true;
-        unsafe { new Span<byte>((void*)GlobalLock(h), bytes.Length).Clear(); }
+        var lp = GlobalLock(h);
+        if (lp != IntPtr.Zero)
+        {
+            unsafe { new Span<byte>((void*)lp, bytes.Length).Clear(); }
+            GlobalUnlock(h);
+        }
         GlobalFree(h);
         return false;
     }

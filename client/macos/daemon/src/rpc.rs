@@ -585,6 +585,9 @@ impl Daemon {
     pub fn set_locking(&self, locking: bool) {
         self.events.set_locking(locking);
     }
+    pub(crate) fn note_catalog_changed(&self) {
+        self.events.bump_catalog_change();
+    }
     pub fn cancel_all(&self) -> Result<()> {
         self.maintenance_cancel.lock().unwrap().cancel();
         self.uploads.cancel(None);

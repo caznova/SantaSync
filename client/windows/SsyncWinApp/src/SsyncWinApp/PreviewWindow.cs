@@ -33,40 +33,151 @@ public sealed class PreviewWindow : Window
         _content = content;
         _generation = App.Current.Browser.Generation;
         Title = content.Node?.Title ?? "Preview";
-        Width = 900;
-        Height = 640;
+        Width = 960;
+        Height = 680;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        SetResourceReference(BackgroundProperty, "SurfaceWindowBrush");
         App.Shield(this);
         App.Current.WipeRequested += Wipe;
         App.Current.Browser.PropertyChanged += OnBrowser;
+
+        var res = Application.Current.Resources;
+        var headerBar = new Border
+        {
+            Padding = new Thickness(16, 10, 16, 10),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+        };
+        headerBar.SetResourceReference(Border.BackgroundProperty, "SurfaceSidebarBrush");
+        headerBar.SetResourceReference(Border.BorderBrushProperty, "BorderSubtleBrush");
+
+        var titleText = new TextBlock
+        {
+            Text = content.Node?.Title ?? "Preview",
+            FontSize = 14.5,
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        titleText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+        var metaText = new TextBlock
+        {
+            Text = content.Node is { } n ? $"{n.KindLabel} · {n.FormattedSize}" : "In-memory encrypted preview",
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0),
+        };
+        metaText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
+        var closeBtn = new Button
+        {
+            Content = "Close",
+            Style = (Style)res["SecondaryPillButtonStyle"],
+            IsCancel = true,
+            Padding = new Thickness(12, 4, 12, 4),
+        };
+        closeBtn.Click += (_, _) => Close();
+
+        var headerDock = new DockPanel();
+        DockPanel.SetDock(closeBtn, Dock.Right);
+        headerDock.Children.Add(closeBtn);
+        headerDock.Children.Add(titleText);
+        headerDock.Children.Add(metaText);
+        headerBar.Child = headerDock;
+
+        _status.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        _status.FontSize = 12;
+
+        var card = new Border
+        {
+            Style = (Style)res["CardBorderStyle"],
+            Padding = new Thickness(10),
+            Margin = new Thickness(14, 12, 14, 6),
+            Child = Build(),
+        };
+
         var root = new DockPanel();
+        DockPanel.SetDock(headerBar, Dock.Top);
         DockPanel.SetDock(_status, Dock.Bottom);
+        root.Children.Add(headerBar);
         root.Children.Add(_status);
-        root.Children.Add(Build());
+        root.Children.Add(card);
         Content = root;
     }
 
     private UIElement Build() => _content.Kind switch
     {
         PreviewKind.Image => BuildImage(),
-        PreviewKind.Text => new TextBox
-        {
-            Text = _content.Text ?? "", IsReadOnly = true, FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            IsUndoEnabled = false,
-        },
+        PreviewKind.Text => BuildText(),
         PreviewKind.Pdf => BuildPdf(),
         PreviewKind.Audio or PreviewKind.Video => BuildMedia(),
-        _ => new TextBlock { Text = "No preview available for this file type.", Margin = new Thickness(24) },
+        _ => BuildUnsupported(),
     };
 
-    /// Decodes fully during EndInit (OnLoad) so the source buffer can be zeroed straight after.
-    public static BitmapImage DecodeInMemory(byte[] bytes)
+    private UIElement BuildText()
     {
+        var box = new TextBox
+        {
+            Text = _content.Text ?? "",
+            IsReadOnly = true,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 13,
+            Padding = new Thickness(8),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            IsUndoEnabled = false,
+        };
+        box.SetResourceReference(TextBox.ForegroundProperty, "TextPrimaryBrush");
+        if (_content.Truncated) _status.Text = "Showing first 512 KB of text preview (in-memory only).";
+        return box;
+    }
+
+    private UIElement BuildUnsupported()
+    {
+        var tb = new TextBlock
+        {
+            Text = "No inline preview is available for this file format. Export a copy to open it in an external app.",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(24),
+        };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        return tb;
+    }
+
+    public const int MaxImageDimension = 16_384;
+    public const long MaxImagePixels = 64_000_000L;
+    public const int MaxPreviewDecodeDimension = 4_096;
+
+    /// Decodes fully during EndInit (OnLoad) so the source buffer can be zeroed straight after,
+    /// enforcing a header dimension / pixel budget before allocating decoded pixel memory.
+    public static BitmapImage DecodeInMemory(byte[] bytes, int maxDecodeDimension = MaxPreviewDecodeDimension)
+    {
+        int width, height;
+        using (var probe = new MemoryStream(bytes, false))
+        {
+            var decoder = BitmapDecoder.Create(probe, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+            if (decoder.Frames.Count == 0) throw new FileFormatException("Image has no frames.");
+            width = decoder.Frames[0].PixelWidth;
+            height = decoder.Frames[0].PixelHeight;
+        }
+        if (width <= 0 || height <= 0 || width > MaxImageDimension || height > MaxImageDimension || (long)width * height > MaxImagePixels)
+            throw new NotSupportedException("Image dimensions exceed preview budget.");
+
         using var ms = new MemoryStream(bytes, false);
         var bmp = new BitmapImage();
         bmp.BeginInit();
         bmp.CacheOption = BitmapCacheOption.OnLoad;
         bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+        if (maxDecodeDimension > 0 && (width > maxDecodeDimension || height > maxDecodeDimension))
+        {
+            if (height > width) bmp.DecodePixelHeight = maxDecodeDimension;
+            else bmp.DecodePixelWidth = maxDecodeDimension;
+        }
         bmp.StreamSource = ms;
         bmp.EndInit();
         bmp.Freeze();
@@ -83,10 +194,10 @@ public sealed class PreviewWindow : Window
             if (_content.Truncated) _status.Text = "Preview truncated.";
             return img;
         }
-        catch (Exception e) when (e is NotSupportedException or FileFormatException or IOException)
+        catch (Exception e) when (e is NotSupportedException or FileFormatException or IOException or ArgumentException or OverflowException or OutOfMemoryException or System.Runtime.InteropServices.COMException)
         {
             CryptographicOperations.ZeroMemory(b);
-            return new TextBlock { Text = "This image format can't be previewed.", Margin = new Thickness(24) };
+            return new TextBlock { Text = "This image format or resolution can't be previewed.", Margin = new Thickness(24) };
         }
     }
 
@@ -217,11 +328,14 @@ public sealed class PreviewWindow : Window
         _ => "application/octet-stream",
     };
 
-    private bool IsStale => App.Current.Browser.Generation != _generation || !ReferenceEquals(App.Current.Browser.Preview, _content);
+    private bool IsStale =>
+        App.Current.Browser.Generation != _generation ||
+        (!ReferenceEquals(App.Current.Browser.Preview, _content) && !ReferenceEquals(App.Current.Browser.VersionPreview, _content));
 
     private void OnBrowser(object? s, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(VaultBrowserViewModel.Preview) && IsStale) Dispatcher.Invoke(Wipe);
+        if (e.PropertyName is nameof(VaultBrowserViewModel.Preview) or nameof(VaultBrowserViewModel.VersionPreview) && IsStale)
+            Dispatcher.Invoke(Wipe);
     }
 
     private bool _closed;
@@ -250,6 +364,7 @@ public sealed class PreviewWindow : Window
         if (Content is DockPanel d) d.Children.Clear();
         _host?.Dispose();
         if (ReferenceEquals(App.Current.Browser.Preview, _content)) App.Current.Browser.ClosePreview();
+        else if (ReferenceEquals(App.Current.Browser.VersionPreview, _content)) App.Current.Browser.CloseVersionPreview();
         else _content.Dispose();
     }
 

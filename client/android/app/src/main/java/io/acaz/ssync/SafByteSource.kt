@@ -63,6 +63,271 @@ internal interface PositionedInput : AutoCloseable {
     fun readAt(pos: Long, buf: ByteArray, off: Int, len: Int): Int
 }
 
+internal fun isPosixRegularFileMode(mode: Int): Boolean =
+    if (OsConstants.S_IFMT != 0) OsConstants.S_ISREG(mode)
+    else (mode and 0xF000) == 0x8000
+
+internal fun statRegularFileSize(mode: Int, size: Long): Long? =
+    if (isPosixRegularFileMode(mode) && size >= 0L) size else null
+
+/**
+ * Counts an unknown-length stream and immediately verifies that a second open yields a live stream
+ * with the same leading bytes, preventing one-shot pipes from uploading as 0-byte or truncated files.
+ */
+internal fun measureReopenableStream(open: () -> InputStream?): ULong {
+    val prefix = ByteArray(64)
+    var prefixLen = 0
+    var total = 0L
+    try {
+        val first = try {
+            open()
+        } catch (e: SsyncError) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: throw SsyncError.Io("Upload source does not report its size")
+        try {
+            first.use { stream ->
+                val buf = ByteArray(64 * 1024)
+                try {
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        if (prefixLen < prefix.size && n > 0) {
+                            val take = minOf(prefix.size - prefixLen, n)
+                            System.arraycopy(buf, 0, prefix, prefixLen, take)
+                            prefixLen += take
+                        }
+                        total += n
+                    }
+                } finally {
+                    buf.fill(0)
+                }
+            }
+        } catch (e: SsyncError) {
+            throw e
+        } catch (_: Exception) {
+            throw SsyncError.Io(RELINK_REQUIRED)
+        }
+
+        val second = try {
+            open()
+        } catch (e: SsyncError) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: throw SsyncError.Io(RELINK_REQUIRED)
+        val probe = ByteArray(prefixLen)
+        try {
+            second.use { stream ->
+                var got = 0
+                while (got < prefixLen) {
+                    val n = stream.read(probe, got, prefixLen - got)
+                    if (n < 0) break
+                    got += n
+                }
+                if (got < prefixLen) throw SsyncError.Io(RELINK_REQUIRED)
+                for (i in 0 until prefixLen) {
+                    if (probe[i] != prefix[i]) throw SsyncError.Io(SOURCE_CHANGED)
+                }
+            }
+        } catch (e: SsyncError) {
+            throw e
+        } catch (_: Exception) {
+            throw SsyncError.Io(RELINK_REQUIRED)
+        } finally {
+            probe.fill(0)
+        }
+        return total.toULong()
+    } finally {
+        prefix.fill(0)
+    }
+}
+
+private val STATIC_FORBIDDEN_PREFIXES = listOf(
+    "/data/data",
+    "/data/user",
+    "/data/user_de",
+    "/data/misc",
+    "/data/system",
+    "/proc",
+    "/sys",
+    "/dev",
+)
+
+private val EXTERNAL_APP_SANDBOX_SEGMENTS = listOf(
+    "/Android/data",
+    "/Android/obb",
+    "/Android/sandbox",
+)
+
+@Volatile
+private var registeredAppSandboxDirs: List<java.io.File> = emptyList()
+
+internal fun collectAppSandboxDirs(context: android.content.Context?): List<java.io.File> {
+    if (context == null) return emptyList()
+    return buildList {
+        runCatching { context.applicationInfo?.dataDir?.let { add(java.io.File(it)) } }
+        runCatching { context.dataDir?.let(::add) }
+        runCatching { context.filesDir?.let(::add) }
+        runCatching { context.cacheDir?.let(::add) }
+        runCatching { context.codeCacheDir?.let(::add) }
+        runCatching { context.noBackupFilesDir?.let(::add) }
+        runCatching {
+            val de = context.createDeviceProtectedStorageContext()
+            de?.dataDir?.let(::add)
+            de?.filesDir?.let(::add)
+            de?.cacheDir?.let(::add)
+        }
+        runCatching { context.getExternalFilesDir(null)?.parentFile?.let(::add) }
+        runCatching { context.externalCacheDir?.parentFile?.let(::add) }
+        runCatching { context.obbDir?.let(::add) }
+    }.distinct()
+}
+
+internal fun registerAppSandboxContext(context: android.content.Context?) {
+    val dirs = collectAppSandboxDirs(context)
+    if (dirs.isNotEmpty()) {
+        registeredAppSandboxDirs = (registeredAppSandboxDirs + dirs).distinct()
+    }
+}
+
+internal fun defaultExternalStorageRoots(): List<java.io.File> = buildList {
+    runCatching { android.os.Environment.getExternalStorageDirectory()?.let(::add) }
+    add(java.io.File("/storage"))
+    add(java.io.File("/mnt/media_rw"))
+}.distinct()
+
+private fun pathMatchesPrefix(path: String, prefix: String): Boolean {
+    val clean = prefix.trimEnd('/')
+    if (clean.isEmpty()) return false
+    return path == clean || path.startsWith("$clean/")
+}
+
+private fun hasExternalAppSandboxSegment(path: String): Boolean =
+    EXTERNAL_APP_SANDBOX_SEGMENTS.any { seg ->
+        path.endsWith(seg, ignoreCase = true) || path.contains("$seg/", ignoreCase = true)
+    }
+
+/**
+ * Validates that [rawPath] points to a regular non-symlink file strictly under one of [allowedRoots],
+ * has no symlinks along the path below that root, and is outside all private app/system sandboxes.
+ */
+internal fun resolveSafeExternalLocalFile(
+    rawPath: String,
+    allowedRoots: List<java.io.File> = defaultExternalStorageRoots(),
+    extraForbiddenDirs: List<java.io.File> = registeredAppSandboxDirs,
+): java.io.File? {
+    if (rawPath.isBlank() || !rawPath.startsWith('/')) return null
+    val rawFile = java.io.File(rawPath)
+    val rawNio = try {
+        rawFile.toPath()
+    } catch (_: Exception) {
+        return null
+    }
+    if (java.nio.file.Files.isSymbolicLink(rawNio)) return null
+    val rawNorm = rawNio.toAbsolutePath().normalize().toString()
+    if (STATIC_FORBIDDEN_PREFIXES.any { pathMatchesPrefix(rawNorm, it) }) return null
+    if (hasExternalAppSandboxSegment(rawNorm)) return null
+
+    val canonFile = try {
+        rawFile.canonicalFile
+    } catch (_: Exception) {
+        return null
+    }
+    val canonPath = canonFile.path
+    if (STATIC_FORBIDDEN_PREFIXES.any { pathMatchesPrefix(canonPath, it) }) return null
+    if (hasExternalAppSandboxSegment(canonPath)) return null
+
+    for (forbidden in extraForbiddenDirs) {
+        val rawForbidden = runCatching { forbidden.toPath().toAbsolutePath().normalize().toString() }.getOrNull()
+        if (rawForbidden != null && (pathMatchesPrefix(rawNorm, rawForbidden) || pathMatchesPrefix(canonPath, rawForbidden))) {
+            return null
+        }
+        val canonForbidden = runCatching { forbidden.canonicalPath }.getOrNull()
+        if (canonForbidden != null && (pathMatchesPrefix(rawNorm, canonForbidden) || pathMatchesPrefix(canonPath, canonForbidden))) {
+            return null
+        }
+    }
+
+    var matchedAllowedRoot = false
+    for (allowedRoot in allowedRoots) {
+        val canonRoot = try {
+            allowedRoot.canonicalFile
+        } catch (_: Exception) {
+            continue
+        }
+        val canonRootPath = canonRoot.path.trimEnd('/')
+        if (canonRootPath.isEmpty()) continue
+        if (!canonPath.startsWith("$canonRootPath/")) continue
+
+        if (canonRootPath == "/storage" || canonRootPath == "/mnt/media_rw") {
+            val rel = canonPath.removePrefix("$canonRootPath/")
+            val parts = rel.split('/').filter { it.isNotEmpty() }
+            val validVolumeDepth = when {
+                parts.isEmpty() -> false
+                parts[0] == "self" -> false
+                parts[0] == "emulated" -> parts.size >= 3
+                else -> parts.size >= 2
+            }
+            if (!validVolumeDepth) continue
+        }
+
+        val rootNorm = runCatching { allowedRoot.toPath().toAbsolutePath().normalize() }.getOrNull()
+        var cur: java.nio.file.Path? = rawNio.toAbsolutePath().normalize()
+        var validChain = false
+        while (cur != null) {
+            val isSymlink = java.nio.file.Files.isSymbolicLink(cur)
+            if (rootNorm != null && cur == rootNorm && !isSymlink) {
+                validChain = true
+                break
+            }
+            val curCanon = try {
+                cur.toFile().canonicalFile
+            } catch (_: Exception) {
+                validChain = false
+                break
+            }
+            val nestedUnderCanonRoot = cur.toString().startsWith("$canonRootPath/")
+            if (curCanon == canonRoot && !nestedUnderCanonRoot) {
+                // Top-level OS storage alias (e.g. /sdcard -> /storage/emulated/0).
+                validChain = true
+                break
+            }
+            if (isSymlink) {
+                validChain = false
+                break
+            }
+            if (curCanon == canonRoot) {
+                validChain = true
+                break
+            }
+            cur = cur.parent
+        }
+        if (validChain) {
+            matchedAllowedRoot = true
+            break
+        }
+    }
+    if (!matchedAllowedRoot) return null
+    if (!isLocalRegularFile(canonFile)) return null
+    return canonFile
+}
+
+internal fun isAllowedExternalFileUri(
+    uri: Uri,
+    context: android.content.Context? = null,
+    allowedRoots: List<java.io.File> = defaultExternalStorageRoots(),
+): Boolean {
+    registerAppSandboxContext(context)
+    if (uri.scheme != ContentResolver.SCHEME_FILE) return false
+    val auth = uri.authority
+    if (!auth.isNullOrEmpty() && !auth.equals("localhost", ignoreCase = true)) return false
+    val path = uri.path ?: return false
+    val forbidden = (registeredAppSandboxDirs + collectAppSandboxDirs(context)).distinct()
+    return resolveSafeExternalLocalFile(path, allowedRoots, forbidden) != null
+}
+
 internal fun isLocalRegularFile(file: java.io.File): Boolean {
     val nio = file.toPath()
     if (java.nio.file.Files.isSymbolicLink(nio)) return false
@@ -75,13 +340,16 @@ internal fun isLocalDirectory(file: java.io.File): Boolean {
     return java.nio.file.Files.isDirectory(nio) || (file.isDirectory && !file.isFile)
 }
 
-internal fun localRegularFile(uri: Uri): java.io.File {
-    val path = uri.path ?: throw SsyncError.Io(RELINK_REQUIRED)
-    val file = java.io.File(path)
-    if (!isLocalRegularFile(file)) {
+internal fun localRegularFile(uri: Uri, context: android.content.Context? = null): java.io.File {
+    registerAppSandboxContext(context)
+    val auth = uri.authority
+    if (!auth.isNullOrEmpty() && !auth.equals("localhost", ignoreCase = true)) {
         throw SsyncError.Io(RELINK_REQUIRED)
     }
-    return file
+    val path = uri.path ?: throw SsyncError.Io(RELINK_REQUIRED)
+    val forbidden = (registeredAppSandboxDirs + collectAppSandboxDirs(context)).distinct()
+    return resolveSafeExternalLocalFile(path, defaultExternalStorageRoots(), forbidden)
+        ?: throw SsyncError.Io(RELINK_REQUIRED)
 }
 
 internal object PositionedInputs {
@@ -170,27 +438,35 @@ internal object PositionedInputs {
         private var stream = initial
         private var closed = false
         private var position = 0L
-        override fun size(): Long = knownSize
+        private var observedEof = -1L
+        override fun size(): Long = if (knownSize >= 0L) knownSize else observedEof
         override fun readAt(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
             check(!closed)
             if (pos < position) {
                 stream.close()
                 stream = reopen()
                 position = 0
+                observedEof = -1L
             }
             val s = stream
             while (position < pos) {
                 val skipped = s.skip(pos - position)
                 if (skipped <= 0) {
                     val one = s.read()
-                    if (one < 0) return -1
+                    if (one < 0) {
+                        observedEof = position
+                        return -1
+                    }
                     position++
                 } else position += skipped
             }
             var got = 0
             while (got < len) {
                 val n = s.read(buf, off + got, len - got)
-                if (n < 0) break
+                if (n < 0) {
+                    observedEof = position
+                    break
+                }
                 got += n
                 position += n
             }

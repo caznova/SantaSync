@@ -14,6 +14,11 @@ public sealed record HostProfile(Guid Id)
     public string HelloPath => Path.Combine(Id == Guid.Empty ? Root : Folder, "hello");
     public string HelloName => Id == Guid.Empty ? WindowsHelloKey.KeyName : $"{WindowsHelloKey.KeyName}-{Id:N}";
 
+    public bool IsConfigured =>
+        Id != Guid.Empty && StatePath != null &&
+        File.Exists(Path.Combine(StatePath, "header")) &&
+        File.Exists(Path.Combine(StatePath, "store.db"));
+
     public void Prepare()
     {
         PrivateDirectory.Ensure(Root);
@@ -22,20 +27,39 @@ public sealed record HostProfile(Guid Id)
         PrivateDirectory.Ensure(StatePath);
     }
 
-    public static bool HasAdditionalVault() => Directory.EnumerateDirectories(Root).Any(path =>
+    /// Removes an unconfigured secondary profile directory created during a cancelled "Add Another Vault" flow.
+    public void DeleteUnconfigured()
+    {
+        if (Id == Guid.Empty || StatePath == null) return;
+        try
+        {
+            var info = new DirectoryInfo(Folder);
+            if (!info.Exists || info.LinkTarget != null) return;
+            if (File.Exists(Path.Combine(StatePath, "header")) || File.Exists(Path.Combine(StatePath, "store.db"))) return;
+            Directory.Delete(Folder, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public static bool HasAdditionalVault() => Directory.Exists(Root) && Directory.EnumerateDirectories(Root).Any(path =>
         Guid.TryParseExact(Path.GetFileName(path), "N", out var id) && id != Guid.Empty &&
         new DirectoryInfo(path).LinkTarget == null && File.Exists(Path.Combine(path, "state", "header")) &&
         File.Exists(Path.Combine(path, "state", "store.db")));
 
-    public static async Task<HostProfile?> MatchAsync(string secret, bool recovery = false)
+    public static async Task<HostProfile?> MatchAsync(string secret, bool recovery = false, string? defaultStateDir = null)
     {
         var exe = ProcessDaemonTransport.Locate() ?? throw new IOException();
         var start = new ProcessStartInfo(exe)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, StandardInputEncoding = new UTF8Encoding(false),
-            ArgumentList = { recovery ? "--match-recovery" : "--match-password" }
         };
+        if (!string.IsNullOrEmpty(defaultStateDir))
+        {
+            start.ArgumentList.Add("--state-dir");
+            start.ArgumentList.Add(defaultStateDir);
+        }
+        start.ArgumentList.Add(recovery ? "--match-recovery" : "--match-password");
         using var process = Process.Start(start) ?? throw new IOException();
         var bytes = Encoding.UTF8.GetBytes(secret);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

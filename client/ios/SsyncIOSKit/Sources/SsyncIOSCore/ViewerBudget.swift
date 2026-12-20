@@ -10,7 +10,9 @@ public enum ViewerBudget {
     private static let decodeLane = NSLock()
     public static let maxWorkingSetBytes = 64 * 1024 * 1024
     public static let decodeCeiling = maxWorkingSetBytes, encodedCap = 8 << 20, baseCost = 4 << 20
-    public static let galleryEncodedCap = 256 << 20
+    public static let galleryEncodedCap = 64 << 20
+    public static let galleryMaxPixels = 100_000_000
+    public static let galleryMaxRasterPixels = 25_000_000
     public static let thumbnailCap = 512 << 10
     public static func ceil32(_ v: Int) -> Int { v <= 0 ? 0 : v > Int.max-31 ? Int.max : (v+31)/32*32 }
     public static func estimatedDecodedBytes(encodedLen: Int, width: Int, height: Int, costPerPixel: Int = 32) -> Int {
@@ -127,6 +129,22 @@ public enum ViewerBudget {
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, srcOpts as CFDictionary) as? [CFString: Any]
         let nativeW = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
         let nativeH = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        guard nativeW > 0, nativeH > 0 else {
+            throw SsyncClientError.unsupportedMedia
+        }
+        let (pixels, overflow) = nativeW.multipliedReportingOverflow(by: nativeH)
+        guard !overflow, pixels > 0, pixels <= galleryMaxPixels, max(nativeW, nativeH) <= 24_576 else {
+            throw SsyncClientError.budgetExceeded
+        }
+        let uti = (CGImageSourceGetType(src) as String?)?.lowercased() ?? ""
+        let supportsSubsampledDecode = ["public.jpeg", "public.heic", "public.heif", "public.avif"].contains(uti)
+        if !supportsSubsampledDecode {
+            let depth = (props?[kCGImagePropertyDepth] as? Int) ?? 8
+            let rasterCap = depth > 8 ? galleryMaxRasterPixels / 2 : galleryMaxRasterPixels
+            guard max(nativeW, nativeH) <= 16_384, pixels <= rasterCap else {
+                throw SsyncClientError.budgetExceeded
+            }
+        }
         let thumbOpts: [CFString: Any] = [
             kCGImageSourceShouldCache: false,
             kCGImageSourceShouldCacheImmediately: false,
@@ -134,7 +152,8 @@ public enum ViewerBudget {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: limit,
         ]
-        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary),
+              img.width > 0, img.height > 0, max(img.width, img.height) <= limit else {
             throw SsyncClientError.unsupportedMedia
         }
         try checkPermit()

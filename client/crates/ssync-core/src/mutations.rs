@@ -131,6 +131,7 @@ impl Plan<'_> {
                 }
                 continue;
             }
+            preflight::check_not_reserved(parent, &base.name)?;
             if !names.insert(base.name.clone()) || self.child(parent, &base.name)?.is_some() {
                 return Err(collision());
             }
@@ -536,6 +537,7 @@ impl Vault {
     ) -> Result<Node> {
         let parent = browse::parse(&parent_id)?;
         let name = preflight::normalize(&name)?;
+        preflight::check_not_reserved(parent, &name)?;
         let id = fmt::random_id()?;
         self.mutation(request, check, |p| {
             if let Some((root, path)) = scope
@@ -578,6 +580,7 @@ impl Vault {
                 ));
             }
             let op = if let Some((parent, name, path)) = destination {
+                preflight::check_not_reserved(parent, name)?;
                 if !p.folder_path(source.0, path, parent, name)? || p.child(parent, name)?.is_some()
                 {
                     return Err(collision());
@@ -633,6 +636,7 @@ impl Vault {
             || Ok(()),
             |p| {
                 let src = p.source(id)?;
+                preflight::check_not_reserved(src.parent_id, &name)?;
                 if src.name == name {
                     return Ok((vec![], ()));
                 }

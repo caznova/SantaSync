@@ -8,7 +8,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::{Value, json};
 use ssync_core::{NodeKind, ROOT_ID};
-use ssync_format::{Id, Op, PutNode, random_id, record::MAX_OPS_PER_RECORD};
+use ssync_format::{Id, Op, PutNode, random_id};
 use std::{
     collections::HashSet,
     time::{SystemTime, UNIX_EPOCH},
@@ -79,23 +79,6 @@ impl<'a> Mutation<'a> {
         self.publish(vec![Op::put(node)], check)?;
         Ok(self.d.state.vault.get_node(id)?)
     }
-    fn batch(&mut self, ops: Vec<Op>) -> Result<()> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
-        let mut frames = Vec::new();
-        let mut ops = ops.into_iter().peekable();
-        while ops.peek().is_some() {
-            frames.push(self.lane.frame(
-                &self.c,
-                now,
-                ops.by_ref().take(MAX_OPS_PER_RECORD).collect(),
-            )?);
-        }
-        for frame in frames {
-            self.head =
-                frame.publish_at(&self.c, &self.d.state, &self.d.events, Some(self.head))?;
-        }
-        Ok(())
-    }
 }
 impl Daemon {
     pub(super) fn directory(&self, id: &str) -> Result<()> {
@@ -108,6 +91,9 @@ impl Daemon {
         let mut tx = Mutation::new(self)?;
         let parent = nonempty(p, "parent_id")?.unwrap_or(ROOT_ID);
         let name = normalize(required(p, "name")?)?;
+        if parent == ROOT_ID && name == ssync_core::TRASH_DIR_NAME {
+            return Err(invalid());
+        }
         // Exact lookup also requires a visible directory parent.
         if !self
             .state
@@ -130,6 +116,11 @@ impl Daemon {
         let id = required(p, "id")?;
         let name = normalize(required(p, "new_name")?)?;
         let src = v.node_source(id)?;
+        if src.id == ssync_core::trash_root_id()
+            || (src.parent_id == ssync_format::ROOT_ID && name == ssync_core::TRASH_DIR_NAME)
+        {
+            return Err(invalid());
+        }
         if src.name != name
             && v.lookup_exact_children(&hex::encode(src.parent_id), &name)?
                 .iter()
@@ -142,24 +133,25 @@ impl Daemon {
         Ok(browse::node(node))
     }
     pub(super) fn delete_nodes(&self, p: &Value) -> Result<Value> {
-        let mut tx = Mutation::new(self)?;
-        let ids = if p.get("ids").is_none() {
-            vec![required(p, "id")?]
+        self.unlocked()?;
+        let ids: Vec<String> = if p.get("ids").is_none() {
+            vec![required(p, "id")?.to_owned()]
         } else {
-            strings(p, "ids")?
+            strings(p, "ids")?.into_iter().map(str::to_owned).collect()
         };
-        let mut seen = HashSet::new();
-        let mut ops = Vec::new();
-        for id in ids.into_iter().filter(|id| seen.insert(*id)) {
-            let src = self.state.vault.node_source(id)?;
-            ops.push(Op::remove(src.id, src.seq));
+        let trash_root = hex::encode(ssync_core::trash_root_id());
+        if ids.iter().any(|id| id == &trash_root) {
+            return Err(invalid());
         }
-        let count = ops.len();
-        tx.batch(ops)?;
-        self.events.update_unlocked(
-            json!({"pin_count":self.state.vault.pin_count()?,"storage":storage(&self.state)?}),
-        );
-        Ok(json!({"deleted_count":count,"head_seq":tx.head}))
+        let count = self.state.vault.delete_nodes(ids)?;
+        let sync = self.state.sync_now()?;
+        self.events.synced(&sync);
+        self.events.update_unlocked(json!({
+            "pin_count": self.state.vault.pin_count()?,
+            "trash_count": self.state.vault.trash_count()?,
+            "storage": storage(&self.state)?,
+        }));
+        Ok(json!({"deleted_count": count, "head_seq": sync.head_seq}))
     }
     pub(super) fn move_nodes(&self, p: &Value) -> Result<Value> {
         self.unlocked()?;
@@ -172,7 +164,10 @@ impl Daemon {
         let mut moving: Vec<String> = Vec::new();
         for id in strings(p, "ids")?.into_iter().filter(|id| seen.insert(*id)) {
             let src = v.node_source(id)?;
-            if v.is_descendant(id, target)? {
+            if src.id == ssync_core::trash_root_id()
+                || (parent == ssync_format::ROOT_ID && src.name == ssync_core::TRASH_DIR_NAME)
+                || v.is_descendant(id, target)?
+            {
                 return Err(invalid());
             }
             if src.parent_id == parent {

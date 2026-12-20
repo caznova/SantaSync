@@ -148,6 +148,7 @@ fun SearchScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
             vault = index,
             subject = subject,
             onDismiss = { versionSubject = null },
+            appVm = appVm,
         )
     }
 }

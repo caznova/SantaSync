@@ -516,3 +516,84 @@ async fn read_only_volume_refuses_changes_except_finder_metadata() {
     assert!(vfs.lookup(root, &name("blocks")).await.is_ok());
     assert_eq!(vfs.lookup(root, &name("blocks")).await.unwrap(), vault_id);
 }
+
+#[tokio::test]
+async fn directory_mtime_advances_on_catalog_and_overlay_mutations_and_blocks_trash_name() {
+    let f = Fixture::new(64);
+    let events = Events::new(VaultState::Unlocked);
+    let stage = Arc::new(Mutex::new(Overlay::new(events.clone()).unwrap()));
+    let vfs = Vfs::new(f.state.vault.clone(), stage.clone(), "suffix".into()).unwrap();
+    let root = vfs.root_dir();
+
+    let ts = |a: &nfsserve::nfs::fattr3| {
+        u64::from(a.mtime.seconds) * 1_000_000_000 + u64::from(a.mtime.nseconds)
+    };
+    let t0 = ts(&vfs.getattr(root).await.unwrap());
+    assert!(t0 > 0);
+
+    // Reserved `.ssync-trash` at root is blocked across create, create_exclusive, mkdir, and rename.
+    assert!(matches!(
+        vfs.create(root, &name(ssync_core::TRASH_DIR_NAME), sattr3::default()).await,
+        Err(nfsstat3::NFS3ERR_ACCES)
+    ));
+    assert!(matches!(
+        vfs.create_exclusive(root, &name(ssync_core::TRASH_DIR_NAME)).await,
+        Err(nfsstat3::NFS3ERR_ACCES)
+    ));
+    assert!(matches!(
+        vfs.mkdir(root, &name(ssync_core::TRASH_DIR_NAME)).await,
+        Err(nfsstat3::NFS3ERR_ACCES)
+    ));
+
+    let (staged, _) = vfs.create(root, &name("draft.txt"), sattr3::default()).await.unwrap();
+    let t1 = ts(&vfs.getattr(root).await.unwrap());
+    assert!(t1 > t0, "overlay insert advances directory mtime");
+
+    assert!(matches!(
+        vfs.rename(root, &name("draft.txt"), root, &name(ssync_core::TRASH_DIR_NAME)).await,
+        Err(nfsstat3::NFS3ERR_ACCES)
+    ));
+    let _ = staged;
+
+    vfs.rename(root, &name("draft.txt"), root, &name("draft2.txt")).await.unwrap();
+    let t2 = ts(&vfs.getattr(root).await.unwrap());
+    assert!(t2 > t1, "overlay rename advances directory mtime");
+
+    // Out-of-band catalog change (such as trash/restore/move/sync) advances directory mtime.
+    events.synced(&ssync_core::SyncResult {
+        head_seq: 99,
+        applied_records: 1,
+        rejected_records: 0,
+        changed: true,
+    });
+    let t3 = ts(&vfs.getattr(root).await.unwrap());
+    assert!(t3 > t2, "out-of-band catalog sync advances directory mtime");
+}
+
+#[tokio::test]
+async fn new_folder_can_be_renamed_after_auto_flush() {
+    let f = Fixture::new(64);
+    let events = Events::new(VaultState::Unlocked);
+    let stage = Arc::new(Mutex::new(Overlay::new(events).unwrap()));
+    let vfs = Vfs::new(f.state.vault.clone(), stage.clone(), "suffix".into()).unwrap();
+    let root = vfs.root_dir();
+    let cooldown = crate::upload_cooldown::UploadCooldown::default();
+
+    // Finder / file manager creates "New Folder" and background 800ms flush commits it before user finishes typing.
+    let (folder_id, _) = vfs.mkdir(root, &name("New Folder")).await.unwrap();
+    Overlay::flush(&stage, &f.state, &cooldown, true).unwrap();
+    assert!(!stage.lock().unwrap().items.contains_key(&folder_id));
+
+    // User finishes inline rename from "New Folder" -> "Projects": must succeed and keep the same filehandle id.
+    vfs.rename(root, &name("New Folder"), root, &name("Projects"))
+        .await
+        .unwrap();
+    assert!(vfs.lookup(root, &name("New Folder")).await.is_err());
+    assert_eq!(vfs.lookup(root, &name("Projects")).await.unwrap(), folder_id);
+
+    // Colliding rename onto an existing node is still rejected without clobbering.
+    assert!(matches!(
+        vfs.rename(root, &name("Projects"), root, &name("blocks")).await,
+        Err(nfsstat3::NFS3ERR_EXIST)
+    ));
+}

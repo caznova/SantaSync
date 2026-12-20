@@ -11,6 +11,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
@@ -137,7 +138,7 @@ internal object RamThumbs {
     }
 
     private fun image(context: Context, uri: Uri): ByteArray? {
-        val localFile = if (uri.scheme == ContentResolver.SCHEME_FILE) runCatching { localRegularFile(uri) }.getOrNull() else null
+        val localFile = if (uri.scheme == ContentResolver.SCHEME_FILE) runCatching { localRegularFile(uri, context) }.getOrNull() else null
         val resolver = context.contentResolver
         val viaImageDecoder = runCatching {
             val source = if (localFile != null) ImageDecoder.createSource(localFile) else ImageDecoder.createSource(resolver, uri)
@@ -180,7 +181,7 @@ internal object RamThumbs {
 
     private fun video(context: Context, uri: Uri): ByteArray? = MediaMetadataRetriever().use { mmr ->
         if (uri.scheme == ContentResolver.SCHEME_FILE) {
-            mmr.setDataSource(localRegularFile(uri).absolutePath)
+            mmr.setDataSource(localRegularFile(uri, context).absolutePath)
         } else {
             mmr.setDataSource(context, uri)
         }
@@ -616,6 +617,25 @@ class TransferManager internal constructor(
         }
     }
 
+    /** Combined MediaStore URIs + direct local files/folders picked across both tabs in DeviceStoragePicker. */
+    internal fun planUploadMixed(owner: Installation, parentId: String, uris: List<Uri>, paths: List<File>) = owner.call {
+        val walk = LocalPathsWalk(paths, cancelled = { !owner.current })
+        val combined = object : Sequence<UploadFile>, Iterator<UploadFile>, AutoCloseable {
+            private val uriIter = uris.iterator()
+            override fun iterator(): Iterator<UploadFile> = this
+            override fun hasNext(): Boolean = uriIter.hasNext() || walk.hasNext()
+            override fun next(): UploadFile =
+                if (uriIter.hasNext()) describe(uriIter.next()) else walk.next()
+            override fun close() = walk.close()
+        }
+        try {
+            plan(owner, parentId, combined)
+        } catch (e: Exception) {
+            combined.close()
+            throw e
+        }
+    }
+
     /**
      * Enumerates the picked tree through the bounded [SourceTreeWalk]: one projected child cursor
      * per directory, streamed lazily into the staged admission, never offset-paginated. The walk
@@ -753,7 +773,7 @@ class TransferManager internal constructor(
             val job = app.transferVault.transferList(0u, 1u).singleOrNull { it.id == id }
                 ?: throw SsyncError.Io("Could not associate the upload source")
             val grant = tree ?: file.uri
-            val persisted = if (isDirectFileUri(grant)) hasDirectStoragePermission(app) else (hasReadGrant(grant) || persistGrant(grant))
+            val persisted = hasDurableSourceAccess(grant, tryPersistGrant = true)
             val record = TransferSourceStore.Record(id, job.nodeId, file.uri.toString(), tree?.toString(), file.lastModified)
             owner.publish {
                 sources.put(record, persisted)
@@ -768,9 +788,19 @@ class TransferManager internal constructor(
     private fun isDirectFileUri(uri: Uri) = uri.scheme == ContentResolver.SCHEME_FILE
 
     private fun isMediaStoreUri(uri: Uri) =
-        uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority == android.provider.MediaStore.AUTHORITY
+        uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority == MediaStore.AUTHORITY
 
     private fun hasReadGrant(uri: Uri) = app.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+
+    private fun hasDurableSourceAccess(target: Uri, tryPersistGrant: Boolean): Boolean =
+        isSourceDurableAcrossRestarts(
+            isDirectFile = isDirectFileUri(target),
+            isMediaStore = isMediaStoreUri(target),
+            hasDirectStorage = { hasDirectStoragePermission(app) },
+            hasReadGrant = { hasReadGrant(target) },
+            tryPersistGrant = { tryPersistGrant && persistGrant(target) },
+            hasMediaPermission = { hasMediaReadPermission(app) },
+        )
 
     private fun ensureFolders(owner: Installation, parentId: String, path: String): String {
         var dir = parentId
@@ -919,11 +949,7 @@ class TransferManager internal constructor(
         val uri = Uri.parse(record.uri)
         val tree = record.tree?.let(Uri::parse)
         val target = tree ?: uri
-        val readable = when {
-            isDirectFileUri(target) -> hasDirectStoragePermission(app)
-            isMediaStoreUri(target) -> hasReadGrant(target) || hasMediaReadPermission(app)
-            else -> hasReadGrant(target)
-        }
+        val readable = hasDurableSourceAccess(target, tryPersistGrant = false)
         if (job.id !in transientJobs && !readable) return null
         val source = try {
             SafByteSource.open(app.contentResolver, uri, job.size) {
@@ -994,7 +1020,7 @@ class TransferManager internal constructor(
             if (file.size != job.size) throw SsyncError.InvalidArgument(SOURCE_CHANGED)
             val old = sources.resolve(job.id, job.nodeId)
             if (old?.lastModified != null && file.lastModified != old.lastModified) throw SsyncError.InvalidArgument(SOURCE_CHANGED)
-            val persisted = if (isDirectFileUri(uri)) hasDirectStoragePermission(app) else (hasReadGrant(uri) || persistGrant(uri))
+            val persisted = hasDurableSourceAccess(uri, tryPersistGrant = true)
             try {
                 owner.publish {
                     sources.put(TransferSourceStore.Record(jobId, job.nodeId, uri.toString(), null, file.lastModified), persisted)
@@ -1727,12 +1753,12 @@ class TransferManager internal constructor(
 
     private fun describe(uri: Uri): UploadFile {
         if (isDirectFileUri(uri)) {
-            val file = localRegularFile(uri)
+            val file = localRegularFile(uri, app)
             return describeLocalRegularFile(file, file.name)
         }
         val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-        val name = queryName(uri) ?: fallbackSharedName(uri, mime) ?: throw SsyncError.Io(RELINK_REQUIRED)
         val size = querySize(uri)
+        val name = queryName(uri) ?: fallbackSharedName(uri, mime, verifiedOpenable = true) ?: throw SsyncError.Io(RELINK_REQUIRED)
         val mtime = queryModified(uri)
         return UploadFile(uri, name, size, mime, mtime)
     }
@@ -1747,8 +1773,8 @@ class TransferManager internal constructor(
         null
     }
 
-    private fun fallbackSharedName(uri: Uri, mime: String): String? {
-        val openable = runCatching {
+    private fun fallbackSharedName(uri: Uri, mime: String, verifiedOpenable: Boolean = false): String? {
+        val openable = verifiedOpenable || runCatching {
             app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true }
                 ?: app.contentResolver.openInputStream(uri)?.use { true }
                 ?: false
@@ -1768,10 +1794,10 @@ class TransferManager internal constructor(
     }
 
     private fun queryModified(uri: Uri): Long? = try {
-        if (isDirectFileUri(uri)) {
-            localRegularFile(uri).lastModified().takeIf { it > 0 }
-        } else {
-            app.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+        when {
+            isDirectFileUri(uri) -> localRegularFile(uri, app).lastModified().takeIf { it > 0 }
+            isMediaStoreUri(uri) -> queryMediaStoreModified(uri)
+            else -> app.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
                 if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it > 0 } else null
             }
         }
@@ -1779,9 +1805,42 @@ class TransferManager internal constructor(
         null
     }
 
+    private fun queryMediaStoreModified(uri: Uri): Long? {
+        val fromTakenAndMod = runCatching {
+            app.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (!c.moveToFirst()) return@use null
+                val takenCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                val modCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val takenMs = if (takenCol >= 0 && !c.isNull(takenCol)) c.getLong(takenCol) else null
+                val modSec = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else null
+                resolveMediaStoreTimestampMs(takenMs, modSec)
+            }
+        }.getOrNull()
+        if (fromTakenAndMod != null) return fromTakenAndMod
+
+        val fromModOnly = runCatching {
+            app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) resolveMediaStoreTimestampMs(null, c.getLong(0)) else null
+            }
+        }.getOrNull()
+        if (fromModOnly != null) return fromModOnly
+
+        return runCatching {
+            app.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it > 0 } else null
+            }
+        }.getOrNull()
+    }
+
     private fun querySize(uri: Uri): ULong {
         if (isDirectFileUri(uri)) {
-            return localRegularFile(uri).length().coerceAtLeast(0L).toULong()
+            return localRegularFile(uri, app).length().coerceAtLeast(0L).toULong()
         }
         val fromQuery = try {
             app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
@@ -1795,23 +1854,14 @@ class TransferManager internal constructor(
             app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
                 afd.length.takeIf { it >= 0 }
                     ?: afd.parcelFileDescriptor.statSize.takeIf { it >= 0 }
-                    ?: runCatching { android.system.Os.fstat(afd.parcelFileDescriptor.fileDescriptor).st_size }.getOrNull()?.takeIf { it >= 0 }
+                    ?: runCatching {
+                        val st = android.system.Os.fstat(afd.parcelFileDescriptor.fileDescriptor)
+                        statRegularFileSize(st.st_mode, st.st_size)
+                    }.getOrNull()
             }
         }.getOrNull()
         if (fromDescriptor != null) return fromDescriptor.toULong()
-        val counted = runCatching {
-            app.contentResolver.openInputStream(uri)?.use { stream ->
-                val buf = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n < 0) break
-                    total += n
-                }
-                total
-            }
-        }.getOrNull()
-        return counted?.takeIf { it >= 0 }?.toULong() ?: throw SsyncError.Io("Upload source does not report its size")
+        return measureReopenableStream { app.contentResolver.openInputStream(uri) }
     }
 
     /** Smoothed acknowledged-bytes rate of the running drain, published to [speedBps]. */
@@ -1847,3 +1897,19 @@ class TransferManager internal constructor(
         const val ADMISSION_WINDOW = 256
     }
 }
+
+internal inline fun isSourceDurableAcrossRestarts(
+    isDirectFile: Boolean,
+    isMediaStore: Boolean,
+    hasDirectStorage: () -> Boolean,
+    hasReadGrant: () -> Boolean,
+    tryPersistGrant: () -> Boolean,
+    hasMediaPermission: () -> Boolean,
+): Boolean = when {
+    isDirectFile -> hasDirectStorage()
+    isMediaStore -> hasReadGrant() || tryPersistGrant() || hasMediaPermission()
+    else -> hasReadGrant() || tryPersistGrant()
+}
+
+internal fun resolveMediaStoreTimestampMs(dateTakenMs: Long?, dateModifiedSeconds: Long?): Long? =
+    dateTakenMs?.takeIf { it > 0L } ?: dateModifiedSeconds?.takeIf { it > 0L }?.times(1000L)

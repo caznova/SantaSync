@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
@@ -74,25 +75,77 @@ public final class PinnedUploadSource: Sendable, RedactedDiagnostics {
         deinit { url.stopAccessingSecurityScopedResource() }
     }
     public let displayName: String, mime: String, originalURL: URL?
+    public let logicalIdentity: String?
+    public let takenAtMs: Int64
+    public let pixelWidth: UInt32
+    public let pixelHeight: UInt32
     let version: FileVersion
     public var size: UInt64 { version.size }
+    public static let maxDescriptorCount = ParentAnchorCache.maxDescriptors
     public static var activeDescriptorCount: Int { ParentAnchorCache.shared.descriptorCount }
 
-    private init(taking fd: Int32, cache: ParentAnchorCache, parent: AnchoredDirectory?, url: URL?, leafName: String? = nil, scope: ReadScope? = nil, displayName: String, mime: String) throws {
+    private init(taking fd: Int32, cache: ParentAnchorCache, parent: AnchoredDirectory?, url: URL?, leafName: String? = nil, scope: ReadScope? = nil, displayName: String, mime: String, logicalIdentity: String? = nil, takenAtMs: Int64 = 0, pixelWidth: UInt32 = 0, pixelHeight: UInt32 = 0) throws {
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, flags & O_ACCMODE != O_WRONLY, flags & O_EVTONLY == 0 else { close(fd); throw SsyncClientError.io }
         do { version = try FileVersion(fd: fd) } catch { close(fd); throw error }
         self.scope = scope; self.cache = cache; self.leafName = leafName
         self.fd = fd; self.parent = parent; originalURL = url; self.displayName = displayName; self.mime = mime
+        self.logicalIdentity = logicalIdentity
+        self.takenAtMs = max(0, takenAtMs)
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
     }
-    public static func openOwnedDescriptor(fd: Int32, displayName: String, mime: String) throws -> PinnedUploadSource {
+    public static func openOwnedDescriptor(
+        fd: Int32,
+        displayName: String,
+        mime: String,
+        logicalIdentity: String? = nil,
+        takenAtMs: Int64 = 0,
+        pixelWidth: UInt32 = 0,
+        pixelHeight: UInt32 = 0
+    ) throws -> PinnedUploadSource {
         let cache = ParentAnchorCache.shared
         _ = try cache.reserve(parent: nil)
         do {
             let copy = fcntl(fd, F_DUPFD_CLOEXEC, 0)
             guard copy >= 0 else { throw SsyncClientError.io }
-            return try Self(taking: copy, cache: cache, parent: nil, url: nil, displayName: displayName, mime: mime)
+            return try Self(
+                taking: copy,
+                cache: cache,
+                parent: nil,
+                url: nil,
+                displayName: displayName,
+                mime: mime,
+                logicalIdentity: logicalIdentity,
+                takenAtMs: takenAtMs,
+                pixelWidth: pixelWidth,
+                pixelHeight: pixelHeight
+            )
         } catch { cache.release(); throw error }
+    }
+    /// Computes a deterministic content-bound logical identity (`"sha256:<hex>:<size>"`) from an open descriptor
+    /// in bounded 256 KiB chunks so system-delivered temporary copies (whose inode/ctime differ on re-selection)
+    /// can resume durable uploads safely while still rejecting altered or swapped content.
+    public static func contentLogicalIdentity(fd: Int32) throws -> String {
+        let initial = try FileVersion(fd: fd)
+        var hasher = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        var offset: UInt64 = 0
+        while offset < initial.size {
+            let toRead = Int(min(UInt64(buffer.count), initial.size - offset))
+            let n = buffer.withUnsafeMutableBytes { raw in
+                Darwin.pread(fd, raw.baseAddress!, toRead, off_t(offset))
+            }
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else { throw SsyncClientError.io }
+            buffer.withUnsafeBytes { raw in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: raw.baseAddress, count: n))
+            }
+            offset += UInt64(n)
+        }
+        guard try FileVersion(fd: fd) == initial else { throw SsyncClientError.io }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return "sha256:\(hex):\(initial.size)"
     }
     public static func pinFile(url: URL, displayName: String, mime: String) async throws -> PinnedUploadSource {
         try await BlockingIO.transfer.run { try open(url: url, displayName: displayName, mime: mime) }

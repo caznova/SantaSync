@@ -449,6 +449,7 @@ struct Ctx {
     /// Single shared VFS instance shared with the flush thread and RPC handlers.
     vfs: Arc<Mutex<Vfs>>,
     stop: Arc<ssync_net::TransportInterrupt>,
+    events: crate::events::Events,
     /// Owned `LocalAlloc` security descriptor; freed automatically on `Drop`.
     sd: *mut c_void,
     sd_len: usize,
@@ -1052,9 +1053,25 @@ extern "C" fn rename(
         let Some(path) = file_name(new_name) else {
             return STATUS_INVALID_PARAMETER;
         };
-        let Ok(mut v) = lock_vfs(c) else {
-            return STATUS_INTERNAL_ERROR;
+        if c.events.read_only() {
+            return STATUS_MEDIA_WRITE_PROTECTED;
+        }
+        let mut v = match lock_vfs(c) {
+            Ok(v) => v,
+            Err(st) => return st,
         };
+        if v.is_publishing_dir(id) {
+            // Wait briefly for the in-flight background directory publish to settle so
+            // Explorer's inline "New folder" rename seamlessly hits the committed rename path.
+            let lane = v.flush_lane.clone();
+            drop(v);
+            let _settled = lane.lock();
+            drop(_settled);
+            v = match lock_vfs(c) {
+                Ok(v) => v,
+                Err(st) => return st,
+            };
+        }
         let parts: Vec<&str> = path
             .trim_start_matches('\\')
             .split('\\')
@@ -1071,8 +1088,25 @@ extern "C" fn rename(
                 _ => return STATUS_OBJECT_PATH_NOT_FOUND,
             }
         };
+        let was_committed = v.committed_head_seq(id).is_some();
         match v.rename(id, parent, base, replace != 0) {
-            Ok(()) => STATUS_SUCCESS,
+            Ok(()) => {
+                if was_committed
+                    && let Some(head) = v.committed_head_seq(id)
+                {
+                    drop(v);
+                    c.events.synced_for_epoch(
+                        c.events.credential_epoch(),
+                        &ssync_core::SyncResult {
+                            head_seq: head,
+                            applied_records: 1,
+                            changed: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                STATUS_SUCCESS
+            }
             Err(e) => status(e),
         }
     })
@@ -1224,12 +1258,14 @@ impl Mount {
         vfs: Arc<Mutex<Vfs>>,
         mount_point: String,
         stop: Arc<ssync_net::TransportInterrupt>,
+        events: crate::events::Events,
     ) -> Result<Self, NTSTATUS> {
         let api = load_api()?;
         let sd = user_sd().ok_or(STATUS_INVALID_PARAMETER)?;
         let ctx = Box::into_raw(Box::new(Ctx {
             vfs,
             stop,
+            events,
             sd: sd.0,
             sd_len: sd.1,
         }));

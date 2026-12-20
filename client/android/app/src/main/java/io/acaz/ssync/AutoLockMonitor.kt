@@ -59,6 +59,22 @@ class AutoLockMonitor(private val app: VaultApp) {
         suppressExternalStop = true
     }
 
+    @androidx.annotation.MainThread
+    fun cancelExternalActivityAllowance() {
+        suppressExternalStop = false
+    }
+
+    @androidx.annotation.MainThread
+    inline fun launchExternalActivity(launch: () -> Unit) {
+        allowExternalActivity()
+        try {
+            launch()
+        } catch (t: Throwable) {
+            cancelExternalActivityAllowance()
+            throw t
+        }
+    }
+
     private val callbacks = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityPreStarted(activity: Activity) = checkBeforeReveal(activity)
         override fun onActivityPreResumed(activity: Activity) = checkBeforeReveal(activity)

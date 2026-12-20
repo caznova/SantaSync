@@ -4,9 +4,18 @@ use std::{
     io::{self, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(i64::MAX as u64)) as u64
+}
 
 pub fn send(v: &Value) -> io::Result<()> {
     // Keep the complete NDJSON line atomic across workers. Recovery and session
@@ -36,6 +45,7 @@ struct Inner {
     status: Mutex<Snapshot>,
     read_only: AtomicBool,
     locking: AtomicBool,
+    catalog_change_ms: AtomicU64,
 }
 struct Snapshot {
     data: Value,
@@ -50,7 +60,28 @@ impl Events {
             }),
             read_only: Default::default(),
             locking: Default::default(),
+            catalog_change_ms: AtomicU64::new(now_ms()),
         }))
+    }
+    pub fn bump_catalog_change(&self) -> u64 {
+        let wall = now_ms();
+        let mut cur = self.0.catalog_change_ms.load(Ordering::Acquire);
+        loop {
+            let next = wall.max(cur.saturating_add(1)).min(i64::MAX as u64);
+            match self.0.catalog_change_ms.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return next,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+    #[allow(dead_code)]
+    pub fn catalog_change_ms(&self) -> i64 {
+        self.0.catalog_change_ms.load(Ordering::Acquire) as i64
     }
     pub fn set_locking(&self, locking: bool) {
         self.0.locking.store(locking, Ordering::Release);
@@ -96,6 +127,7 @@ impl Events {
             .as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
+        self.bump_catalog_change();
         event("state_changed", s.data.clone());
         true
     }
@@ -119,10 +151,20 @@ impl Events {
         if s.credential_epoch != epoch || s.data["vault_state"] != "unlocked" || self.is_locking() {
             return false;
         }
+        let touches_catalog = patch
+            .as_object()
+            .is_some_and(|m| {
+                m.contains_key("head_seq")
+                    || m.contains_key("trash_count")
+                    || m.contains_key("pending_uploads")
+            });
         s.data
             .as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
+        if touches_catalog {
+            self.bump_catalog_change();
+        }
         event("state_changed", s.data.clone());
         true
     }
@@ -137,10 +179,19 @@ impl Events {
             self.0.locking.store(false, Ordering::Release);
             s.data["read_only"] = json!(false);
         }
+        let touches_catalog = reset
+            || patch.as_object().is_some_and(|m| {
+                m.contains_key("head_seq")
+                    || m.contains_key("trash_count")
+                    || m.contains_key("pending_uploads")
+            });
         s.data
             .as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
+        if touches_catalog {
+            self.bump_catalog_change();
+        }
         event("state_changed", s.data.clone());
         true
     }
@@ -152,13 +203,23 @@ impl Events {
         if self.is_locking() {
             return false;
         }
-        let mut s = self.0.status.lock().unwrap();
-        if s.credential_epoch != epoch || s.data["vault_state"] != "unlocked" || self.is_locking() {
-            return false;
-        }
-        s.data["head_seq"] = json!(s.data["head_seq"].as_u64().unwrap_or(0).max(r.head_seq));
+        let snapshot = {
+            let mut s = self.0.status.lock().unwrap();
+            if s.credential_epoch != epoch
+                || s.data["vault_state"] != "unlocked"
+                || self.is_locking()
+            {
+                return false;
+            }
+            let prev_head = s.data["head_seq"].as_u64().unwrap_or(0);
+            s.data["head_seq"] = json!(prev_head.max(r.head_seq));
+            if r.changed || r.applied_records > 0 || r.head_seq > prev_head {
+                self.bump_catalog_change();
+            }
+            s.data.clone()
+        };
         event("sync_update", sync_value(r));
-        event("state_changed", s.data.clone());
+        event("state_changed", snapshot);
         true
     }
 }

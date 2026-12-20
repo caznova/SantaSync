@@ -35,6 +35,19 @@ public sealed class ThumbnailCache(int capacity = ThumbnailCache.DefaultCapacity
         }
     }
 
+    public void RemoveForNode(string nodeId)
+    {
+        var prefix = nodeId + ":";
+        foreach (var key in _map.Keys.Where(k => k == nodeId || k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+        {
+            if (_map.Remove(key, out var removed))
+            {
+                _lru.Remove(removed);
+                CryptographicOperations.ZeroMemory(removed.Value.Data);
+            }
+        }
+    }
+
     public void Wipe()
     {
         foreach (var (_, d) in _lru) CryptographicOperations.ZeroMemory(d);
@@ -127,14 +140,16 @@ public sealed class PreviewContent : IDisposable
     }
 }
 
-public enum BrowserPane { Files, Search, Pins, Transfers, Storage, Settings }
+public enum BrowserPane { Files, Search, Pins, Trash, Transfers, Storage, Settings }
 
 /// File-explorer state for the vault browser window.
 public sealed class VaultBrowserViewModel : ObservableObject
 {
     public const uint PageSize = 500;
     public const int MaxImagePreviewBytes = 32 << 20;
+    public const int MaxVersionImagePreviewBytes = 8 << 20;
     public const int MaxTextPreviewBytes = 512 << 10;
+    public const string ReservedTrashDirName = ".ssync-trash";
     private readonly DaemonClient _client;
     private long _generation;
     private readonly Stack<string> _back = new(), _forward = new();
@@ -147,6 +162,9 @@ public sealed class VaultBrowserViewModel : ObservableObject
     public ObservableCollection<VaultNode> Breadcrumbs { get; } = new();
     public ObservableCollection<VaultNode> SearchResults { get; } = new();
     public ObservableCollection<PinInfo> Pins { get; } = new();
+    public ObservableCollection<TrashItem> TrashItems { get; } = new();
+    public ObservableCollection<DeletedVaultNode> DeletedNodes { get; } = new();
+    public ObservableCollection<VaultNodeVersion> NodeVersions { get; } = new();
     public ObservableCollection<DurableTransferJob> Transfers { get; } = new();
     public HashSet<string> SelectedIds { get; } = new();
 
@@ -157,14 +175,15 @@ public sealed class VaultBrowserViewModel : ObservableObject
         _client.EventReceived += OnEvent;
     }
 
-    private string _folderId = VaultNode.RootId, _searchQuery = "";
+    private string _folderId = VaultNode.RootId, _searchQuery = "", _deletedSearchQuery = "";
     private SortKey _sort = SortKey.Name;
     private bool _descending, _gridView, _busy;
     private string? _error, _serverInfo, _gcInfo, _sweepManifest;
     private BrowserPane _pane = BrowserPane.Files;
-    private PreviewContent? _preview;
+    private PreviewContent? _preview, _versionPreview;
     private GcPendingSnapshot? _gcPending;
-    private ulong _total;
+    private ulong _total, _totalSearch, _totalPins, _totalTrash, _totalDeleted;
+    private uint _versionHistoryLimit = 5;
 
     public long Generation => Interlocked.Read(ref _generation);
     public string CurrentFolderId { get => _folderId; private set => Set(ref _folderId, value); }
@@ -174,13 +193,25 @@ public sealed class VaultBrowserViewModel : ObservableObject
     public bool IsBusy { get => _busy; private set => Set(ref _busy, value); }
     public string? ErrorMessage { get => _error; set => Set(ref _error, value); }
     public string SearchQuery { get => _searchQuery; set => Set(ref _searchQuery, value); }
+    public string DeletedSearchQuery { get => _deletedSearchQuery; set => Set(ref _deletedSearchQuery, value); }
     public BrowserPane Pane { get => _pane; set => Set(ref _pane, value); }
     public PreviewContent? Preview { get => _preview; private set { var old = _preview; if (Set(ref _preview, value)) old?.Dispose(); } }
+    public PreviewContent? VersionPreview { get => _versionPreview; private set { var old = _versionPreview; if (Set(ref _versionPreview, value)) old?.Dispose(); } }
     public GcPendingSnapshot? GcPending { get => _gcPending; private set => Set(ref _gcPending, value); }
     public string? ServerInfo { get => _serverInfo; private set => Set(ref _serverInfo, value); }
     public string? GcInfo { get => _gcInfo; private set => Set(ref _gcInfo, value); }
     public string? SweepManifest { get => _sweepManifest; private set => Set(ref _sweepManifest, value); }
-    public ulong TotalItems { get => _total; private set => Set(ref _total, value); }
+    public ulong TotalItems { get => _total; private set { if (Set(ref _total, value)) OnPropertyChanged(nameof(HasMoreItems)); } }
+    public ulong TotalSearch { get => _totalSearch; private set { if (Set(ref _totalSearch, value)) OnPropertyChanged(nameof(HasMoreSearch)); } }
+    public ulong TotalPins { get => _totalPins; private set { if (Set(ref _totalPins, value)) OnPropertyChanged(nameof(HasMorePins)); } }
+    public ulong TotalTrash { get => _totalTrash; private set { if (Set(ref _totalTrash, value)) OnPropertyChanged(nameof(HasMoreTrash)); } }
+    public ulong TotalDeleted { get => _totalDeleted; private set { if (Set(ref _totalDeleted, value)) OnPropertyChanged(nameof(HasMoreDeleted)); } }
+    public uint VersionHistoryLimit { get => _versionHistoryLimit; private set => Set(ref _versionHistoryLimit, value); }
+    public bool HasMoreItems => (ulong)Items.Count < TotalItems;
+    public bool HasMoreSearch => (ulong)SearchResults.Count < TotalSearch;
+    public bool HasMorePins => (ulong)Pins.Count < TotalPins;
+    public bool HasMoreTrash => (ulong)TrashItems.Count < TotalTrash;
+    public bool HasMoreDeleted => (ulong)DeletedNodes.Count < TotalDeleted;
     public bool CanGoBack => _back.Count > 0;
     public bool CanGoForward => _forward.Count > 0;
     public bool HasCut => _cut.Count > 0;
@@ -204,6 +235,40 @@ public sealed class VaultBrowserViewModel : ObservableObject
         foreach (var i in items) c.Add(i);
     }
 
+    private static void AppendUnique<T>(ObservableCollection<T> c, IEnumerable<T> items, Func<T, string> keyOf)
+    {
+        var seen = new HashSet<string>(c.Select(keyOf));
+        foreach (var i in items)
+            if (seen.Add(keyOf(i))) c.Add(i);
+    }
+
+    private void NotifyPagination()
+    {
+        OnPropertyChanged(nameof(HasMoreItems));
+        OnPropertyChanged(nameof(HasMoreSearch));
+        OnPropertyChanged(nameof(HasMorePins));
+        OnPropertyChanged(nameof(HasMoreTrash));
+        OnPropertyChanged(nameof(HasMoreDeleted));
+    }
+
+    private void InvalidateNodes(IEnumerable<string> ids)
+    {
+        var cutChanged = false;
+        foreach (var id in ids)
+        {
+            Thumbnails.RemoveForNode(id);
+            if (Preview?.Node?.Id == id) Preview = null;
+            if (VersionPreview?.Node?.Id == id) VersionPreview = null;
+            if (_cut.Remove(id)) cutChanged = true;
+        }
+        if (cutChanged) Notify();
+    }
+
+    private async Task RefreshActiveSearchIfAnyAsync()
+    {
+        if (SearchQuery.Trim().Length > 0 && SearchResults.Count > 0)
+            await SearchAsync();
+    }
     /// Runs an RPC and applies the result only if no Lock / WipeMemory happened meanwhile.
     private async Task<bool> Guarded<T>(Func<Task<T>> call, Action<T> apply)
     {
@@ -237,16 +302,24 @@ public sealed class VaultBrowserViewModel : ObservableObject
         Interlocked.Increment(ref _generation);
         ClearThumbnails();
         Preview = null;
+        VersionPreview = null;
         Items.Clear();
         SearchResults.Clear();
         Breadcrumbs.Clear();
         Pins.Clear();
+        TrashItems.Clear();
+        DeletedNodes.Clear();
+        NodeVersions.Clear();
         SelectedIds.Clear();
         _cut.Clear();
         _back.Clear();
         _forward.Clear();
         CurrentFolderId = VaultNode.RootId;
         SearchQuery = "";
+        DeletedSearchQuery = "";
+        TotalItems = TotalSearch = TotalPins = TotalTrash = TotalDeleted = 0;
+        Notify();
+        NotifyPagination();
     }
 
     // Navigation
@@ -257,8 +330,32 @@ public sealed class VaultBrowserViewModel : ObservableObject
             ReplaceAll(Items, r.Item1.Items);
             TotalItems = r.Item1.Total;
             ReplaceAll(Breadcrumbs, r.Item2.Items);
-            SelectedIds.IntersectWith(Items.Select(i => i.Id));
+            if (Pane == BrowserPane.Files) SelectedIds.IntersectWith(Items.Select(i => i.Id));
+            OnPropertyChanged(nameof(HasMoreItems));
         });
+
+    public Task<bool> LoadMoreItemsAsync() => !HasMoreItems ? Task.FromResult(false) : Guarded(
+        () => _client.ListChildrenAsync(CurrentFolderId, Sort, Descending, (uint)Items.Count, PageSize),
+        r =>
+        {
+            AppendUnique(Items, r.Items, x => x.Id);
+            TotalItems = Math.Max((ulong)Items.Count, r.Total);
+            OnPropertyChanged(nameof(HasMoreItems));
+        });
+
+    public async Task<bool> OpenContainingFolderAsync(VaultNode node)
+    {
+        var parentId = string.IsNullOrEmpty(node.ParentId) ? VaultNode.RootId : node.ParentId!;
+        Pane = BrowserPane.Files;
+        var ok = await OpenFolderAsync(parentId);
+        if (ok && Items.Any(i => i.Id == node.Id))
+        {
+            SelectedIds.Clear();
+            SelectedIds.Add(node.Id);
+            OnPropertyChanged(nameof(SelectedIds));
+        }
+        return ok;
+    }
 
     public Task<bool> OpenFolderAsync(string folderId)
     {
@@ -296,8 +393,26 @@ public sealed class VaultBrowserViewModel : ObservableObject
     public Task<bool> SearchAsync()
     {
         var q = SearchQuery.Trim();
-        if (q.Length == 0) { SearchResults.Clear(); return Task.FromResult(true); }
-        return Guarded(() => _client.SearchAsync(q, 0, PageSize), r => ReplaceAll(SearchResults, r.Items));
+        if (q.Length == 0) { SearchResults.Clear(); TotalSearch = 0; OnPropertyChanged(nameof(HasMoreSearch)); return Task.FromResult(true); }
+        return Guarded(() => _client.SearchAsync(q, 0, PageSize), r =>
+        {
+            ReplaceAll(SearchResults, r.Items);
+            TotalSearch = r.Total;
+            if (Pane == BrowserPane.Search) SelectedIds.IntersectWith(SearchResults.Select(i => i.Id));
+            OnPropertyChanged(nameof(HasMoreSearch));
+        });
+    }
+
+    public Task<bool> LoadMoreSearchAsync()
+    {
+        var q = SearchQuery.Trim();
+        if (q.Length == 0 || !HasMoreSearch) return Task.FromResult(false);
+        return Guarded(() => _client.SearchAsync(q, (uint)SearchResults.Count, PageSize), r =>
+        {
+            AppendUnique(SearchResults, r.Items, x => x.Id);
+            TotalSearch = Math.Max((ulong)SearchResults.Count, r.Total);
+            OnPropertyChanged(nameof(HasMoreSearch));
+        });
     }
 
     private long _thumbnailEpoch;
@@ -329,6 +444,27 @@ public sealed class VaultBrowserViewModel : ObservableObject
         n.IsDir ? PreviewKind.None : n.IsImage ? PreviewKind.Image : n.IsPdf ? PreviewKind.Pdf : n.IsVideo ? PreviewKind.Video
         : n.IsAudio ? PreviewKind.Audio : n.IsText ? PreviewKind.Text : PreviewKind.Unsupported;
 
+    /// Decodes UTF-8 preview text, trimming 1–3 trailing incomplete UTF-8 continuation/lead bytes
+    /// when `truncated == true` so byte-boundary truncation never emits U+FFFD replacement chars.
+    public static string DecodeSafeUtf8(ReadOnlySpan<byte> bytes, bool truncated)
+    {
+        if (bytes.IsEmpty) return "";
+        if (truncated)
+        {
+            var maxBack = Math.Min(3, bytes.Length);
+            for (var k = 1; k <= maxBack; k++)
+            {
+                var b = bytes[bytes.Length - k];
+                if ((b & 0x80) == 0) break; // ASCII byte: sequence complete
+                if ((b & 0xC0) == 0x80) continue; // UTF-8 continuation byte: inspect lead byte
+                var expected = (b & 0xE0) == 0xC0 ? 2 : (b & 0xF0) == 0xE0 ? 3 : (b & 0xF8) == 0xF0 ? 4 : 1;
+                if (k < expected) bytes = bytes[..^k];
+                break;
+            }
+        }
+        return Encoding.UTF8.GetString(bytes);
+    }
+
     public Task<bool> OpenPreviewAsync(VaultNode node)
     {
         var kind = KindOf(node);
@@ -342,7 +478,7 @@ public sealed class VaultBrowserViewModel : ObservableObject
                     var bytes = Convert.FromBase64String(r.DataB64);
                     if (kind == PreviewKind.Text)
                     {
-                        Preview = new PreviewContent { Kind = kind, Node = node, Text = Encoding.UTF8.GetString(bytes), Truncated = r.Truncated };
+                        Preview = new PreviewContent { Kind = kind, Node = node, Text = DecodeSafeUtf8(bytes, r.Truncated), Truncated = r.Truncated };
                         CryptographicOperations.ZeroMemory(bytes);
                     }
                     else Preview = new PreviewContent { Kind = kind, Node = node, Bytes = bytes, Truncated = r.Truncated };
@@ -357,6 +493,7 @@ public sealed class VaultBrowserViewModel : ObservableObject
     }
 
     public void ClosePreview() => Preview = null;
+    public void CloseVersionPreview() => VersionPreview = null;
 
     // Selection, cut / move, folders
     public void ToggleSelection(string id) { if (!SelectedIds.Remove(id)) SelectedIds.Add(id); OnPropertyChanged(nameof(SelectedIds)); }
@@ -377,15 +514,15 @@ public sealed class VaultBrowserViewModel : ObservableObject
         var ids = _cut.ToArray();
         var ok = await Guarded(() => _client.MoveNodesAsync(ids, target), _ => { _cut.Clear(); SelectedIds.Clear(); });
         Notify();
-        if (ok) await RefreshAsync();
+        if (ok) { await RefreshAsync(); await RefreshActiveSearchIfAnyAsync(); }
         return ok;
     }
 
-    public static string? ValidateName(string? name, IEnumerable<string>? siblings = null)
+    public static string? ValidateName(string? name, IEnumerable<string>? siblings = null, bool isRoot = false)
     {
         var n = name?.Trim() ?? "";
         if (n.Length == 0) return "Enter a name.";
-        if (n is "." or "..") return "That name is reserved.";
+        if (n is "." or ".." || (isRoot && string.Equals(n, ReservedTrashDirName, StringComparison.OrdinalIgnoreCase))) return "That name is reserved.";
         if (Encoding.UTF8.GetByteCount(n) > 255) return "The name is too long.";
         if (n.IndexOfAny(new[] { '/', '\\' }) >= 0 || n.Any(char.IsControl)) return "Names can't contain slashes or control characters.";
         if (siblings?.Any(s => string.Equals(s, n, StringComparison.OrdinalIgnoreCase)) == true) return "An item with that name already exists.";
@@ -394,25 +531,223 @@ public sealed class VaultBrowserViewModel : ObservableObject
 
     public async Task<bool> CreateFolderAsync(string name)
     {
-        if (ValidateName(name, Items.Select(i => i.Title)) is { } err) { ErrorMessage = err; return false; }
+        if (ValidateName(name, Items.Select(i => i.Title), CurrentFolderId == VaultNode.RootId) is { } err) { ErrorMessage = err; return false; }
         return await Guarded(() => _client.CreateFolderAsync(CurrentFolderId, name.Trim()), _ => { }) && await RefreshAsync();
     }
 
     public async Task<bool> RenameAsync(VaultNode node, string newName)
     {
-        if (ValidateName(newName, Items.Where(i => i.Id != node.Id).Select(i => i.Title)) is { } err) { ErrorMessage = err; return false; }
-        return await Guarded(() => _client.RenameNodeAsync(node.Id, newName.Trim()), _ => { }) && await RefreshAsync();
+        var isRoot = (string.IsNullOrEmpty(node.ParentId) ? CurrentFolderId : node.ParentId) == VaultNode.RootId;
+        if (ValidateName(newName, Items.Where(i => i.Id != node.Id).Select(i => i.Title), isRoot) is { } err) { ErrorMessage = err; return false; }
+        if (!await Guarded(() => _client.RenameNodeAsync(node.Id, newName.Trim()), _ => InvalidateNodes(new[] { node.Id }))) return false;
+        await RefreshAsync();
+        await RefreshActiveSearchIfAnyAsync();
+        return true;
+    }
+
+    public async Task<bool> TrashSelectionAsync()
+    {
+        if (SelectedIds.Count == 0) return false;
+        return await TrashNodesAsync(SelectedIds.ToArray());
+    }
+
+    public async Task<bool> TrashNodesAsync(IReadOnlyCollection<string> ids)
+    {
+        if (ids.Count == 0) return false;
+        var arr = ids.ToArray();
+        var ok = await Guarded(() => _client.TrashNodesAsync(arr), _ =>
+        {
+            foreach (var id in arr) SelectedIds.Remove(id);
+            InvalidateNodes(arr);
+        });
+        if (!ok) return false;
+        await RefreshAsync();
+        await RefreshActiveSearchIfAnyAsync();
+        return true;
     }
 
     public async Task<bool> DeleteSelectionAsync()
     {
         if (SelectedIds.Count == 0) return false;
         var ids = SelectedIds.ToArray();
-        return await Guarded(() => _client.DeleteNodesAsync(ids), _ => SelectedIds.Clear()) && await RefreshAsync();
+        var ok = await Guarded(() => _client.DeleteNodesAsync(ids), _ =>
+        {
+            SelectedIds.Clear();
+            InvalidateNodes(ids);
+        });
+        if (!ok) return false;
+        await RefreshAsync();
+        await RefreshActiveSearchIfAnyAsync();
+        return true;
     }
 
     public Task<bool> ExportSelectionAsync(string destDir) =>
         Guarded(() => _client.ExportNodesAsync(SelectedIds.ToArray(), destDir, Guid.NewGuid().ToString("N")), _ => { });
+
+    /// Exports a single file or historical version via an exclusive sibling temp file and atomic replace,
+    /// so user-confirmed SaveFileDialog overwrites work cleanly without clobbering on mid-stream errors.
+    private async Task<bool> ExportViaTempAsync(string destPath, Func<string, Task> writeTemp)
+    {
+        var fullDest = Path.GetFullPath(destPath);
+        var dir = Path.GetDirectoryName(fullDest);
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        {
+            ErrorMessage = "Choose a valid destination folder.";
+            return false;
+        }
+        var tempPath = Path.Combine(dir, $".ssync-export-{Guid.NewGuid():N}.tmp");
+        return await Guarded(async () =>
+        {
+            try
+            {
+                if (File.Exists(fullDest))
+                {
+                    var fi = new FileInfo(fullDest);
+                    if (fi.LinkTarget != null || (fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new DaemonException(DaemonErrorCodes.InvalidArgument, "reparse point");
+                }
+                await writeTemp(tempPath);
+                if (File.Exists(fullDest))
+                {
+                    var fi = new FileInfo(fullDest);
+                    if (fi.LinkTarget != null || (fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new DaemonException(DaemonErrorCodes.InvalidArgument, "reparse point");
+                }
+                File.Move(tempPath, fullDest, overwrite: true);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new DaemonException(DaemonErrorCodes.Io, "export write failed");
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+        }, _ => { });
+    }
+
+    public Task<bool> ExportSingleFileAsync(string nodeId, string destPath) =>
+        ExportViaTempAsync(destPath, tmp => _client.ExportFileAsync(nodeId, tmp));
+
+    // Trash & Version History
+    public Task<bool> RefreshTrashAsync() => Guarded(
+        async () => (await _client.ListTrashAsync(0, PageSize), await _client.ListDeletedNodesAsync(null, DeletedSearchQuery, 0, PageSize)),
+        r =>
+        {
+            ReplaceAll(TrashItems, r.Item1.Items);
+            TotalTrash = r.Item1.Total;
+            ReplaceAll(DeletedNodes, r.Item2.Items);
+            TotalDeleted = r.Item2.Total;
+            OnPropertyChanged(nameof(HasMoreTrash));
+            OnPropertyChanged(nameof(HasMoreDeleted));
+        });
+
+    public Task<bool> LoadMoreTrashAsync() => !HasMoreTrash ? Task.FromResult(false) : Guarded(
+        () => _client.ListTrashAsync((uint)TrashItems.Count, PageSize),
+        r =>
+        {
+            AppendUnique(TrashItems, r.Items, x => x.Node.Id);
+            TotalTrash = Math.Max((ulong)TrashItems.Count, r.Total);
+            OnPropertyChanged(nameof(HasMoreTrash));
+        });
+
+    public Task<bool> SearchDeletedNodesAsync() => Guarded(
+        () => _client.ListDeletedNodesAsync(null, DeletedSearchQuery, 0, PageSize),
+        r =>
+        {
+            ReplaceAll(DeletedNodes, r.Items);
+            TotalDeleted = r.Total;
+            OnPropertyChanged(nameof(HasMoreDeleted));
+        });
+
+    public Task<bool> LoadMoreDeletedAsync() => !HasMoreDeleted ? Task.FromResult(false) : Guarded(
+        () => _client.ListDeletedNodesAsync(null, DeletedSearchQuery, (uint)DeletedNodes.Count, PageSize),
+        r =>
+        {
+            AppendUnique(DeletedNodes, r.Items, x => x.Id);
+            TotalDeleted = Math.Max((ulong)DeletedNodes.Count, r.Total);
+            OnPropertyChanged(nameof(HasMoreDeleted));
+        });
+
+    public async Task<bool> RestoreTrashAsync(IReadOnlyCollection<string> ids)
+    {
+        if (ids.Count == 0) return false;
+        if (!await Guarded(() => _client.RestoreTrashNodesAsync(ids), _ => { })) return false;
+        await RefreshTrashAsync();
+        await RefreshAsync();
+        await RefreshActiveSearchIfAnyAsync();
+        return true;
+    }
+
+    public async Task<bool> PurgeTrashAsync(IReadOnlyCollection<string> ids)
+    {
+        if (ids.Count == 0) return false;
+        var arr = ids.ToArray();
+        if (!await Guarded(() => _client.PurgeTrashNodesAsync(arr), _ => InvalidateNodes(arr))) return false;
+        await RefreshTrashAsync();
+        return true;
+    }
+
+    public async Task<bool> EmptyTrashAsync()
+    {
+        var ids = TrashItems.Select(t => t.Node.Id).ToArray();
+        if (!await Guarded(() => _client.EmptyTrashAsync(), _ => InvalidateNodes(ids))) return false;
+        await RefreshTrashAsync();
+        return true;
+    }
+
+    public Task<bool> LoadNodeVersionsAsync(string nodeId) => Guarded(
+        () => _client.ListNodeVersionsAsync(nodeId),
+        r =>
+        {
+            ReplaceAll(NodeVersions, r.Items);
+            VersionHistoryLimit = r.MaxVersions;
+        });
+
+    public Task<bool> OpenVersionPreviewAsync(string nodeId, string fileName, VaultNodeVersion version)
+    {
+        if (version.IsDir)
+        {
+            VersionPreview = new PreviewContent { Kind = PreviewKind.Unsupported, Node = new VaultNode { Id = nodeId, Name = fileName, Kind = "dir" } };
+            return Task.FromResult(true);
+        }
+        var synthetic = new VaultNode { Id = nodeId, Name = string.IsNullOrEmpty(version.Name) ? fileName : version.Name, Kind = "file", Size = version.Size, MtimeMs = version.MtimeMs };
+        var kind = synthetic.IsImage && version.Size <= MaxVersionImagePreviewBytes
+            ? PreviewKind.Image
+            : synthetic.IsText
+                ? PreviewKind.Text
+                : PreviewKind.Unsupported;
+        if (kind == PreviewKind.Unsupported)
+        {
+            VersionPreview = new PreviewContent { Kind = PreviewKind.Unsupported, Node = synthetic };
+            return Task.FromResult(true);
+        }
+        var max = kind == PreviewKind.Image ? MaxVersionImagePreviewBytes : MaxTextPreviewBytes;
+        return Guarded(() => _client.ReadNodeVersionPreviewAsync(nodeId, version.VersionSeq, (uint)max), r =>
+        {
+            var bytes = Convert.FromBase64String(r.DataB64);
+            if (kind == PreviewKind.Text)
+            {
+                VersionPreview = new PreviewContent { Kind = kind, Node = synthetic, Text = DecodeSafeUtf8(bytes, r.Truncated), Truncated = r.Truncated };
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+            else VersionPreview = new PreviewContent { Kind = kind, Node = synthetic, Bytes = bytes, Truncated = r.Truncated };
+        });
+    }
+
+    public Task<bool> ExportNodeVersionAsync(string nodeId, ulong versionSeq, string destPath) =>
+        ExportViaTempAsync(destPath, tmp => _client.ExportNodeVersionAsync(nodeId, versionSeq, tmp));
+
+    public async Task<bool> RestoreNodeVersionAsync(string nodeId, ulong versionSeq)
+    {
+        if (!await Guarded(() => _client.RestoreNodeVersionAsync(nodeId, versionSeq), _ => InvalidateNodes(new[] { nodeId }))) return false;
+        await LoadNodeVersionsAsync(nodeId);
+        await RefreshAsync();
+        if (Pane == BrowserPane.Trash || TrashItems.Count > 0 || DeletedNodes.Count > 0) await RefreshTrashAsync();
+        await RefreshActiveSearchIfAnyAsync();
+        return true;
+    }
 
     // Uploads with conflict resolution. The resolver returns null to cancel.
     public async Task<int> UploadAsync(IReadOnlyList<string> localPaths, Func<UploadConflictCheckResult, Task<ConflictPolicy?>> resolve)
@@ -442,7 +777,21 @@ public sealed class VaultBrowserViewModel : ObservableObject
     }
 
     // Offline pins
-    public Task<bool> RefreshPinsAsync() => Guarded(() => _client.ListPinsAsync(0, PageSize), r => ReplaceAll(Pins, r.Items));
+    public Task<bool> RefreshPinsAsync() => Guarded(() => _client.ListPinsAsync(0, PageSize), r =>
+    {
+        ReplaceAll(Pins, r.Items);
+        TotalPins = r.Total;
+        OnPropertyChanged(nameof(HasMorePins));
+    });
+
+    public Task<bool> LoadMorePinsAsync() => !HasMorePins ? Task.FromResult(false) : Guarded(
+        () => _client.ListPinsAsync((uint)Pins.Count, PageSize),
+        r =>
+        {
+            AppendUnique(Pins, r.Items, x => x.Node.Id);
+            TotalPins = Math.Max((ulong)Pins.Count, r.Total);
+            OnPropertyChanged(nameof(HasMorePins));
+        });
 
     public async Task<bool> SetPinnedAsync(VaultNode node, bool pinned)
     {

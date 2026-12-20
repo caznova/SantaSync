@@ -1,7 +1,10 @@
 package io.acaz.ssync
 
+import android.graphics.BitmapFactory
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,12 +65,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -80,13 +89,17 @@ import androidx.navigation.NavHostController
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
+import java.util.Collections
+import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -107,13 +120,23 @@ data class VersionSubject(
 
 val VERSION_LIMIT_PRESETS = listOf(1u, 3u, 5u, 10u, 20u, 50u)
 private const val VERSION_PREVIEW_MAX_BYTES = 8192u
+private const val VERSION_IMAGE_PREVIEW_MAX_BYTES = 16_777_216uL
+private const val VERSION_IMAGE_PREVIEW_MAX_SIDE = 1024
+private val VERSION_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+
+internal fun isVersionImageName(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase(Locale.ROOT) in VERSION_IMAGE_EXTS
 
 data class TrashUi(
     val tab: TrashTab = TrashTab.InTrash,
     val trashItems: List<TrashItem> = emptyList(),
     val trashCount: Long = 0,
+    val hasMoreTrash: Boolean = false,
+    val loadingMoreTrash: Boolean = false,
     val deletedItems: List<DeletedNode> = emptyList(),
     val deletedCount: Long = 0,
+    val hasMoreDeleted: Boolean = false,
+    val loadingMoreDeleted: Boolean = false,
     val deletedQuery: String = "",
     val versionHistoryLimit: UInt = DEFAULT_VERSION_HISTORY_LIMIT,
     val loading: Boolean = false,
@@ -126,9 +149,13 @@ class TrashViewModel(
     io: CoroutineDispatcher = Dispatchers.IO,
     scope: CoroutineScope? = null,
     private val pageSize: Int = PAGE_SIZE,
+    private val searchDebounceMs: Long = 200L,
 ) : VaultViewModel(io, scope) {
     private val _ui = MutableStateFlow(TrashUi())
     val ui: StateFlow<TrashUi> = _ui
+    private var unfilteredDeletedCount: Long = 0L
+    private var initialLoaded: Boolean = false
+    private var searchJob: Job? = null
 
     suspend fun observe() {
         val index = vault as? ObservedIndex ?: return load()
@@ -140,20 +167,34 @@ class TrashViewModel(
     }
 
     private suspend fun reloadLocked(clearError: Boolean = true) {
-        val query = _ui.value.deletedQuery.trim().ifEmpty { null }
         _ui.update { it.copy(loading = true, error = if (clearError) null else it.error) }
         try {
+            val fetchLimit = (pageSize + 1).toUInt()
             val limit = vaultCall { vault.versionHistoryLimit() }
             val tCount = vaultCall { vault.trashCount() }.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
-            val tItems = vaultCall { vault.listTrash(0u, pageSize.toUInt()) }
-            val dCount = vaultCall { vault.deletedNodeCount(null) }.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
-            val dItems = vaultCall { vault.listDeletedNodes(null, query, 0u, pageSize.toUInt()) }
+            val rawTrash = vaultCall { vault.listTrash(0u, fetchLimit) }
+            val hasMoreT = rawTrash.size > pageSize
+            val tItems = if (hasMoreT) rawTrash.take(pageSize) else rawTrash
+            val totalDeleted = vaultCall { vault.deletedNodeCount(null) }.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+            unfilteredDeletedCount = totalDeleted
+            initialLoaded = true
+
+            val latestRawQuery = _ui.value.deletedQuery
+            val query = latestRawQuery.trim().ifEmpty { null }
+            val rawDeleted = vaultCall { vault.listDeletedNodes(null, query, 0u, fetchLimit) }
+            val hasMoreD = rawDeleted.size > pageSize
+            val dItems = if (hasMoreD) rawDeleted.take(pageSize) else rawDeleted
+            val dCount = if (query == null) totalDeleted else dItems.size.toLong()
             _ui.update {
                 it.copy(
                     trashItems = tItems,
-                    trashCount = tCount,
+                    trashCount = if (!hasMoreT) tItems.size.toLong() else maxOf(tCount, tItems.size.toLong()),
+                    hasMoreTrash = hasMoreT,
+                    loadingMoreTrash = false,
                     deletedItems = dItems,
                     deletedCount = dCount,
+                    hasMoreDeleted = hasMoreD,
+                    loadingMoreDeleted = false,
                     versionHistoryLimit = limit,
                     loading = false,
                 )
@@ -167,9 +208,134 @@ class TrashViewModel(
         _ui.update { it.copy(tab = tab) }
     }
 
-    suspend fun setDeletedQuery(query: String) = mutex.withLock {
+    /**
+     * Immediate synchronous state update for Compose TextField `onValueChange` (outside `mutex.withLock`),
+     * followed by a debounced, cancellable query against `listDeletedNodes` only.
+     */
+    fun onDeletedQueryChanged(query: String) {
         _ui.update { it.copy(deletedQuery = query) }
-        reloadLocked(clearError = true)
+        searchJob?.cancel()
+        searchJob = uiScope.launch {
+            if (query.isNotEmpty() && searchDebounceMs > 0L) {
+                delay(searchDebounceMs)
+            }
+            applyDeletedQuery(query)
+        }
+    }
+
+    suspend fun setDeletedQuery(query: String) {
+        _ui.update { it.copy(deletedQuery = query) }
+        searchJob?.cancel()
+        searchJob = null
+        applyDeletedQuery(query)
+    }
+
+    private suspend fun applyDeletedQuery(expectedQuery: String) {
+        if (_ui.value.deletedQuery != expectedQuery) return
+        mutex.withLock {
+            if (_ui.value.deletedQuery != expectedQuery) return@withLock
+            val trimmed = expectedQuery.trim().ifEmpty { null }
+            _ui.update { it.copy(loading = true, error = null) }
+            try {
+                if (!initialLoaded && trimmed == null) {
+                    unfilteredDeletedCount = vaultCall { vault.deletedNodeCount(null) }
+                        .coerceAtMost(Long.MAX_VALUE.toULong())
+                        .toLong()
+                }
+                val rawDeleted = vaultCall { vault.listDeletedNodes(null, trimmed, 0u, (pageSize + 1).toUInt()) }
+                if (_ui.value.deletedQuery != expectedQuery) {
+                    _ui.update { it.copy(loading = false) }
+                    return@withLock
+                }
+                val hasMoreD = rawDeleted.size > pageSize
+                val dItems = if (hasMoreD) rawDeleted.take(pageSize) else rawDeleted
+                val dCount = if (trimmed == null) {
+                    if (!hasMoreD) dItems.size.toLong() else maxOf(unfilteredDeletedCount, dItems.size.toLong())
+                } else {
+                    dItems.size.toLong()
+                }
+                _ui.update {
+                    it.copy(
+                        deletedItems = dItems,
+                        deletedCount = dCount,
+                        hasMoreDeleted = hasMoreD,
+                        loadingMoreDeleted = false,
+                        loading = false,
+                    )
+                }
+            } catch (e: SsyncError) {
+                handleErrorLocked(e)
+            }
+        }
+    }
+
+    suspend fun loadMoreTrash() {
+        val current = _ui.value
+        if (!current.hasMoreTrash || current.loadingMoreTrash || current.loading) return
+        mutex.withLock {
+            val s = _ui.value
+            if (!s.hasMoreTrash || s.loading) return@withLock
+            _ui.update { it.copy(loadingMoreTrash = true) }
+            try {
+                val raw = vaultCall { vault.listTrash(s.trashItems.size.toUInt(), (pageSize + 1).toUInt()) }
+                val hasMore = raw.size > pageSize
+                val page = if (hasMore) raw.take(pageSize) else raw
+                val seen = s.trashItems.mapTo(HashSet()) { it.node.id }
+                val merged = s.trashItems + page.filter { it.node.id !in seen }
+                _ui.update {
+                    it.copy(
+                        trashItems = merged,
+                        trashCount = if (!hasMore) merged.size.toLong() else maxOf(it.trashCount, merged.size.toLong()),
+                        hasMoreTrash = hasMore,
+                        loadingMoreTrash = false,
+                    )
+                }
+            } catch (e: SsyncError) {
+                _ui.update { it.copy(loadingMoreTrash = false) }
+                handleErrorLocked(e)
+            }
+        }
+    }
+
+    suspend fun loadMoreDeleted() {
+        val current = _ui.value
+        if (!current.hasMoreDeleted || current.loadingMoreDeleted || current.loading) return
+        mutex.withLock {
+            val s = _ui.value
+            if (!s.hasMoreDeleted || s.loading) return@withLock
+            val expectedQuery = s.deletedQuery
+            val trimmed = expectedQuery.trim().ifEmpty { null }
+            _ui.update { it.copy(loadingMoreDeleted = true) }
+            try {
+                val raw = vaultCall {
+                    vault.listDeletedNodes(null, trimmed, s.deletedItems.size.toUInt(), (pageSize + 1).toUInt())
+                }
+                if (_ui.value.deletedQuery != expectedQuery) {
+                    _ui.update { it.copy(loadingMoreDeleted = false) }
+                    return@withLock
+                }
+                val hasMore = raw.size > pageSize
+                val page = if (hasMore) raw.take(pageSize) else raw
+                val seen = s.deletedItems.mapTo(HashSet()) { it.id }
+                val merged = s.deletedItems + page.filter { it.id !in seen }
+                val nextCount = if (trimmed == null) {
+                    if (!hasMore) merged.size.toLong() else maxOf(unfilteredDeletedCount, merged.size.toLong())
+                } else {
+                    merged.size.toLong()
+                }
+                _ui.update {
+                    it.copy(
+                        deletedItems = merged,
+                        deletedCount = nextCount,
+                        hasMoreDeleted = hasMore,
+                        loadingMoreDeleted = false,
+                    )
+                }
+            } catch (e: SsyncError) {
+                _ui.update { it.copy(loadingMoreDeleted = false) }
+                handleErrorLocked(e)
+            }
+        }
     }
 
     suspend fun restoreFromTrash(ids: List<String>): List<Node> = mutex.withLock {
@@ -219,6 +385,10 @@ class TrashViewModel(
 
     /** Synchronously clears all decrypted filenames, paths, and counts from RAM. */
     fun wipe() {
+        searchJob?.cancel()
+        searchJob = null
+        unfilteredDeletedCount = 0L
+        initialLoaded = false
         _ui.value = TrashUi()
     }
 
@@ -228,11 +398,23 @@ class TrashViewModel(
     }
 
     private suspend fun handleErrorLocked(e: SsyncError) {
-        val error = e.forPage()
         if (e.isLocked()) {
-            _ui.value = TrashUi(error = error)
+            searchJob?.cancel()
+            searchJob = null
+            unfilteredDeletedCount = 0L
+            initialLoaded = false
+            _ui.value = TrashUi(error = e)
         } else {
-            _ui.update { it.copy(loading = false, working = false, error = error) }
+            val error = e.forPage()
+            _ui.update {
+                it.copy(
+                    loading = false,
+                    loadingMoreTrash = false,
+                    loadingMoreDeleted = false,
+                    working = false,
+                    error = error,
+                )
+            }
         }
     }
 }
@@ -242,7 +424,9 @@ sealed class VersionPreviewState {
     data object Folder : VersionPreviewState()
     data object Loading : VersionPreviewState()
     data class Text(val content: String, val truncated: Boolean) : VersionPreviewState()
+    data class Image(val bitmap: ImageBitmap) : VersionPreviewState()
     data object Binary : VersionPreviewState()
+    data class Error(val error: SsyncError) : VersionPreviewState()
 }
 
 data class VersionHistoryUi(
@@ -265,9 +449,28 @@ class VersionHistoryViewModel(
     initialSubject: VersionSubject,
     io: CoroutineDispatcher = Dispatchers.IO,
     scope: CoroutineScope? = null,
+    private val imageDecoder: (ByteArray) -> ImageBitmap? = ::decodeBoundedVersionImage,
 ) : VaultViewModel(io, scope) {
     private val _ui = MutableStateFlow(VersionHistoryUi(subject = initialSubject))
     val ui: StateFlow<VersionHistoryUi> = _ui
+    private val trackedJobs: MutableSet<Job> = Collections.synchronizedSet(HashSet())
+
+    fun launchTracked(block: suspend () -> Unit): Job = launch { block() }.also { job ->
+        trackedJobs += job
+        job.invokeOnCompletion { trackedJobs -= job }
+    }
+
+    fun bindSubject(subject: VersionSubject) {
+        if (_ui.value.subject.nodeId != subject.nodeId) {
+            _ui.value = VersionHistoryUi(subject = subject)
+        }
+    }
+
+    fun cancelAndWipe() {
+        val jobs = synchronized(trackedJobs) { trackedJobs.toList().also { trackedJobs.clear() } }
+        jobs.forEach { it.cancel() }
+        wipe()
+    }
 
     suspend fun load(clearRestored: Boolean = false) = mutex.withLock {
         reloadLocked(clearRestored = clearRestored)
@@ -320,19 +523,28 @@ class VersionHistoryViewModel(
             _ui.update { it.copy(preview = VersionPreviewState.Folder) }
             return
         }
+        val isImage = isVersionImageName(version.name)
         if (version.size == 0uL) {
-            _ui.update { it.copy(preview = VersionPreviewState.Text("", truncated = false)) }
+            _ui.update {
+                it.copy(
+                    preview = if (isImage) VersionPreviewState.Binary else VersionPreviewState.Text("", truncated = false),
+                )
+            }
             return
         }
         _ui.update { it.copy(preview = VersionPreviewState.Loading) }
         try {
-            val bytes = vaultCall {
-                vault.readNodeVersionRange(version.nodeId, version.versionSeq, 0uL, VERSION_PREVIEW_MAX_BYTES)
-            }
-            val preview = try {
-                decodeSafeUtf8Preview(bytes, truncated = version.size > bytes.size.toULong())
-            } finally {
-                bytes.fill(0)
+            val preview = if (isImage) {
+                loadImagePreviewLocked(version)
+            } else {
+                val bytes = vaultCall {
+                    vault.readNodeVersionRange(version.nodeId, version.versionSeq, 0uL, VERSION_PREVIEW_MAX_BYTES)
+                }
+                try {
+                    decodeSafeUtf8Preview(bytes, truncated = version.size > bytes.size.toULong())
+                } finally {
+                    bytes.fill(0)
+                }
             }
             if (_ui.value.selectedSeq == version.versionSeq) {
                 _ui.update { it.copy(preview = preview) }
@@ -340,10 +552,36 @@ class VersionHistoryViewModel(
         } catch (e: SsyncError) {
             if (e.isLocked()) {
                 handleErrorLocked(e)
-            } else {
-                _ui.update { it.copy(preview = VersionPreviewState.Binary) }
+            } else if (_ui.value.selectedSeq == version.versionSeq) {
+                _ui.update { it.copy(preview = VersionPreviewState.Error(e.forPage() ?: e)) }
             }
         }
+    }
+
+    private suspend fun loadImagePreviewLocked(version: NodeVersion): VersionPreviewState {
+        if (version.size <= VERSION_IMAGE_PREVIEW_MAX_BYTES) {
+            val bytes = vaultCall {
+                vault.readNodeVersionRange(version.nodeId, version.versionSeq, 0uL, version.size.toUInt())
+            }
+            val decoded = try {
+                if (bytes.isNotEmpty()) imageDecoder(bytes) else null
+            } finally {
+                bytes.fill(0)
+            }
+            if (decoded != null) return VersionPreviewState.Image(decoded)
+        }
+        if (version.hasThumb) {
+            val thumbBytes = vaultCall { vault.nodeVersionThumbnail(version.nodeId, version.versionSeq) }
+            if (thumbBytes != null) {
+                val decodedThumb = try {
+                    if (thumbBytes.isNotEmpty()) imageDecoder(thumbBytes) else null
+                } finally {
+                    thumbBytes.fill(0)
+                }
+                if (decodedThumb != null) return VersionPreviewState.Image(decodedThumb)
+            }
+        }
+        return VersionPreviewState.Binary
     }
 
     suspend fun restoreToHead(versionSeq: ULong? = _ui.value.selectedSeq): Node? = mutex.withLock {
@@ -370,9 +608,8 @@ class VersionHistoryViewModel(
     }
 
     /** Streams a historical version directly into a SAF stream in RAM without writing temp files. */
-    suspend fun exportVersionToStream(versionSeq: ULong, out: OutputStream) = mutex.withLock {
-        val nodeId = _ui.value.subject.nodeId
-        if (nodeId.isEmpty()) return@withLock
+    suspend fun exportVersionToStream(nodeId: String, versionSeq: ULong, out: OutputStream) = mutex.withLock {
+        if (nodeId.isEmpty()) throw SsyncError.InvalidArgument("missing node id")
         vaultCall {
             vault.openNodeVersion(nodeId, versionSeq).use { reader ->
                 while (true) {
@@ -389,6 +626,9 @@ class VersionHistoryViewModel(
         }
     }
 
+    suspend fun exportVersionToStream(versionSeq: ULong, out: OutputStream) =
+        exportVersionToStream(_ui.value.subject.nodeId, versionSeq, out)
+
     /** Synchronously clears decrypted revision metadata and in-memory preview text from RAM. */
     fun wipe() {
         _ui.value = VersionHistoryUi(
@@ -397,18 +637,47 @@ class VersionHistoryViewModel(
     }
 
     override fun onCleared() {
-        wipe()
+        cancelAndWipe()
         super.onCleared()
     }
 
     private suspend fun handleErrorLocked(e: SsyncError) {
-        val error = e.forPage()
         if (e.isLocked()) {
             wipe()
-            _ui.update { it.copy(error = error) }
+            _ui.update { it.copy(error = e) }
         } else {
+            val error = e.forPage()
             _ui.update { it.copy(loading = false, restoring = false, error = error) }
         }
+    }
+}
+
+private fun decodeBoundedVersionImage(bytes: ByteArray): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val sample = calculateThumbSampleSize(bounds.outWidth, bounds.outHeight, VERSION_IMAGE_PREVIEW_MAX_SIDE)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}.getOrNull()
+
+internal suspend fun exportVersionToSafDocument(
+    nodeId: String,
+    versionSeq: ULong,
+    openWriteTruncate: () -> OutputStream?,
+    openWriteFallback: () -> OutputStream?,
+    deletePartialDocument: () -> Unit,
+    exportStream: suspend (String, ULong, OutputStream) -> Unit,
+) {
+    try {
+        if (nodeId.isEmpty()) throw SsyncError.InvalidArgument("missing node id")
+        val out = runCatching { openWriteTruncate() }.getOrNull()
+            ?: openWriteFallback()
+            ?: throw SsyncError.Io("Could not open destination document")
+        out.use { stream -> exportStream(nodeId, versionSeq, stream) }
+    } catch (t: Throwable) {
+        runCatching { deletePartialDocument() }
+        throw t
     }
 }
 
@@ -456,9 +725,36 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmPurge by remember { mutableStateOf<TrashItem?>(null) }
     var versionSubject by remember { mutableStateOf<VersionSubject?>(null) }
+    val trashListState = rememberLazyListState()
+    val deletedListState = rememberLazyListState()
+
+    val trashNearBottom by remember {
+        derivedStateOf {
+            val info = trashListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+        }
+    }
+    val deletedNearBottom by remember {
+        derivedStateOf {
+            val info = deletedListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+        }
+    }
 
     LaunchedEffect(vm) { vm.observe() }
     LaunchedEffect(ui.error) { ui.error?.let { appVm.onVaultError(it) } }
+    LaunchedEffect(trashNearBottom, ui.hasMoreTrash, ui.loadingMoreTrash, ui.loading, ui.tab) {
+        if (ui.tab == TrashTab.InTrash && trashNearBottom && ui.hasMoreTrash && !ui.loadingMoreTrash && !ui.loading) {
+            vm.loadMoreTrash()
+        }
+    }
+    LaunchedEffect(deletedNearBottom, ui.hasMoreDeleted, ui.loadingMoreDeleted, ui.loading, ui.tab) {
+        if (ui.tab == TrashTab.DeletedHistory && deletedNearBottom && ui.hasMoreDeleted && !ui.loadingMoreDeleted && !ui.loading) {
+            vm.loadMoreDeleted()
+        }
+    }
     DisposableEffect(vm) { onDispose { vm.wipe() } }
 
     if (confirmEmpty) {
@@ -513,6 +809,7 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
                 vm.launch { vm.load(clearError = false) }
             },
             onRestored = { vm.launch { vm.load(clearError = false) } },
+            appVm = appVm,
         )
     }
 
@@ -588,6 +885,7 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
                     } else {
                         LazyColumn(
                             Modifier.fillMaxSize(),
+                            state = trashListState,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -604,6 +902,19 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
                                     onPurge = { confirmPurge = item },
                                 )
                             }
+                            if (ui.hasMoreTrash) {
+                                item(key = "trash-load-more") {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        if (ui.loadingMoreTrash) {
+                                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            TextButton(onClick = { vm.launch { vm.loadMoreTrash() } }) {
+                                                Text(stringResource(R.string.load_more))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -612,14 +923,14 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
                     Column(Modifier.fillMaxSize()) {
                         OutlinedTextField(
                             value = ui.deletedQuery,
-                            onValueChange = { q -> vm.launch { vm.setDeletedQuery(q) } },
+                            onValueChange = vm::onDeletedQueryChanged,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (ui.deletedQuery.isNotEmpty()) {
-                                    IconButton(onClick = { vm.launch { vm.setDeletedQuery("") } }) {
+                                    IconButton(onClick = { vm.onDeletedQueryChanged("") }) {
                                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.clear))
                                     }
                                 }
@@ -640,6 +951,7 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
                         } else {
                             LazyColumn(
                                 Modifier.fillMaxSize(),
+                                state = deletedListState,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -649,6 +961,19 @@ fun TrashScreen(app: VaultApp, appVm: AppViewModel, nav: NavHostController) {
                                         maxLimit = ui.versionHistoryLimit,
                                         onVersions = { versionSubject = VersionSubject.fromDeletedNode(item) },
                                     )
+                                }
+                                if (ui.hasMoreDeleted) {
+                                    item(key = "deleted-load-more") {
+                                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            if (ui.loadingMoreDeleted) {
+                                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                TextButton(onClick = { vm.launch { vm.loadMoreDeleted() } }) {
+                                                    Text(stringResource(R.string.load_more))
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -806,31 +1131,48 @@ fun VersionHistorySheet(
     subject: VersionSubject,
     onDismiss: () -> Unit,
     onRestored: (Node) -> Unit = {},
+    appVm: AppViewModel? = null,
 ) {
     val admitted = LocalWindow.current.readers.owner
     val context = LocalContext.current
-    val vm = remember(subject.nodeId) { VersionHistoryViewModel(vault, subject) }
+    val vm = vm(key = "version-history-${subject.nodeId}") { VersionHistoryViewModel(vault, subject) }
     val ui by vm.ui.collectAsState()
     var pendingExportVersion by remember { mutableStateOf<NodeVersion?>(null) }
+    val capturedNodeId = subject.nodeId
 
     val exportDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val target = pendingExportVersion
         pendingExportVersion = null
         if (uri != null && target != null) {
+            val exportNodeId = target.nodeId.ifEmpty { capturedNodeId }
             app.command(admitted, WindowAction.Transfer) {
-                withContext(Dispatchers.IO) {
-                    val out = context.contentResolver.openOutputStream(uri)
-                        ?: throw SsyncError.Io("Could not open destination document")
-                    out.use { stream -> vm.exportVersionToStream(target.versionSeq, stream) }
+                try {
+                    withContext(Dispatchers.IO) {
+                        exportVersionToSafDocument(
+                            nodeId = exportNodeId,
+                            versionSeq = target.versionSeq,
+                            openWriteTruncate = { context.contentResolver.openOutputStream(uri, "wt") },
+                            openWriteFallback = { context.contentResolver.openOutputStream(uri) },
+                            deletePartialDocument = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+                            exportStream = vm::exportVersionToStream,
+                        )
+                    }
+                } catch (e: SsyncError) {
+                    if (e.isLocked()) appVm?.onVaultError(e)
+                    throw e
                 }
             }
         }
     }
 
-    LaunchedEffect(vm) { vm.load() }
-    DisposableEffect(vm) { onDispose { vm.wipe() } }
+    LaunchedEffect(vm, subject.nodeId) {
+        vm.bindSubject(subject)
+        vm.load()
+    }
+    LaunchedEffect(ui.error) { ui.error?.let { appVm?.onVaultError(it) } }
+    DisposableEffect(vm) { onDispose { vm.cancelAndWipe() } }
 
-    ModalBottomSheet(onDismissRequest = { vm.wipe(); onDismiss() }) {
+    ModalBottomSheet(onDismissRequest = { vm.cancelAndWipe(); onDismiss() }) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -876,7 +1218,7 @@ fun VersionHistorySheet(
             }
 
             ui.error?.let { err ->
-                ErrorLine(err, onRetry = { vm.launch { vm.load() } })
+                ErrorLine(err, onRetry = { vm.launchTracked { vm.load() } })
             }
 
             if (ui.loading) {
@@ -896,7 +1238,7 @@ fun VersionHistorySheet(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { vm.launch { vm.selectVersion(ver.versionSeq) } },
+                            .clickable { vm.launchTracked { vm.selectVersion(ver.versionSeq) } },
                         colors = CardDefaults.cardColors(
                             containerColor = if (isSelected) {
                                 MaterialTheme.colorScheme.secondaryContainer
@@ -970,6 +1312,30 @@ fun VersionHistorySheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        is VersionPreviewState.Image -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Image(
+                                    bitmap = preview.bitmap,
+                                    contentDescription = selected.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 96.dp, max = 240.dp)
+                                        .padding(8.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                )
+                            }
+                        }
+                        is VersionPreviewState.Error -> {
+                            ErrorLine(
+                                preview.error,
+                                onRetry = { vm.launchTracked { vm.selectVersion(selected.versionSeq) } },
+                            )
+                        }
                         is VersionPreviewState.Text -> {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -1016,8 +1382,9 @@ fun VersionHistorySheet(
                             OutlinedButton(
                                 onClick = {
                                     pendingExportVersion = selected
-                                    app.autoLock.allowExternalActivity()
-                                    exportDoc.launch(selected.name)
+                                    app.autoLock.launchExternalActivity {
+                                        exportDoc.launch(selected.name)
+                                    }
                                 },
                                 enabled = !ui.restoring,
                             ) {

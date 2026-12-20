@@ -26,6 +26,11 @@ class UploadFlow internal constructor(
     fun files(parentId: String, uris: List<Uri>) { if (uris.isNotEmpty()) start(parentId, uris, null, null) }
     fun tree(parentId: String, tree: Uri) = start(parentId, null, tree, null)
     fun localPaths(parentId: String, paths: List<java.io.File>) { if (paths.isNotEmpty()) start(parentId, null, null, paths) }
+    fun deviceSelection(parentId: String, uris: List<Uri>, paths: List<java.io.File>) {
+        if (uris.isNotEmpty() || paths.isNotEmpty()) {
+            start(parentId, uris.takeIf { it.isNotEmpty() }, null, paths.takeIf { it.isNotEmpty() })
+        }
+    }
 }
 
 /**
@@ -84,6 +89,8 @@ fun rememberUploadFlow(app: VaultApp, onQueued: () -> Unit = {}): UploadFlow {
                         io = Dispatchers.IO,
                         produce = {
                             when {
+                                !uris.isNullOrEmpty() && !localPaths.isNullOrEmpty() ->
+                                    manager.planUploadMixed(owner, parentId, uris, localPaths)
                                 localPaths != null -> manager.planUploadLocalPaths(owner, parentId, localPaths)
                                 tree != null -> manager.planUploadTree(owner, parentId, tree)
                                 else -> manager.planUploads(owner, parentId, uris.orEmpty())

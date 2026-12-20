@@ -36,6 +36,9 @@ public sealed class DaemonRequest
         "transfer_remove", "set_active_folder", "active_folder", "set_transfer_policy", "set_network_class",
         "transfer_policy_block", "gc_declare_pending", "gc_declare_retry", "gc_declare_forget",
         "gc_capabilities", "gc_declare_inspect_mismatch_v1", "gc_declare_recover_mismatch_v1",
+        "version_history_limit", "set_version_history_limit", "trash_nodes", "list_trash",
+        "restore_trash_nodes", "purge_trash_nodes", "empty_trash", "list_node_versions",
+        "list_deleted_nodes", "restore_node_version", "read_node_version_preview", "export_node_version",
     };
 }
 

@@ -931,7 +931,7 @@ public final class RealVaultClient: VaultClient, @unchecked Sendable {
     }
 
     public func listNodeVersions(id: String) async throws -> [VaultNodeVersion] {
-        try await run { try $0.listNodeVersions(id: id).map(VaultNodeVersion.init) }
+        try await run(on: .query) { try $0.listNodeVersions(id: id).map(VaultNodeVersion.init) }
     }
 
     public func deletedNodeCount(parentId: String?) async throws -> UInt64 {
@@ -941,7 +941,7 @@ public final class RealVaultClient: VaultClient, @unchecked Sendable {
     public func listDeletedNodes(
         parentId: String?, query: String?, offset: UInt32, limit: UInt32
     ) async throws -> [VaultDeletedNode] {
-        try await run { try $0.listDeletedNodes(parentId: parentId, query: query, offset: offset, limit: limit).map(VaultDeletedNode.init) }
+        try await run(on: .query) { try $0.listDeletedNodes(parentId: parentId, query: query, offset: offset, limit: limit).map(VaultDeletedNode.init) }
     }
 
     public func restoreNodeVersion(id: String, versionSeq: UInt64) async throws -> VaultNode {
@@ -949,14 +949,14 @@ public final class RealVaultClient: VaultClient, @unchecked Sendable {
     }
 
     public func openNodeVersion(id: String, versionSeq: UInt64) async throws -> any VaultByteReader {
-        try await run { FFIReader(inner: try $0.openNodeVersion(id: id, versionSeq: versionSeq)) }
+        try await run(on: .query) { FFIReader(inner: try $0.openNodeVersion(id: id, versionSeq: versionSeq)) }
     }
 
     public func readNodeVersionRange(id: String, versionSeq: UInt64, offset: UInt64, len: UInt32) async throws -> Data {
-        try await run { try $0.readNodeVersionRange(id: id, versionSeq: versionSeq, offset: offset, len: len) }
+        try await run(on: .query) { try $0.readNodeVersionRange(id: id, versionSeq: versionSeq, offset: offset, len: len) }
     }
 
     public func nodeVersionThumbnail(id: String, versionSeq: UInt64) async throws -> Data? {
-        try await run { try $0.nodeVersionThumbnail(id: id, versionSeq: versionSeq) }
+        try await run(on: .query) { try $0.nodeVersionThumbnail(id: id, versionSeq: versionSeq) }
     }
 }

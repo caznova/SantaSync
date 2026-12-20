@@ -174,4 +174,63 @@ struct TrashVersionHistoryViewModelTests {
         #expect(browser.deletedItems.isEmpty)
         #expect(browser.versionHistoryLimit == VersionHistoryLimits.defaultMaxVersions)
     }
+
+    @Test func loadMoreDeletedNodesUsesSearchedDeletedQueryNotUnappliedDraft() async throws {
+        let queriesSeen = Mutex<[(query: String?, offset: UInt32)]>([])
+        let transport = MockTransport { r in
+            switch r {
+            case .status:
+                return MockTransport.status("unlocked")
+            case .listDeletedNodes(_, let query, let offset, let limit):
+                queriesSeen.withLock { $0.append((query, offset)) }
+                let total = 150
+                let start = Int(offset)
+                let end = min(total, start + Int(limit))
+                let items = (start..<end).map { i in
+                    DeletedVaultNode(
+                        id: "del-\(i)",
+                        name: "report-\(i).pdf",
+                        kind: .file,
+                        size: 100,
+                        mtimeMs: 1_700_000_000_000,
+                        deletedSeq: UInt64(i + 1),
+                        deletedAtMs: 1_700_000_100_000,
+                        deviceName: "Mac",
+                        originalParentID: VaultNode.rootID,
+                        originalParentPath: "/",
+                        versionCount: 1
+                    )
+                }
+                let data = try JSONEncoder().encode(DeletedNodePage(items: items, total: UInt64(total)))
+                return String(decoding: data, as: UTF8.self)
+            default:
+                return MockTransport.defaultResult(r)
+            }
+        }
+        let prefs = AppPreferences(defaults: freshDefaults())
+        prefs.rememberWithTouchID = false
+        let vm = VaultViewModel(
+            transport: transport, sessionStore: MockSessionStore(), preferences: prefs, workspace: MockWorkspace())
+        let browser = VaultBrowserViewModel(vault: vm, localFreeBytes: { 10_000 })
+        browser.autoDownloadPins = false
+
+        await vm.start()
+        await browser.didUnlock()
+
+        browser.deletedSearchQuery = "  report  "
+        await browser.refreshDeletedNodes()
+        #expect(browser.searchedDeletedQuery == "report")
+        #expect(browser.deletedItems.count == 100)
+        #expect(browser.hasMoreDeleted)
+
+        // User edits text field without refreshing yet, then clicks Load More.
+        browser.deletedSearchQuery = "unsubmitted-draft"
+        await browser.loadMoreDeletedNodes()
+        #expect(browser.deletedItems.count == 150)
+
+        let calls = queriesSeen.withLock { $0 }
+        #expect(calls.count == 2)
+        #expect(calls[0].query == "report" && calls[0].offset == 0)
+        #expect(calls[1].query == "report" && calls[1].offset == 100)
+    }
 }

@@ -104,15 +104,35 @@ fn resolve_trash_targets(v: &Vault, targets: &[String]) -> Result<Vec<String>> {
             ids.push(target.clone());
             continue;
         }
-        let norm: String = target.trim_start_matches('/').nfc().collect();
-        let matched: Vec<_> = all_trash
-            .iter()
-            .filter(|item| item.node.display_name == norm || item.node.name == norm)
-            .collect();
+        let trimmed: String = target.trim_matches('/').nfc().collect();
+        ensure!(!trimmed.is_empty(), "trash item not found: {target}");
+        let matched: Vec<_> = if let Some((parent_part, leaf)) = trimmed.rsplit_once('/') {
+            let expected_parent = format!("/{parent_part}");
+            all_trash
+                .iter()
+                .filter(|item| {
+                    item.original_parent_path == expected_parent
+                        && (item.node.display_name == leaf || item.node.name == leaf)
+                })
+                .collect()
+        } else if target.starts_with('/') {
+            all_trash
+                .iter()
+                .filter(|item| {
+                    item.original_parent_path == "/"
+                        && (item.node.display_name == trimmed || item.node.name == trimmed)
+                })
+                .collect()
+        } else {
+            all_trash
+                .iter()
+                .filter(|item| item.node.display_name == trimmed || item.node.name == trimmed)
+                .collect()
+        };
         match matched.as_slice() {
             [one] => ids.push(one.node.id.clone()),
             [] => bail!("trash item not found: {target}"),
-            _ => bail!("ambiguous trash item name (specify 32-hex node ID): {target}"),
+            _ => bail!("ambiguous trash item name (specify 32-hex node ID or /path/name): {target}"),
         }
     }
     Ok(ids)
@@ -221,10 +241,7 @@ pub fn versions(v: &Vault, action: VersionsAction, ui: &Ui) -> Result<()> {
             Ok(())
         }
         VersionsAction::Deleted { parent, query } => {
-            let parent_id = match parent {
-                Some(p) => Some(resolve(v, &p)?.id),
-                None => None,
-            };
+            let (parent_id, deleted_parent_path) = resolve_deleted_parent_filter(v, parent)?;
             let mut out = BufWriter::new(io::stdout().lock());
             let mut offset = 0u32;
             loop {
@@ -234,6 +251,11 @@ pub fn versions(v: &Vault, action: VersionsAction, ui: &Ui) -> Result<()> {
                 }
                 offset += items.len() as u32;
                 for d in items {
+                    if let Some(ref expected_path) = deleted_parent_path
+                        && &d.original_parent_path != expected_path
+                    {
+                        continue;
+                    }
                     let kind = if d.kind == NodeKind::Dir { "dir" } else { "file" };
                     writeln!(
                         out,
@@ -279,6 +301,36 @@ pub fn versions(v: &Vault, action: VersionsAction, ui: &Ui) -> Result<()> {
     }
 }
 
+fn resolve_deleted_parent_filter(
+    v: &Vault,
+    parent: Option<String>,
+) -> Result<(Option<String>, Option<String>)> {
+    match parent {
+        None => Ok((None, None)),
+        Some(p) if is_hex32(&p) => Ok((Some(p), None)),
+        Some(p) => match resolve(v, &p) {
+            Ok(node) => Ok((Some(node.id), None)),
+            Err(_) => {
+                ensure!(
+                    p.starts_with('/'),
+                    "remote path must start with / or be a 32-hex ID"
+                );
+                let mut parts = Vec::new();
+                for part in p.split('/').filter(|s| !s.is_empty()) {
+                    ensure!(part != "." && part != "..", "invalid remote path component");
+                    parts.push(part.nfc().collect::<String>());
+                }
+                let norm_path = if parts.is_empty() {
+                    "/".to_owned()
+                } else {
+                    format!("/{}", parts.join("/"))
+                };
+                Ok((None, Some(norm_path)))
+            }
+        },
+    }
+}
+
 fn export_version_path(
     v: &Vault,
     target: &str,
@@ -296,4 +348,95 @@ fn export_version_path(
         ui.field(&local_path.display().to_string())
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssync_core::{ByteSource, CancelToken, ConflictPolicy, TransferProgress, UploadRequest};
+    use ssync_net::MemoryRemote;
+
+    struct MemBytes(Vec<u8>);
+    impl ByteSource for MemBytes {
+        fn len(&self) -> ssync_core::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+        fn read(&self, offset: u64, len: u32) -> ssync_core::Result<Vec<u8>> {
+            let s = (offset as usize).min(self.0.len());
+            let e = s.saturating_add(len as usize).min(self.0.len());
+            Ok(self.0[s..e].to_vec())
+        }
+    }
+    struct Noop;
+    impl TransferProgress for Noop {
+        fn on_progress(&self, _: u64, _: u64) {}
+    }
+
+    fn put_file(v: &Vault, parent: &str, name: &str, data: &[u8]) -> Node {
+        v.upload_stream(
+            UploadRequest {
+                parent_id: parent.to_owned(),
+                name: name.to_owned(),
+                mime: "text/plain".into(),
+                size: data.len() as u64,
+                mtime_ms: 1000,
+                taken_at_ms: 0,
+                width: 0,
+                height: 0,
+                duration_ms: 0,
+                thumb: None,
+                conflict_policy: ConflictPolicy::Overwrite,
+            },
+            &MemBytes(data.to_vec()),
+            &Noop,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .node
+    }
+
+    #[test]
+    fn trash_target_resolution_disambiguates_paths_and_deleted_parent_accepts_purged_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().display().to_string();
+        let v = Vault::open_with_remote(p.clone(), p, Box::new(MemoryRemote::new())).unwrap();
+        v.create_vault("memory".into(), "tok".into(), "CLI".into(), "pw".into())
+            .unwrap();
+
+        let dir_a = v.create_folder(ROOT_ID.into(), "Alpha".into()).unwrap();
+        let dir_b = v.create_folder(ROOT_ID.into(), "Beta".into()).unwrap();
+        let f_a = put_file(&v, &dir_a.id, "dup.txt", b"a");
+        let f_b = put_file(&v, &dir_b.id, "dup.txt", b"b");
+        let f_only = put_file(&v, &dir_a.id, "unique.txt", b"u");
+        v.trash_nodes(vec![f_a.id.clone(), f_b.id.clone(), f_only.id.clone()])
+            .unwrap();
+
+        // Bare name works when unique, errors when ambiguous.
+        assert_eq!(
+            resolve_trash_targets(&v, &["unique.txt".into()]).unwrap(),
+            vec![f_only.id.clone()]
+        );
+        assert!(resolve_trash_targets(&v, &["dup.txt".into()]).is_err());
+
+        // Root-anchored `/unique.txt` must NOT match `/Alpha/unique.txt`.
+        assert!(resolve_trash_targets(&v, &["/unique.txt".into()]).is_err());
+
+        // Full `/Parent/Name` disambiguates same-named trash items cleanly.
+        assert_eq!(
+            resolve_trash_targets(&v, &["/Alpha/dup.txt".into(), "/Beta/dup.txt".into()]).unwrap(),
+            vec![f_a.id, f_b.id]
+        );
+
+        // Live folder resolves to `parent_id`, while a purged folder path resolves to `deleted_parent_path`.
+        assert_eq!(
+            resolve_deleted_parent_filter(&v, Some("/Alpha".into())).unwrap(),
+            (Some(dir_a.id.clone()), None)
+        );
+        v.delete_nodes(vec![dir_a.id]).unwrap();
+        assert_eq!(
+            resolve_deleted_parent_filter(&v, Some("/Alpha/".into())).unwrap(),
+            (None, Some("/Alpha".into()))
+        );
+        assert!(resolve_deleted_parent_filter(&v, Some("relative/path".into())).is_err());
+    }
 }

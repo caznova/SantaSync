@@ -1140,11 +1140,25 @@ impl Vault {
             &request,
             |g| g.cursor(),
             |disk, cursor, stop| {
-                let count: u64 = disk.db.query_row(
-                    "SELECT count(*) FROM (SELECT blob FROM chunks UNION SELECT thumb FROM nodes WHERE thumb IS NOT NULL)",
-                    [],
-                    |r| r.get(0),
-                )?;
+                let count: u64 = if crate::history::has_version_blobs_table(&disk.db)? {
+                    disk.db.query_row(
+                        "SELECT count(*) FROM (
+                             SELECT blob FROM chunks
+                             UNION
+                             SELECT thumb FROM nodes WHERE thumb IS NOT NULL
+                             UNION
+                             SELECT blob FROM version_blobs
+                         )",
+                        [],
+                        |r| r.get(0),
+                    )?
+                } else {
+                    disk.db.query_row(
+                        "SELECT count(*) FROM (SELECT blob FROM chunks UNION SELECT thumb FROM nodes WHERE thumb IS NOT NULL)",
+                        [],
+                        |r| r.get(0),
+                    )?
+                };
                 crate::work::check(stop)?;
                 Ok(GcLivePreview {
                     live_ids: count,
@@ -1943,6 +1957,11 @@ impl Vault {
                 let mut idx = 0i64;
                 let mut last: Option<Vec<u8>> = None;
                 let mut rows = tx.prepare_cached("INSERT INTO gc_rows(idx,id) VALUES(?,?)")?;
+                let live_page_sql = if crate::history::has_version_blobs_table(&disk.db)? {
+                    GC_LIVE_PAGE_WITH_HISTORY
+                } else {
+                    GC_LIVE_PAGE
+                };
                 loop {
                     crate::work::check(stop)?;
                     cancelled()?;
@@ -1951,7 +1970,7 @@ impl Vault {
                     // duplicates removed by the UNION itself.
                     let page: Vec<Vec<u8>> = disk
                         .db
-                        .prepare_cached(GC_LIVE_PAGE)?
+                        .prepare_cached(live_page_sql)?
                         .query_map(
                             params![last.as_deref().unwrap_or(&[]), GC_PAGE_IDS as i64],
                             |r| r.get::<_, Vec<u8>>(0),
@@ -2005,6 +2024,14 @@ const GC_LIVE_PAGE: &str = "SELECT id FROM (
          SELECT blob AS id FROM chunks WHERE blob > ?1
          UNION
          SELECT thumb AS id FROM nodes WHERE thumb IS NOT NULL AND thumb > ?1
+     ) ORDER BY id LIMIT ?2";
+
+const GC_LIVE_PAGE_WITH_HISTORY: &str = "SELECT id FROM (
+         SELECT blob AS id FROM chunks WHERE blob > ?1
+         UNION
+         SELECT thumb AS id FROM nodes WHERE thumb IS NOT NULL AND thumb > ?1
+         UNION
+         SELECT blob AS id FROM version_blobs WHERE blob > ?1
      ) ORDER BY id LIMIT ?2";
 
 /// A configuration incarnation is stored in the same transaction as settings.

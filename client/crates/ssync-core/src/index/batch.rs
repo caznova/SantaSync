@@ -154,9 +154,9 @@ pub(super) fn create(
     ))?
     .execute([])?;
     db.prepare_cached("INSERT INTO chunks(node,idx,blob,plain_len) SELECT node,idx,blob,plain_len FROM incoming_chunks")?.execute([])?;
-    let mut dup = db.prepare_cached("SELECT DISTINCT parent,name FROM incoming AS s WHERE EXISTS(
-        SELECT 1 FROM nodes AS n WHERE n.removed=0 AND n.parent=s.parent AND n.name=s.name AND n.id!=s.id)")?;
-    for group in dup.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+    let mut dup = db.prepare_cached("SELECT DISTINCT parent,name FROM incoming AS s WHERE s.id!=?1 AND EXISTS(
+        SELECT 1 FROM nodes AS n WHERE n.removed=0 AND n.parent=s.parent AND n.name=s.name AND n.id!=s.id AND n.id!=?1)")?;
+    for group in dup.query_map([trash], |r| Ok((r.get(0)?, r.get(1)?)))? {
         store.dirty_names.insert(group?);
     }
     db.execute_batch("DELETE FROM incoming; DELETE FROM incoming_chunks;")?;

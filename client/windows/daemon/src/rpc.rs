@@ -5,6 +5,8 @@ mod browse;
 #[path = "../../../macos/daemon/src/rpc/durable.rs"]
 pub(crate) mod durable;
 mod files;
+#[path = "../../../macos/daemon/src/rpc/history.rs"]
+mod history;
 mod maintenance;
 #[path = "../../../macos/daemon/src/rpc/managed.rs"]
 mod managed;
@@ -158,8 +160,8 @@ fn state(v: &Vault) -> &'static str {
         VaultState::Unlocked => "unlocked",
     }
 }
-fn storage(v: &Vault) -> Result<Value> {
-    let t = v.storage_stats()?;
+fn storage(s: &State) -> Result<Value> {
+    let t = s.vault.storage_stats()?;
     Ok(
         json!({"pinned_bytes":t.pinned_bytes,"cache_bytes":t.cache_bytes,"thumb_bytes":t.thumb_bytes,"index_bytes":t.index_bytes}),
     )
@@ -251,7 +253,7 @@ impl Daemon {
         self.events.reset(
             json!({"vault_state":state(&self.state.vault),"server_url":null,
             "device_name":null,"head_seq":0,"pending_uploads":0,"syncing":false,
-            "pin_count":null,"storage":null,"mounted":false,"mount_path":null,"mount_mode":null}),
+            "pin_count":null,"trash_count":null,"storage":null,"mounted":false,"mount_path":null,"mount_mode":null}),
             false,
         );
         Ok(locked?)
@@ -316,7 +318,7 @@ impl Daemon {
         }
         ready?;
         if !self.events.initialize_unlocked(json!({"vault_state":"unlocked","server_url":c.url,
-            "device_name":c.device,"head_seq":c.head,"pin_count":v.pin_count()?,"storage":storage(v)?,
+            "device_name":c.device,"head_seq":c.head,"pin_count":v.pin_count()?,"trash_count":v.trash_count()?,"storage":storage(&self.state)?,
             "space_reserve_bytes":self.reserve.load(Ordering::Relaxed),"free_bytes":ssync_win32::free_bytes(&self.state.dir).ok()})) {
             return Err(SsyncError::Cancelled.into());
         }
@@ -327,8 +329,13 @@ impl Daemon {
         let mut out = self.events.status();
         out["vault_state"] = json!(state(&self.state.vault));
         if out["vault_state"] == "unlocked" {
-            out["storage"] = storage(&self.state.vault)?;
+            out["storage"] = storage(&self.state)?;
             out["pin_count"] = json!(self.state.vault.pin_count()?);
+            out["trash_count"] = json!(self.state.vault.trash_count()?);
+        } else {
+            out["storage"] = Value::Null;
+            out["pin_count"] = Value::Null;
+            out["trash_count"] = Value::Null;
         }
         #[cfg(windows)]
         if let Some(vfs) = &self.session.lock().unwrap().vfs {
@@ -674,6 +681,41 @@ impl Daemon {
             | "set_transfer_policy"
             | "set_network_class"
             | "transfer_policy_block" => durable::call(self, method, p),
+            "version_history_limit" => self.version_history_limit(),
+            "set_version_history_limit" => self.set_version_history_limit(p),
+            "trash_nodes" => self.trash_nodes(p),
+            "list_trash" => {
+                self.unlocked()?;
+                history::list_trash(v, p)
+            }
+            "restore_trash_nodes" => self.restore_trash_nodes(p),
+            "purge_trash_nodes" => self.purge_trash_nodes(p),
+            "empty_trash" => self.empty_trash(),
+            "list_node_versions" => {
+                self.unlocked()?;
+                history::list_node_versions(v, p)
+            }
+            "list_deleted_nodes" => {
+                self.unlocked()?;
+                history::list_deleted_nodes(v, p)
+            }
+            "restore_node_version" => self.restore_node_version(p),
+            "read_node_version_preview" => {
+                self.unlocked()?;
+                history::read_node_version_preview(v, p)
+            }
+            "export_node_version" => {
+                self.unlocked()?;
+                let id = take(p, "id")?;
+                let version_seq = browse::number(p, "version_seq", None)?;
+                let dest = files::local_path(&take(p, "dest_path")?)?;
+                v.export_node_version(
+                    id,
+                    version_seq,
+                    dest.to_str().ok_or_else(invalid)?.to_owned(),
+                )?;
+                Ok(json!({"ok":true}))
+            }
             "list_children" => browse::children(v, p),
             "get_node" => Ok(browse::node(v.get_node(take(p, "id")?)?)),
             "ancestors" => browse::ancestors(v, p),
@@ -684,9 +726,11 @@ impl Daemon {
             "read_file_preview" => browse::preview(v, p),
             "read_file_range" => browse::range(v, p),
             "export_file" => {
+                let id = take(p, "id")?;
+                let dest = files::local_path(&take(p, "dest_path")?)?;
                 v.export_file_interruptible(
-                    take(p, "id")?,
-                    take(p, "dest_path")?,
+                    id,
+                    dest.to_str().ok_or_else(invalid)?.to_owned(),
                     self.transport(),
                 )?;
                 Ok(json!({"ok":true}))
@@ -700,7 +744,7 @@ impl Daemon {
                         .ok_or_else(invalid)?,
                 )?;
                 self.events
-                    .update(json!({"pin_count":v.pin_count()?,"storage":storage(v)?}));
+                    .update(json!({"pin_count":v.pin_count()?,"storage":storage(&self.state)?}));
                 Ok(browse::node(v.get_node(id)?))
             }
             "list_pins" => browse::pins(v, p),
@@ -711,7 +755,7 @@ impl Daemon {
                     "remaining_bytes":r.remaining_bytes,"remaining_files":r.remaining_files,"failed_files":r.failed_files,"done":r.done}),
                 )
             }
-            "storage_stats" => storage(v),
+            "storage_stats" => storage(&self.state),
             "clear_cache" => Ok(json!({"freed_bytes":v.clear_cache()?})),
             "evict_cache" => {
                 Ok(json!({"freed_bytes":v.evict_cache(browse::number(p,"bytes_to_free",None)?)?}))
@@ -733,13 +777,22 @@ impl Daemon {
         }
     }
 
-    fn catalog_changed(&self) -> Result<u64> {
+    pub(crate) fn catalog_changed(&self) -> Result<u64> {
         let head = self.state.head()?;
         self.events.synced(&ssync_core::SyncResult {
             head_seq: head,
             changed: true,
             ..Default::default()
         });
+        let v = &self.state.vault;
+        if let (Ok(pins), Ok(trash), Ok(st)) = (v.pin_count(), v.trash_count(), storage(&self.state))
+        {
+            self.events.update_unlocked(json!({
+                "pin_count": pins,
+                "trash_count": trash,
+                "storage": st,
+            }));
+        }
         Ok(head)
     }
 
@@ -804,8 +857,13 @@ impl Daemon {
                 self.state.vault.clone(),
                 overlay,
             )));
-            let mount = crate::winfsp::Mount::start(vfs.clone(), path, stop.clone())
-                .map_err(|_| Code("mount_failed"))?;
+            let mount = crate::winfsp::Mount::start(
+                vfs.clone(),
+                path,
+                stop.clone(),
+                self.events.clone(),
+            )
+            .map_err(|_| Code("mount_failed"))?;
             let thread = crate::winfsp::spawn_flush(
                 vfs.clone(),
                 self.state.clone(),

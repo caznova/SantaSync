@@ -124,6 +124,25 @@ public struct VaultStoragePaths: Sendable, Hashable {
     public static func prepareInstance(_ slotID: String) async throws -> VaultStoragePaths {
         try await BlockingIO.cleanup.run { try forInstance(slotID) }
     }
+    /// Removes the isolated container directories (`sSync-instances/<slotID>` and `ssync-instances/<slotID>`)
+    /// for a cancelled or forgotten non-default host instance slot after its handle has been evicted.
+    public static func removeInstanceDirectories(
+        _ slotID: String,
+        applicationSupport: URL? = nil,
+        temporary: URL? = nil
+    ) async {
+        guard VaultInstanceSlot.isValidSlotID(slotID), slotID != VaultInstanceSlot.defaultID else { return }
+        _ = try? await BlockingIO.cleanup.run {
+            let fm = FileManager.default
+            if let support = applicationSupport ?? (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)) {
+                let instanceSupport = support.appendingPathComponent("sSync-instances").appendingPathComponent(slotID)
+                try? fm.removeItem(at: instanceSupport)
+            }
+            let tempRoot = temporary ?? fm.temporaryDirectory
+            let instanceTemp = tempRoot.appendingPathComponent("ssync-instances").appendingPathComponent(slotID)
+            try? fm.removeItem(at: instanceTemp)
+        }
+    }
     public var hasUnsupportedMetadata: Bool { staging.hasUnsupportedMetadata || exportStaging.hasUnsupportedMetadata }
     public var hasAmbiguousExportPublishes: Bool { exportStaging.hasAmbiguousPublishes }
     /// After checking Files, acknowledge only interrupted renames whose pinned private directory is empty.

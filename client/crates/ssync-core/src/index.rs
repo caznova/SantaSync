@@ -207,12 +207,16 @@ impl NodeStore for Store<'_> {
             covered,
             source,
         )?;
+        let trash = crate::history::trash_root_id();
         const DUPLICATE: &str =
-            "SELECT EXISTS(SELECT 1 FROM nodes WHERE removed=0 AND parent=? AND name=? AND id!=?)";
+            "SELECT EXISTS(SELECT 1 FROM nodes WHERE removed=0 AND parent=?1 AND name=?2 AND id!=?3 AND id!=?4)";
         if !n.removed
+            && n.id != trash
             && db
                 .prepare_cached(DUPLICATE)?
-                .query_row(params![n.parent_id, n.name, n.id], |r| r.get::<_, bool>(0))?
+                .query_row(params![n.parent_id, n.name, n.id, trash], |r| {
+                    r.get::<_, bool>(0)
+                })?
         {
             self.dirty_names.insert((n.parent_id, n.name));
         }
@@ -295,11 +299,12 @@ fn write_chunks(stmt: &mut rusqlite::Statement<'_>, node: &Id, file: &FileInfo) 
     Ok(())
 }
 fn rank_names(db: &Connection, groups: HashSet<(Id, String)>) -> Result<()> {
+    let trash = crate::history::trash_root_id();
     let mut rank = db.prepare_cached("WITH ranked AS MATERIALIZED (
-        SELECT id,name,row_number() OVER (ORDER BY created,id) AS rank FROM nodes WHERE removed=0 AND parent=? AND name=?
+        SELECT id,name,row_number() OVER (ORDER BY created,id) AS rank FROM nodes WHERE removed=0 AND parent=?1 AND name=?2 AND id!=?3
     ) UPDATE nodes AS n SET display=CASE WHEN r.rank=1 THEN r.name ELSE r.name||' ('||r.rank||')' END FROM ranked r WHERE r.id=n.id")?;
     for (parent, name) in groups {
-        rank.execute(params![parent, name])?;
+        rank.execute(params![parent, name, trash])?;
     }
     Ok(())
 }

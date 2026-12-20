@@ -29,6 +29,7 @@ public sealed record DaemonStatus
     public ulong? FreeBytes { get; init; }
     public ulong? SpaceReserveBytes { get; init; }
     public ulong? PinCount { get; init; }
+    public ulong? TrashCount { get; init; }
     public string? MountMode { get; init; }
     public bool ReadOnly { get; init; }
 }
@@ -75,14 +76,57 @@ public sealed record VaultNode
             return DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime.ToString("D");
         }
     }
-    public string TypeGlyph => IsDir ? "\uE8B7" : IsImage ? "\uEB9F" : IsVideo ? "\uE714" : IsAudio ? "\uE8D6" : "\uE8A5";
+    public string TypeGlyph => IsDir ? "\uE8B7" : IsImage ? "\uEB9F" : IsVideo ? "\uE714" : IsAudio ? "\uE8D6" : IsPdf ? "\uEA90" : IsArchive ? "\uF012" : IsText ? "\uE943" : "\uE8A5";
     public string Title => string.IsNullOrEmpty(DisplayName) ? Name : DisplayName!;
     public string Extension => Path.GetExtension(Title).TrimStart('.').ToLowerInvariant();
-    public bool IsImage => Mime?.StartsWith("image/") == true || Extension is "jpg" or "jpeg" or "png" or "gif" or "bmp" or "webp" or "heic" or "tif" or "tiff";
-    public bool IsVideo => Mime?.StartsWith("video/") == true || Extension is "mp4" or "mov" or "m4v" or "mkv" or "avi" or "wmv";
-    public bool IsAudio => Mime?.StartsWith("audio/") == true || Extension is "mp3" or "m4a" or "aac" or "wav" or "flac" or "wma";
+    public bool IsImage => Mime?.StartsWith("image/") == true || Extension is "jpg" or "jpeg" or "png" or "gif" or "bmp" or "webp" or "heic" or "heif" or "avif" or "tif" or "tiff" or "ico" or "dng";
+    public bool IsVideo => Mime?.StartsWith("video/") == true || Extension is "mp4" or "mov" or "m4v" or "mkv" or "avi" or "wmv" or "webm";
+    public bool IsAudio => Mime?.StartsWith("audio/") == true || Extension is "mp3" or "m4a" or "aac" or "wav" or "flac" or "wma" or "ogg" or "opus";
     public bool IsPdf => Mime == "application/pdf" || Extension == "pdf";
+    public bool IsArchive => Mime is "application/zip" or "application/x-tar" or "application/gzip" || Extension is "zip" or "rar" or "7z" or "tar" or "gz" or "tgz";
     public bool IsText => Mime?.StartsWith("text/") == true || Extension is "txt" or "md" or "json" or "csv" or "log" or "xml" or "yaml" or "yml" or "cs" or "rs" or "swift" or "kt" or "py" or "js" or "ts" or "html" or "css" or "ini" or "toml";
+
+    public string KindLabel => IsDir ? "Folder"
+        : IsImage ? "Image"
+        : IsVideo ? "Video"
+        : IsAudio ? "Audio"
+        : IsPdf ? "PDF"
+        : IsArchive ? "Archive"
+        : IsText ? (Extension.Length > 0 ? Extension.ToUpperInvariant() + " Text" : "Text")
+        : Extension.Length > 0 ? Extension.ToUpperInvariant() + " File" : "File";
+
+    public string FormattedSize => IsDir ? "—" : VaultBrowserViewModel.FormatBytes(Size);
+    public string ModifiedDisplay => TrashItem.FormatTimestamp(MtimeMs);
+    public string SubtitleSummary => IsDir ? $"Folder · {ModifiedDisplay}" : $"{FormattedSize} · {KindLabel}";
+
+    public string CategoryAccentHex => IsDir ? "#D97706"
+        : IsImage ? "#7C3AED"
+        : IsVideo ? "#DB2777"
+        : IsAudio ? "#0891B2"
+        : IsPdf ? "#DC2626"
+        : IsArchive ? "#EA580C"
+        : IsText ? "#2563EB"
+        : "#475569";
+
+    public string CategoryTintHex => IsDir ? "#22F59E0B"
+        : IsImage ? "#228B5CF6"
+        : IsVideo ? "#22EC4899"
+        : IsAudio ? "#2206B6D4"
+        : IsPdf ? "#22EF4444"
+        : IsArchive ? "#22F97316"
+        : IsText ? "#223B82F6"
+        : "#2264748B";
+
+    public bool IsPinned => !string.IsNullOrEmpty(Pin) && Pin != "none" && Pin != "false";
+    public bool IsLocalAvailable => !string.IsNullOrEmpty(Local) && Local != "none" && Local != "false" && Local != "remote";
+    public string PinBadge => IsPinned ? "Pinned" : "";
+    public string LocalBadge => Local switch
+    {
+        "pinned" or "full" or "local" or "cached" => "Available Offline",
+        "partial" => "Partial",
+        _ when !string.IsNullOrEmpty(Local) && Local != "none" && Local != "remote" => Local!,
+        _ => "",
+    };
 }
 
 public sealed record NodePage(List<VaultNode> Items, ulong Total);
@@ -90,7 +134,13 @@ public sealed record NodeList(List<VaultNode> Items);
 public sealed record ThumbnailResult(string? DataB64);
 public sealed record FilePreviewResult(string DataB64 = "", ulong Size = 0, string Mime = "", bool Truncated = false);
 public sealed record FileRangeResult(string DataB64 = "", ulong Offset = 0, ulong Size = 0, string Mime = "", bool Eof = false);
-public sealed record PinInfo(VaultNode Node, ulong FileCount = 0, ulong TotalBytes = 0, ulong LocalFileCount = 0, ulong LocalBytes = 0);
+public sealed record PinInfo(VaultNode Node, ulong FileCount = 0, ulong TotalBytes = 0, ulong LocalFileCount = 0, ulong LocalBytes = 0)
+{
+    public string FormattedTotalBytes => VaultBrowserViewModel.FormatBytes(TotalBytes);
+    public string FormattedLocalBytes => VaultBrowserViewModel.FormatBytes(LocalBytes);
+    public string SyncRatioDisplay => Node.IsDir ? $"{LocalFileCount} / {FileCount} files" : (LocalFileCount > 0 || LocalBytes >= TotalBytes && TotalBytes > 0 ? "Ready offline" : "Pending download");
+    public double ProgressFraction => TotalBytes > 0 ? Math.Clamp((double)LocalBytes / TotalBytes, 0.0, 1.0) : (LocalFileCount >= FileCount && FileCount > 0 ? 1.0 : 0.0);
+}
 public sealed record PinPage(List<PinInfo> Items, ulong Total);
 public sealed record PinProgress(ulong DownloadedBytes = 0, ulong? StoredBytes = null, ulong RemainingBytes = 0, ulong RemainingFiles = 0, ulong FailedFiles = 0, bool Done = false);
 public sealed record EvictCacheResult(ulong FreedBytes = 0);
@@ -99,7 +149,14 @@ public sealed record UploadConflictCheckResult(string? ParentId = null, ulong To
 public sealed record UploadFileResult(string JobId = "", string Status = "", VaultNode? Node = null, ulong HeadSeq = 0);
 public sealed record UploadProgress(string JobId = "", string Phase = "", ulong FilesDone = 0, ulong FilesTotal = 0, ulong BytesDone = 0, ulong BytesTotal = 0, ulong BytesPerSecond = 0);
 public sealed record MountChanged(bool Mounted = false, string? MountPath = null, string? MountMode = null);
-public sealed record DurableTransferJob(ulong Id = 0, string State = "", string ParentId = "", string Name = "", ulong Size = 0, ulong BytesDone = 0, string? NodeId = null, string? Error = null);
+public sealed record DurableTransferJob(ulong Id = 0, string State = "", string ParentId = "", string Name = "", ulong Size = 0, ulong BytesDone = 0, string? NodeId = null, string? Error = null)
+{
+    public string FormattedSize => VaultBrowserViewModel.FormatBytes(Size);
+    public string FormattedDone => VaultBrowserViewModel.FormatBytes(BytesDone);
+    public string ProgressSummary => Size > 0 ? $"{FormattedDone} / {FormattedSize}" : FormattedDone;
+    public double ProgressFraction => Size > 0 ? Math.Clamp((double)BytesDone / Size, 0.0, 1.0) : (State == "done" ? 1.0 : 0.0);
+    public string StateBadge => State.Length == 0 ? "Queued" : char.ToUpperInvariant(State[0]) + State[1..];
+}
 public sealed record DurableTransferList(List<DurableTransferJob> Jobs);
 public sealed record DurableTransferProgress(ulong Id = 0, ulong BytesDone = 0, ulong BytesTotal = 0);
 public sealed record TransferWindow(ushort StartMinute, ushort EndMinute)
@@ -109,3 +166,69 @@ public sealed record TransferWindow(ushort StartMinute, ushort EndMinute)
 public sealed record GcPendingSnapshot(string Scope, string Generation, string Manifest, string RequestId, ulong Head);
 public sealed record GcDeclarePendingResult(GcPendingSnapshot? Pending);
 public sealed record GcMismatchedRecord(string Scope, string Generation, string Manifest, string RequestId, ulong Head, string Fingerprint, string RecordedVaultEtag, string CurrentVaultEtag, string Confirmation);
+
+public sealed record VersionHistoryLimitResult(uint MaxVersions = 5);
+public sealed record TrashNodesResult(ulong TrashedCount = 0, ulong HeadSeq = 0);
+public sealed record RestoreTrashNodesResult(List<VaultNode> Items, ulong HeadSeq = 0);
+public sealed record PurgeTrashNodesResult(ulong PurgedCount = 0, ulong HeadSeq = 0);
+public sealed record EmptyTrashResult(ulong EmptiedCount = 0, ulong HeadSeq = 0);
+
+public sealed record TrashItem(VaultNode Node, string OriginalParentId = "", string OriginalParentPath = "/", ulong TrashedSeq = 0, long TrashedAtMs = 0)
+{
+    public string Title => Node.Title;
+    public string FormattedSize => Node.FormattedSize;
+    public string KindLabel => Node.KindLabel;
+    public string TrashedAtDisplay => FormatTimestamp(TrashedAtMs);
+    internal static string FormatTimestamp(long ms) =>
+        ms is > 0 and <= 253402300799999 ? DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime.ToString("g") : "—";
+}
+
+public sealed record TrashPage(List<TrashItem> Items, ulong Total);
+
+public sealed record VaultNodeVersion(
+    string NodeId = "",
+    ulong VersionSeq = 0,
+    ulong SourceSeq = 0,
+    string SourceOp = "",
+    string Name = "",
+    string ParentId = "",
+    string ParentPath = "/",
+    string Kind = "file",
+    ulong Size = 0,
+    long MtimeMs = 0,
+    long CreatedAtMs = 0,
+    string DeviceName = "",
+    string? ContentHashHex = null,
+    bool HasThumb = false,
+    bool IsCurrentHead = false,
+    string Lifecycle = "live")
+{
+    public bool IsDir => Kind == "dir";
+    public string FormattedSize => IsDir ? "—" : VaultBrowserViewModel.FormatBytes(Size);
+    public string StatusBadge => IsCurrentHead ? "Current (Head)" : Lifecycle == "trashed" ? "In Trash" : Lifecycle == "purged" ? "Deleted" : $"v{VersionSeq}";
+    public string TimestampDisplay => TrashItem.FormatTimestamp(CreatedAtMs > 0 ? CreatedAtMs : MtimeMs);
+}
+
+public sealed record NodeVersionList(List<VaultNodeVersion> Items, uint MaxVersions = 5);
+
+public sealed record DeletedVaultNode(
+    string Id = "",
+    string Name = "",
+    string Kind = "file",
+    ulong Size = 0,
+    long MtimeMs = 0,
+    ulong DeletedSeq = 0,
+    long DeletedAtMs = 0,
+    string DeviceName = "",
+    string OriginalParentId = "",
+    string OriginalParentPath = "/",
+    uint VersionCount = 0)
+{
+    public bool IsDir => Kind == "dir";
+    public string TypeGlyph => IsDir ? "\uE8B7" : "\uE8A5";
+    public string KindLabel => IsDir ? "Folder" : "File";
+    public string FormattedSize => IsDir ? "—" : VaultBrowserViewModel.FormatBytes(Size);
+    public string DeletedAtDisplay => TrashItem.FormatTimestamp(DeletedAtMs > 0 ? DeletedAtMs : MtimeMs);
+}
+
+public sealed record DeletedNodePage(List<DeletedVaultNode> Items, ulong Total);

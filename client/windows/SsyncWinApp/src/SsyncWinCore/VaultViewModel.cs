@@ -19,6 +19,7 @@ public sealed class VaultViewModel : ObservableObject
         Preferences = prefs;
         _keyStore = keyStore;
         _client.EventReceived += OnEvent;
+        _client.TransportTerminated += _ => ClearPendingRecoveryKey();
     }
 
     private AppScreen _screen = AppScreen.Setup;
@@ -58,9 +59,20 @@ public sealed class VaultViewModel : ObservableObject
             {
                 case "state_changed":
                     var next = e.As<DaemonStatus>();
+                    if (next.VaultState != "unlocked") ClearPendingRecoveryKey();
                     Apply(next.VaultState == "unlocked" && Status is { VaultState: "unlocked" } previous
-                        ? next with { MountPath = next.Mounted ? next.MountPath ?? previous.MountPath : null, ServerUrl = next.ServerUrl ?? previous.ServerUrl,
-                            Storage = next.Storage ?? previous.Storage, FreeBytes = next.FreeBytes ?? previous.FreeBytes, SpaceReserveBytes = next.SpaceReserveBytes ?? previous.SpaceReserveBytes }
+                        ? next with
+                        {
+                            MountPath = next.Mounted ? next.MountPath ?? previous.MountPath : null,
+                            MountMode = next.Mounted ? next.MountMode ?? previous.MountMode : null,
+                            ServerUrl = next.ServerUrl ?? previous.ServerUrl,
+                            DeviceName = next.DeviceName ?? previous.DeviceName,
+                            PinCount = next.PinCount ?? previous.PinCount,
+                            TrashCount = next.TrashCount ?? previous.TrashCount,
+                            Storage = next.Storage ?? previous.Storage,
+                            FreeBytes = next.FreeBytes ?? previous.FreeBytes,
+                            SpaceReserveBytes = next.SpaceReserveBytes ?? previous.SpaceReserveBytes,
+                        }
                         : next);
                     break;
                 case "upload_progress": Upload = e.As<UploadProgress>(); break;
@@ -94,6 +106,7 @@ public sealed class VaultViewModel : ObservableObject
         DaemonErrorCodes.AlreadyMounted => "The vault is already mounted.",
         DaemonErrorCodes.Locked => "The vault is locked.",
         DaemonErrorCodes.UploadBusy => "The server is busy. Uploads will retry shortly.",
+        DaemonErrorCodes.RateLimited => "Too many requests. Please wait a moment and try again.",
         DaemonErrorCodes.PolicyBlocked => "Transfers are paused by your transfer policy.",
         DaemonErrorCodes.Transport => "The background helper stopped. Restart Ssync.",
         _ => "Something went wrong. Please try again.",
@@ -237,6 +250,7 @@ public sealed class VaultViewModel : ObservableObject
     public async Task LockAsync(bool requirePassword = false)
     {
         Locked?.Invoke();
+        ClearPendingRecoveryKey();
         if (requirePassword)
         {
             Preferences.LockedMark = true;
@@ -246,7 +260,7 @@ public sealed class VaultViewModel : ObservableObject
         ClearSecrets();
         await Run(async () => { await _client.LockAsync(); Apply(await _client.StatusAsync()); });
         Upload = null;
-        if (Screen == AppScreen.Dashboard) Screen = AppScreen.Locked;
+        if (Screen is AppScreen.Dashboard or AppScreen.RecoveryKey) Screen = AppScreen.Locked;
     }
 
     public Task<bool> ToggleMountAsync() => Run(async () =>
@@ -291,13 +305,34 @@ public sealed class VaultViewModel : ObservableObject
 
     public Task<bool> ApplySpaceReserveAsync() => Run(async () => { await _client.SetSpaceReserveAsync(Preferences.SpaceReserveBytes); Preferences.Save(); });
 
+    public async Task<uint?> GetVersionHistoryLimitAsync()
+    {
+        uint? limit = null;
+        await Run(async () => limit = (await _client.VersionHistoryLimitAsync()).MaxVersions);
+        return limit;
+    }
+
+    public async Task<bool> ApplyVersionHistoryLimitAsync(uint maxVersions)
+    {
+        if (maxVersions is < 1 or > 50) { ErrorMessage = "Enter a version limit between 1 and 50."; return false; }
+        var ok = await Run(async () => await _client.SetVersionHistoryLimitAsync(maxVersions));
+        if (ok) InfoMessage = $"Version history limit set to {maxVersions}.";
+        return ok;
+    }
+
     public Task<bool> ResetAsync() => Run(async () =>
     {
         await _client.ResetAsync();
         try { _keyStore?.Delete(); } catch (Exception) { }
-        PendingRecoveryKey = null;
+        ClearPendingRecoveryKey();
         Apply(await _client.StatusAsync());
     });
+
+    private void ClearPendingRecoveryKey()
+    {
+        PendingRecoveryKey = null;
+        RecoveryKeyConfirmed = false;
+    }
 
     private void ClearSecrets()
     {

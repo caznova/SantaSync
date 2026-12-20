@@ -283,6 +283,7 @@ impl Vault {
         cancel.check()?;
         let parent = browse::parse(&req.parent_id)?;
         let name = preflight::normalize(&req.name)?;
+        preflight::check_not_reserved(parent, &name)?;
         let options = self.upload_writer_options(request)?;
         self.admit_transfer(request)?;
         let (chunk_size, count) = self.upload_geometry(request, req.size, || {

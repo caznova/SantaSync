@@ -80,7 +80,15 @@ import kotlinx.coroutines.launch
 private val CinemaBackdrop = Color(0xFF07090E)
 
 @Composable
-fun ViewerScreen(app: VaultApp, nav: NavHostController, id: String, sort: SortKey, desc: Boolean, index: Int) {
+fun ViewerScreen(
+    app: VaultApp,
+    nav: NavHostController,
+    id: String,
+    sort: SortKey,
+    desc: Boolean,
+    index: Int,
+    appVm: AppViewModel? = null,
+) {
     val vault = LocalWindow.current.readers.index
     val vm = vm(key = "viewer-$id") { ViewerViewModel(vault, id, sort, desc, viewable = { it.isViewable() }) }
     val admitted = LocalWindow.current.readers.owner
@@ -231,8 +239,9 @@ fun ViewerScreen(app: VaultApp, nav: NavHostController, id: String, sort: SortKe
                                         onClick = {
                                             menuExpanded = false
                                             exporting = current
-                                            app.autoLock.allowExternalActivity()
-                                            createDoc.launch(current.display_name)
+                                            app.autoLock.launchExternalActivity {
+                                                createDoc.launch(current.display_name)
+                                            }
                                         },
                                     )
                                     DropdownMenuItem(
@@ -410,8 +419,10 @@ fun ViewerScreen(app: VaultApp, nav: NavHostController, id: String, sort: SortKe
                 vault = vault,
                 subject = subject,
                 onDismiss = { versionSubject = null },
+                appVm = appVm,
             )
         }
+        LaunchedEffect(ui.error) { ui.error?.let { appVm?.onVaultError(it) } }
         ui.error?.let { error ->
             Box(Modifier.align(Alignment.Center).padding(16.dp)) {
                 ErrorLine(error, onRetry = { vm.launch { vm.load(index, selected) } })

@@ -29,6 +29,31 @@ public partial class SettingsWindow : Window
         if (P.Mode == MountMode.Folder) { FolderMode.IsChecked = true; FolderPath.Text = P.MountPath; }
         else { DriveMode.IsChecked = true; DriveBox.SelectedItem = P.MountPath.ToUpperInvariant(); }
         Mode_Changed(this, new RoutedEventArgs());
+        Vm.PropertyChanged += OnVmChanged;
+        UpdateBanners();
+        Loaded += async (_, _) =>
+        {
+            if (await Vm.GetVersionHistoryLimitAsync() is { } limit)
+                VersionLimitBox.Text = limit.ToString(CultureInfo.InvariantCulture);
+        };
+    }
+
+    private void OnVmChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(VaultViewModel.ErrorMessage) or nameof(VaultViewModel.InfoMessage))
+            Dispatcher.Invoke(UpdateBanners);
+    }
+
+    private void UpdateBanners()
+    {
+        SettingsErrorBanner.Visibility = string.IsNullOrEmpty(Vm.ErrorMessage) ? Visibility.Collapsed : Visibility.Visible;
+        SettingsInfoBanner.Visibility = string.IsNullOrEmpty(Vm.InfoMessage) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void Theme_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (IsLoaded && ThemeBox.SelectedItem is string t)
+            ThemePalette.Apply(t);
     }
 
     private void Mode_Changed(object s, RoutedEventArgs e)
@@ -75,7 +100,7 @@ public partial class SettingsWindow : Window
         if (ThemeBox.SelectedItem is string t)
         {
             P.Theme = t;
-            Application.Current.ThemeMode = t switch { "Light" => ThemeMode.Light, "Dark" => ThemeMode.Dark, _ => ThemeMode.System };
+            ThemePalette.Apply(t);
         }
         if (!P.RememberWithWindowsHello)
         {
@@ -106,6 +131,16 @@ public partial class SettingsWindow : Window
         }
         P.SpaceReserveBytes = (ulong)(gb * (1UL << 30));
         await Vm.ApplySpaceReserveAsync();
+    }
+
+    private async void VersionLimit_Click(object s, RoutedEventArgs e)
+    {
+        if (!uint.TryParse(VersionLimitBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit) || limit is < 1 or > 50)
+        {
+            Vm.ErrorMessage = "Enter a version limit between 1 and 50.";
+            return;
+        }
+        await Vm.ApplyVersionHistoryLimitAsync(limit);
     }
 
     private static string? Take(PasswordBox b)
@@ -145,6 +180,7 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        Vm.PropertyChanged -= OnVmChanged;
         foreach (var b in new[] { CurPw, CurKey, NewPw, NewPw2 }) b.Clear();
         ConcealedClipboard.ClearIfOurs();
         base.OnClosed(e);

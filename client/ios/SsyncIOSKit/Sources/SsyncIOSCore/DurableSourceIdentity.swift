@@ -77,9 +77,15 @@ struct DurableSourceIdentity: Sendable {
     func bind(job: UInt64, pin: PinnedUploadSource, key: SecretBytes, restored: Bool) throws {
         try directory.verify()
         _ = try FileHandleByteSource(pinned: pin).len()
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        var payload = Data("ssync-ios-source-v1:\(job):".utf8)
-        payload.append(try encoder.encode(pin.version))
+        let payload: Data
+        if let logicalIdentity = pin.logicalIdentity, !logicalIdentity.isEmpty {
+            payload = Data("ssync-ios-source-logical-v1:\(job):\(pin.size):\(logicalIdentity)".utf8)
+        } else {
+            let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+            var raw = Data("ssync-ios-source-v1:\(job):".utf8)
+            raw.append(try encoder.encode(pin.version))
+            payload = raw
+        }
         let (subkey, receipt) = try key.withData { secret -> (SymmetricKey, Data) in
             // Domain-separated subkey: the vault master key never MACs host data directly.
             let subkey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: secret),

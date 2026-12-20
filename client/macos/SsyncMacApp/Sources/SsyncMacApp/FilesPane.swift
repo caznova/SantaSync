@@ -682,7 +682,7 @@ private struct GridCell: View {
                         .padding(6)
                 }
             }
-            .task(id: node.id) {
+            .task(id: "\(node.id):\(node.mtimeMs):\(node.size):\(node.hasThumb)") {
                 if node.hasThumb {
                     await browser.loadThumbnail(for: node)
                 } else if node.isVideo || node.isImage {

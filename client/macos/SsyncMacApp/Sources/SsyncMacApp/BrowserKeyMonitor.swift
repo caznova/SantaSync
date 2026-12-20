@@ -46,13 +46,15 @@ enum BrowserKeyMonitor {
         let env = AppEnvironment.shared
         let browser = env.browserViewModel
         let explorer = env.explorer
-        guard env.viewModel.screen == .unlocked,
+        let vm = env.viewModel
+        guard vm.screen == .unlocked,
+            vm.pendingRecoveryKey == nil,
+            vm.pendingConflictBatch == nil,
             browser.section == .files || browser.section == .search,
             let window = NSApp.window(withWindowNumber: event.windowNumber),
             WindowActivationCoordinator.shared.isWindow(window, role: .browser),
             window.attachedSheet == nil, window.isKeyWindow,
-            explorer.previewTarget == nil, explorer.renameTarget == nil, !explorer.moveSheetPresented,
-            explorer.versionHistoryTarget == nil,
+            !explorer.hasActiveModal,
             !isEditingText(in: window)
         else { return false }
 
@@ -67,7 +69,7 @@ enum BrowserKeyMonitor {
                 explorer.preview(node)
                 return true
             case 36, 76:  // Return, Enter
-                guard !env.viewModel.isReadOnly, browser.selectedIDs.count == 1, let node = browser.selectedNode
+                guard !vm.isReadOnly, browser.selectedIDs.count == 1, let node = browser.selectedNode
                 else { return false }
                 explorer.renameTarget = node
                 return true
@@ -76,13 +78,33 @@ enum BrowserKeyMonitor {
             }
         }
         if flags == .command && browser.section == .files {
+            switch event.keyCode {
+            case 51:  // ⌘⌫ (Move to Trash)
+                guard !vm.isReadOnly, !browser.selectedIDs.isEmpty else { return false }
+                explorer.deleteTargets = browser.selectedNodes
+                return true
+            case 126:  // ⌘↑ (Enclosing Folder)
+                guard !browser.breadcrumbs.isEmpty else { return false }
+                Task { await browser.goUp() }
+                return true
+            default:
+                break
+            }
             switch key {
             case "a":
                 browser.selectAll()
                 return true
             case "x":
-                guard !env.viewModel.isReadOnly, !browser.selectedIDs.isEmpty else { return false }
+                guard !vm.isReadOnly, !browser.selectedIDs.isEmpty else { return false }
                 browser.cutSelection()
+                return true
+            case "[":
+                guard browser.canGoBack else { return false }
+                Task { await browser.goBack() }
+                return true
+            case "]":
+                guard browser.canGoForward else { return false }
+                Task { await browser.goForward() }
                 return true
             default:
                 return false

@@ -77,7 +77,11 @@ enum PhotoKitAssetStreamer {
             ?? UTType(filenameExtension: (plan.finalFilename as NSString).pathExtension)?.preferredMIMEType
             ?? (asset.mediaType == .video ? "video/quicktime" : "image/jpeg")
         let creationDate = asset.creationDate
-        let dateMs = Int64((creationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        let dateMs = max(0, Int64((creationDate?.timeIntervalSince1970 ?? 0) * 1000))
+        let modDate = asset.modificationDate ?? creationDate
+        let modTimestampMs = max(0, Int64((modDate?.timeIntervalSince1970 ?? 0) * 1000))
+        let pixelW = UInt32(clamping: max(0, asset.pixelWidth))
+        let pixelH = UInt32(clamping: max(0, asset.pixelHeight))
 
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ssync-ph-\(UUID().uuidString)")
@@ -101,26 +105,41 @@ enum PhotoKitAssetStreamer {
             throw SsyncClientError.io
         }
 
-        try await streamResource(resource, into: fd)
+        do {
+            try await streamResource(resource, into: fd)
+        } catch {
+            throw PhotoDayGrouping.mapPhotoAssetError(error)
+        }
         try Task.checkCancellation()
 
-        if let creationDate, creationDate.timeIntervalSince1970 > 0 {
-            let interval = creationDate.timeIntervalSince1970
-            let secs = Int(interval)
-            let nanos = Int((interval - Double(secs)) * 1_000_000_000)
-            var times = (
-                timespec(tv_sec: secs, tv_nsec: max(0, min(999_999_999, nanos))),
-                timespec(tv_sec: secs, tv_nsec: max(0, min(999_999_999, nanos)))
-            )
-            _ = withUnsafePointer(to: &times.0) { ptr in
-                futimens(fd, ptr)
-            }
+        // Always freeze a deterministic mtime on the temp fd (even when creationDate is nil)
+        // so re-selecting the same PhotoKit asset produces the identical mtimeMs for durable resume.
+        let frozenInterval = max(0, (creationDate ?? modDate)?.timeIntervalSince1970 ?? 0)
+        let secs = Int(frozenInterval)
+        let nanos = Int((frozenInterval - Double(secs)) * 1_000_000_000)
+        var times = (
+            timespec(tv_sec: secs, tv_nsec: max(0, min(999_999_999, nanos))),
+            timespec(tv_sec: secs, tv_nsec: max(0, min(999_999_999, nanos)))
+        )
+        _ = withUnsafePointer(to: &times.0) { ptr in
+            futimens(fd, ptr)
         }
+
+        var finalStat = stat()
+        guard fstat(fd, &finalStat) == 0, finalStat.st_size >= 0 else {
+            throw SsyncClientError.io
+        }
+        let fileSize = UInt64(finalStat.st_size)
+        let logicalID = "photokit:\(asset.localIdentifier):\(modTimestampMs):\(fileSize)"
 
         let pinned = try PinnedUploadSource.openOwnedDescriptor(
             fd: fd,
             displayName: plan.finalFilename,
-            mime: mime
+            mime: mime,
+            logicalIdentity: logicalID,
+            takenAtMs: dateMs,
+            pixelWidth: pixelW,
+            pixelHeight: pixelH
         )
         return PreparedPhotoAsset(source: pinned, dateMs: pinned.size > 0 ? dateMs : 0)
     }
@@ -193,11 +212,8 @@ enum PhotoKitAssetStreamer {
                         if let writeErr = box.currentWriteError() {
                             continuation.resume(throwing: writeErr)
                         } else if let error {
-                            if (error as NSError).code == NSUserCancelledError {
-                                continuation.resume(throwing: CancellationError())
-                            } else {
-                                continuation.resume(throwing: error)
-                            }
+                            let mapped = PhotoDayGrouping.mapPhotoAssetError(error)
+                            continuation.resume(throwing: mapped)
                         } else {
                             continuation.resume(returning: ())
                         }
@@ -221,24 +237,23 @@ private enum PhotoMediaFilter: Int, CaseIterable, Identifiable {
 @MainActor
 @Observable
 private final class PhotoDayPickerModel {
+    static let pageStep = 2500
     var authorization: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     var loading = false
+    var loadingMore = false
     var filter: PhotoMediaFilter = .all
-    var allEntries: [PhotoDayEntry] = []
+    private(set) var allEntries: [PhotoDayEntry] = []
+    private(set) var buckets: [PhotoDayBucket] = []
+    private(set) var hasMoreAssets = false
     var selectedIDs: Set<String> = []
     let imageManager = PHCachingImageManager()
     private var assetsByID: [String: PHAsset] = [:]
+    private var knownEntriesByID: [String: PhotoDayEntry] = [:]
+    private var fetchLimit: Int = pageStep
+    private var reloadRevision: UInt64 = 0
 
     var filteredEntries: [PhotoDayEntry] {
-        switch filter {
-        case .all: allEntries
-        case .photos: allEntries.filter { !$0.isVideo }
-        case .videos: allEntries.filter(\.isVideo)
-        }
-    }
-
-    var buckets: [PhotoDayBucket] {
-        PhotoDayGrouping.group(filteredEntries)
+        allEntries
     }
 
     var canAccessLibrary: Bool {
@@ -257,28 +272,73 @@ private final class PhotoDayPickerModel {
             authorization = current
         }
         guard canAccessLibrary else { return }
-        await reloadAssets()
+        await reloadAssets(resetLimit: true)
     }
 
-    func reloadAssets() async {
+    func setFilter(_ newFilter: PhotoMediaFilter) async {
+        guard filter != newFilter else { return }
+        filter = newFilter
+        await reloadAssets(resetLimit: true)
+    }
+
+    func loadOlderAssets() async {
+        guard canAccessLibrary, hasMoreAssets, !loading, !loadingMore else { return }
+        fetchLimit += Self.pageStep
+        loadingMore = true
+        defer { loadingMore = false }
+        await performFetch(targetLimit: fetchLimit)
+    }
+
+    func reloadAssets(resetLimit: Bool = false) async {
         guard canAccessLibrary else { return }
+        if resetLimit { fetchLimit = Self.pageStep }
         loading = true
-        let fetched = await Task.detached(priority: .userInitiated) { () -> ([PhotoDayEntry], [String: PHAsset]) in
+        defer { loading = false }
+        await performFetch(targetLimit: fetchLimit)
+    }
+
+    private func performFetch(targetLimit: Int) async {
+        reloadRevision &+= 1
+        let rev = reloadRevision
+        let activeFilter = filter
+        let currentSelected = selectedIDs
+        let calendar = Calendar.current
+        let fetched = await Task.detached(priority: .userInitiated) { () -> ([PhotoDayEntry], [PhotoDayBucket], [String: PHAsset], Bool, Set<String>) in
             let options = PHFetchOptions()
             options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-            options.predicate = NSPredicate(
-                format: "mediaType == %d OR mediaType == %d",
-                PHAssetMediaType.image.rawValue,
-                PHAssetMediaType.video.rawValue
-            )
+            switch activeFilter {
+            case .all:
+                options.predicate = NSPredicate(
+                    format: "mediaType == %d OR mediaType == %d",
+                    PHAssetMediaType.image.rawValue,
+                    PHAssetMediaType.video.rawValue
+                )
+            case .photos:
+                options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+            case .videos:
+                options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+            }
             let result = PHAsset.fetchAssets(with: options)
             var entries: [PhotoDayEntry] = []
             var map: [String: PHAsset] = [:]
-            entries.reserveCapacity(min(result.count, 5000))
+            entries.reserveCapacity(min(result.count, targetLimit + 64))
+            var boundaryDaySet = false
+            var boundaryDay: Date?
+            var hasMore = false
+
             result.enumerateObjects { asset, _, stop in
-                if entries.count >= 5000 {
-                    stop.pointee = true
-                    return
+                let assetDay = asset.creationDate.map { calendar.startOfDay(for: $0) }
+                if entries.count >= targetLimit {
+                    if !boundaryDaySet {
+                        boundaryDay = entries.last?.creationDate.map { calendar.startOfDay(for: $0) }
+                        boundaryDaySet = true
+                    }
+                    // Complete the entire calendar day before stopping so a day header never selects half a day.
+                    if assetDay != boundaryDay {
+                        hasMore = true
+                        stop.pointee = true
+                        return
+                    }
                 }
                 let id = asset.localIdentifier
                 map[id] = asset
@@ -293,13 +353,29 @@ private final class PhotoDayPickerModel {
                     )
                 )
             }
-            return (entries, map)
+            let grouped = PhotoDayGrouping.group(entries, calendar: calendar)
+            var survivingSelected = currentSelected
+            if !currentSelected.isEmpty {
+                let check = PHAsset.fetchAssets(withLocalIdentifiers: Array(currentSelected), options: nil)
+                var existing = Set<String>()
+                check.enumerateObjects { asset, _, _ in
+                    existing.insert(asset.localIdentifier)
+                }
+                survivingSelected.formIntersection(existing)
+            }
+            return (entries, grouped, map, hasMore, survivingSelected)
         }.value
+
+        guard rev == reloadRevision else { return }
         allEntries = fetched.0
-        assetsByID = fetched.1
-        let valid = Set(allEntries.map(\.id))
-        selectedIDs.formIntersection(valid)
-        loading = false
+        buckets = fetched.1
+        assetsByID = fetched.2
+        hasMoreAssets = fetched.3
+        for entry in fetched.0 {
+            knownEntriesByID[entry.id] = entry
+        }
+        selectedIDs = fetched.4
+        knownEntriesByID = knownEntriesByID.filter { fetched.4.contains($0.key) || assetsByID[$0.key] != nil }
     }
 
     func toggleItem(_ id: String) {
@@ -324,7 +400,20 @@ private final class PhotoDayPickerModel {
     }
 
     var orderedSelectedIdentifiers: [String] {
-        allEntries.map(\.id).filter { selectedIDs.contains($0) }
+        guard !selectedIDs.isEmpty else { return [] }
+        let entries = selectedIDs.compactMap { id -> PhotoDayEntry? in
+            knownEntriesByID[id] ?? PhotoDayEntry(id: id, creationDate: nil)
+        }
+        return entries.sorted { a, b in
+            switch (a.creationDate, b.creationDate) {
+            case let (da?, db?):
+                if da != db { return da > db }
+                return a.id < b.id
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a.id < b.id
+            }
+        }.map(\.id)
     }
 }
 
@@ -405,7 +494,10 @@ struct PhotoDayPickerSheet: View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
-                    Picker("Filter", selection: $model.filter) {
+                    Picker("Filter", selection: Binding(
+                        get: { model.filter },
+                        set: { chosen in Task { await model.setFilter(chosen) } }
+                    )) {
                         Text("All").tag(PhotoMediaFilter.all)
                         Text("Photos").tag(PhotoMediaFilter.photos)
                         Text("Videos").tag(PhotoMediaFilter.videos)
@@ -476,6 +568,23 @@ struct PhotoDayPickerSheet: View {
                                 }
                             }
                         }
+
+                        if model.hasMoreAssets {
+                            HStack {
+                                Spacer()
+                                if model.loadingMore {
+                                    ProgressView()
+                                } else {
+                                    Button("Load Older") {
+                                        Task { await model.loadOlderAssets() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .accessibilityIdentifier("photoDayPicker.loadOlder")
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 8)
+                        }
                     }
                     .padding(.vertical, 8)
                 }
@@ -533,6 +642,43 @@ struct PhotoDayPickerSheet: View {
     }
 }
 
+@MainActor
+private enum PhotoDayHeaderFormatters {
+    private static var cachedLocale: Locale?
+    private static var cachedTimeZone: TimeZone?
+    private static let shortFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .none
+        return fmt
+    }()
+    private static let fullFormatter = DateFormatter()
+
+    private static func syncIfNeeded() {
+        let locale = Locale.current
+        let tz = TimeZone.current
+        if cachedLocale != locale || cachedTimeZone != tz {
+            cachedLocale = locale
+            cachedTimeZone = tz
+            shortFormatter.locale = locale
+            shortFormatter.timeZone = tz
+            fullFormatter.locale = locale
+            fullFormatter.timeZone = tz
+            fullFormatter.setLocalizedDateFormatFromTemplate("EEEEdMMMyyyy")
+        }
+    }
+
+    static func shortString(from date: Date) -> String {
+        syncIfNeeded()
+        return shortFormatter.string(from: date)
+    }
+
+    static func fullString(from date: Date) -> String {
+        syncIfNeeded()
+        return fullFormatter.string(from: date)
+    }
+}
+
 private struct PhotoDaySectionHeader: View {
     let bucket: PhotoDayBucket
     let state: DaySelectionState
@@ -552,19 +698,14 @@ private struct PhotoDaySectionHeader: View {
             return String(localized: "Unknown Date")
         }
         let cal = Calendar.current
-        let shortFmt = DateFormatter()
-        shortFmt.dateStyle = .medium
-        shortFmt.timeStyle = .none
-        let short = shortFmt.string(from: date)
+        let short = PhotoDayHeaderFormatters.shortString(from: date)
         if cal.isDateInToday(date) {
             return String(format: String(localized: "Today · %@"), short)
         }
         if cal.isDateInYesterday(date) {
             return String(format: String(localized: "Yesterday · %@"), short)
         }
-        let fullFmt = DateFormatter()
-        fullFmt.setLocalizedDateFormatFromTemplate("EEEEdMMMyyyy")
-        return fullFmt.string(from: date)
+        return PhotoDayHeaderFormatters.fullString(from: date)
     }
 
     private var summary: String {
@@ -617,6 +758,7 @@ private struct PhotoDayGridCell: View {
     let selected: Bool
     let onTap: () -> Void
     @State private var thumbnail: UIImage?
+    @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
 
     private var durationText: String {
         let total = max(0, Int(entry.durationSeconds.rounded()))
@@ -679,17 +821,37 @@ private struct PhotoDayGridCell: View {
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
             options.isNetworkAccessAllowed = true
-            imageManager.requestImage(
+            let entryID = entry.id
+            let id = imageManager.requestImage(
                 for: asset,
                 targetSize: CGSize(width: 240, height: 240),
                 contentMode: .aspectFill,
                 options: options
-            ) { image, _ in
-                if let image {
-                    Task { @MainActor in
+            ) { image, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                Task { @MainActor in
+                    guard self.entry.id == entryID else { return }
+                    if let image {
                         self.thumbnail = image
                     }
+                    if !isDegraded {
+                        self.requestID = PHInvalidImageRequestID
+                    }
                 }
+            }
+            requestID = id
+            await withTaskCancellationHandler {
+                while !Task.isCancelled && requestID == id {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            } onCancel: {
+                imageManager.cancelImageRequest(id)
+            }
+        }
+        .onDisappear {
+            if requestID != PHInvalidImageRequestID {
+                imageManager.cancelImageRequest(requestID)
+                requestID = PHInvalidImageRequestID
             }
         }
     }

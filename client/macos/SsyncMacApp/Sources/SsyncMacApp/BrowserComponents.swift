@@ -25,7 +25,7 @@ enum DecodedThumbnailMemoryCache {
             trackedGeneration = gen
             cache.removeAllObjects()
         }
-        let key = "\(gen):\(maxPixelSize):\(node.id)" as NSString
+        let key = "\(gen):\(maxPixelSize):\(node.id):\(node.mtimeMs):\(node.size):\(data.hashValue)" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -65,7 +65,7 @@ struct NodeIcon: View {
                     .frame(width: max(1, size), height: max(1, size))
             }
         }
-        .task(id: node.id) {
+        .task(id: "\(node.id):\(node.mtimeMs):\(node.size):\(node.hasThumb)") {
             if node.hasThumb {
                 await browser.loadThumbnail(for: node)
             } else if node.isVideo || node.isImage {

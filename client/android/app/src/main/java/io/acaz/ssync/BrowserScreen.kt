@@ -189,6 +189,7 @@ internal fun BrowserScreen(
         app = app,
         onPickedFiles = { paths -> upload.localPaths(folderId, paths) },
         onPickedUris = { uris -> upload.files(folderId, uris) },
+        onPickedMixed = { uris, paths -> upload.deviceSelection(folderId, uris, paths) },
     )
     val createDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val n = exportOne; exportOne = null
@@ -202,12 +203,10 @@ internal fun BrowserScreen(
         val single = nodes.singleOrNull()
         if (single != null && single.kind == NodeKind.File) {
             exportOne = single
-            app.autoLock.allowExternalActivity()
-            createDoc.launch(single.display_name)
+            app.autoLock.launchExternalActivity { createDoc.launch(single.display_name) }
         } else if (nodes.isNotEmpty()) {
             exportMany = nodes
-            app.autoLock.allowExternalActivity()
-            exportTree.launch(null)
+            app.autoLock.launchExternalActivity { exportTree.launch(null) }
         }
     }
 
@@ -276,7 +275,7 @@ internal fun BrowserScreen(
                             )
                             if (ui.total > 0) {
                                 Text(
-                                    "${ui.total} items",
+                                    stringResource(R.string.items_count, ui.total),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -327,8 +326,8 @@ internal fun BrowserScreen(
                             )
                             DropdownMenuItem(text = { Text(stringResource(R.string.new_folder)) }, onClick = { menu = false; dialog = BrowserDialog.NewFolder })
                             DropdownMenuItem(text = { Text(stringResource(R.string.upload_device_storage)) }, onClick = { menu = false; pickDeviceStorage() })
-                            DropdownMenuItem(text = { Text(stringResource(R.string.upload_files)) }, onClick = { menu = false; app.autoLock.allowExternalActivity(); pickFiles.launch(arrayOf("*/*")) })
-                            DropdownMenuItem(text = { Text(stringResource(R.string.upload_folder)) }, onClick = { menu = false; app.autoLock.allowExternalActivity(); pickFolder.launch(null) })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.upload_files)) }, onClick = { menu = false; app.autoLock.launchExternalActivity { pickFiles.launch(arrayOf("*/*")) } })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.upload_folder)) }, onClick = { menu = false; app.autoLock.launchExternalActivity { pickFolder.launch(null) } })
                             DropdownMenuItem(text = { Text(stringResource(R.string.sync_now)) }, onClick = { menu = false; readers.refresh(vm) })
                             DropdownMenuItem(text = { Text(stringResource(R.string.select_multiple)) }, onClick = { menu = false; selecting = true })
                             HorizontalDivider()
@@ -426,12 +425,12 @@ internal fun BrowserScreen(
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
                             text = { Text(stringResource(R.string.upload_files)) },
-                            onClick = { fabMenu = false; app.autoLock.allowExternalActivity(); pickFiles.launch(arrayOf("*/*")) },
+                            onClick = { fabMenu = false; app.autoLock.launchExternalActivity { pickFiles.launch(arrayOf("*/*")) } },
                         )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Rounded.DriveFolderUpload, contentDescription = null) },
                             text = { Text(stringResource(R.string.upload_folder)) },
-                            onClick = { fabMenu = false; app.autoLock.allowExternalActivity(); pickFolder.launch(null) },
+                            onClick = { fabMenu = false; app.autoLock.launchExternalActivity { pickFolder.launch(null) } },
                         )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
@@ -599,6 +598,7 @@ internal fun BrowserScreen(
             vault = readers.index,
             subject = d.subject,
             onDismiss = { dialog = null },
+            appVm = appVm,
         )
     }
 }

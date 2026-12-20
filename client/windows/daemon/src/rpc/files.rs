@@ -261,14 +261,25 @@ impl TransferProgress for Meter<'_> {
     }
 }
 
+const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 32 << 20;
+
 fn image_preview(mime: &str, file: &mut File) -> Option<Vec<u8>> {
     if !mime.starts_with("image/") {
         return None;
     }
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(u64::from(ssync_format::blob::WRITER_CHUNK_SIZE) + 1)
+    let info = ssync_win32::file_info(file).ok()?;
+    if !info.is_file || info.size == 0 || info.size > MAX_THUMBNAIL_SOURCE_BYTES {
+        return None;
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(info.size as usize));
+    file.take(MAX_THUMBNAIL_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
+    let _ = file.seek(SeekFrom::Start(0));
+    if bytes.is_empty() || bytes.len() as u64 > MAX_THUMBNAIL_SOURCE_BYTES {
+        return None;
+    }
     ssync_core::upload_thumbnail(&bytes).map(|(jpeg, _, _)| jpeg)
 }
 

@@ -428,11 +428,16 @@ internal class FakeVault(
         var pinnedB = 0L
         var cacheB = 0L
         for ((id, m) in chunks) {
-            val f = nodes.getValue(id)
+            val f = nodes[id] ?: continue
             val b = m.keys.sumOf { chunkBytes(f, it) }
             if (isPinnedEffective(f)) pinnedB += b else cacheB += b
         }
-        StorageStats(pinnedB.toULong(), cacheB.toULong(), thumbsFetched.sumOf { nodes.getValue(it).thumb!!.size.toLong() }.toULong(), 4096u)
+        StorageStats(
+            pinnedB.toULong(),
+            cacheB.toULong(),
+            thumbsFetched.sumOf { nodes[it]?.thumb?.size?.toLong() ?: 0L }.toULong(),
+            4096u,
+        )
     }
 
     override fun clear_cache(): ULong = synchronized(lock) {
@@ -741,6 +746,7 @@ internal class FakeVault(
         nodes.remove(f.id)
         chunks.remove(f.id)
         pinned.remove(f.id)
+        thumbsFetched.remove(f.id)
         recordDeletedSnapshot(f, f.parent, parentPath)
         return n + 1
     }
@@ -870,6 +876,7 @@ internal class FakeVault(
                     existing.duration = duration_ms.toLong()
                     existing.taken = taken_at_ms
                     existing.thumb = thumb_jpeg
+                    if (thumb_jpeg == null) thumbsFetched.remove(existing.id)
                     chunks[existing.id] = HashMap()
                     for (i in 0 until chunkCount(existing)) chunks.getValue(existing.id)[i] = ++tick
                     recordFakeVersion(existing, op = 1u)
@@ -1390,11 +1397,16 @@ internal class FakeVault(
         nodes.remove(f.id)
         chunks.remove(f.id)
         pinned.remove(f.id)
+        thumbsFetched.remove(f.id)
     }
 
     private fun reattachToLiveIndex(f: F) {
         nodes[f.id] = f
         fakeDeleted.remove(f.id)
+        if (!f.dir && f.id !in chunks) {
+            chunks[f.id] = HashMap()
+            for (i in 0 until chunkCount(f)) chunks.getValue(f.id)[i] = ++tick
+        }
         for (c in f.children) {
             c.parent = f.id
             reattachToLiveIndex(c)
@@ -1704,6 +1716,10 @@ internal class FakeVault(
             )
             folder.children += revived
             nodes[revived.id] = revived
+            if (!revived.dir) {
+                chunks[revived.id] = HashMap()
+                for (i in 0 until chunkCount(revived)) chunks.getValue(revived.id)[i] = ++tick
+            }
             recordFakeVersion(revived, op = 1u)
             if (revived.dir) revivePurgedChildrenOf(revived, depth + 1)
         }
@@ -1715,30 +1731,10 @@ internal class FakeVault(
         nodes[id]?.let { ensureFakeBaseline(it) }
         findTrashedNode(id)?.let { ensureFakeBaseline(it) }
         val ver = fakeVersionHistory[id]?.find { it.versionSeq == version_seq } ?: throw SsyncError.NotFound()
-        val destParent = ensureAncestorDirLive(ver.parentId)
-
-        // Detach from Trash or Purged state if currently non-live.
-        fakeTrash.remove(id)?.let { rec -> detachFromLiveIndex(rec.f) }
-        for (rec in fakeTrash.values) {
-            fun removeChild(parent: F): Boolean {
-                val idx = parent.children.indexOfFirst { it.id == id }
-                if (idx >= 0) { parent.children.removeAt(idx); return true }
-                return parent.children.any { removeChild(it) }
-            }
-            removeChild(rec.f)
-        }
-        fakeDeleted.remove(id)
 
         val existingLive = nodes[id]
-        val finalName = disambiguateSiblingName(destParent, ver.name, "restored #$version_seq", excludeId = id)
         val restoredF = if (existingLive != null) {
-            if (existingLive.parent != destParent.id) {
-                nodes[existingLive.parent]?.children?.remove(existingLive)
-                destParent.children += existingLive
-                existingLive.parent = destParent.id
-            }
-            existingLive.name = finalName
-            existingLive.display = finalName
+            // Matching ssync-core: restoring a version of an already Live node preserves (cur_parent, cur_name).
             if (!existingLive.dir) {
                 existingLive.base = ver.base.copyOf()
                 existingLive.pad = ver.pad
@@ -1748,30 +1744,73 @@ internal class FakeVault(
                 existingLive.duration = ver.duration
                 existingLive.taken = ver.taken
                 existingLive.thumb = ver.thumb?.copyOf()
+                if (ver.thumb == null) thumbsFetched.remove(existingLive.id)
             }
-            existingLive.mtime = BASE_TIME + (++fakeHistorySeq).toLong() * 1000L
+            existingLive.mtime = if (ver.mtimeMs > 0L) ver.mtimeMs else BASE_TIME + (++fakeHistorySeq).toLong() * 1000L
             existingLive
         } else {
-            val created = F(
-                id = id,
-                parent = destParent.id,
-                name = finalName,
-                display = finalName,
-                dir = ver.dir,
-                base = ver.base.copyOf(),
-                pad = ver.pad,
-                mime = ver.mime,
-                mtime = BASE_TIME + (++fakeHistorySeq).toLong() * 1000L,
-                width = ver.width,
-                height = ver.height,
-                duration = ver.duration,
-                taken = ver.taken,
-                thumb = ver.thumb?.copyOf(),
-            )
-            destParent.children += created
-            nodes[created.id] = created
-            if (created.dir) revivePurgedChildrenOf(created)
-            created
+            // Detach from Trash (preserving rec.f and its children!) or Purged state.
+            var detachedTrashed: F? = fakeTrash.remove(id)?.f
+            if (detachedTrashed == null) {
+                for (rec in fakeTrash.values) {
+                    fun takeChild(parent: F): F? {
+                        val idx = parent.children.indexOfFirst { it.id == id }
+                        if (idx >= 0) return parent.children.removeAt(idx)
+                        for (c in parent.children) takeChild(c)?.let { return it }
+                        return null
+                    }
+                    takeChild(rec.f)?.let {
+                        detachedTrashed = it
+                        break
+                    }
+                }
+            }
+            fakeDeleted.remove(id)
+
+            val destParent = ensureAncestorDirLive(ver.parentId)
+            val finalName = disambiguateSiblingName(destParent, ver.name, "restored #$version_seq", excludeId = id)
+            val trashedF = detachedTrashed
+            if (trashedF != null) {
+                trashedF.parent = destParent.id
+                trashedF.name = finalName
+                trashedF.display = finalName
+                if (!trashedF.dir) {
+                    trashedF.base = ver.base.copyOf()
+                    trashedF.pad = ver.pad
+                    trashedF.mime = ver.mime
+                    trashedF.width = ver.width
+                    trashedF.height = ver.height
+                    trashedF.duration = ver.duration
+                    trashedF.taken = ver.taken
+                    trashedF.thumb = ver.thumb?.copyOf()
+                }
+                trashedF.mtime = if (ver.mtimeMs > 0L) ver.mtimeMs else BASE_TIME + (++fakeHistorySeq).toLong() * 1000L
+                destParent.children += trashedF
+                reattachToLiveIndex(trashedF)
+                if (trashedF.dir) revivePurgedChildrenOf(trashedF)
+                trashedF
+            } else {
+                val created = F(
+                    id = id,
+                    parent = destParent.id,
+                    name = finalName,
+                    display = finalName,
+                    dir = ver.dir,
+                    base = ver.base.copyOf(),
+                    pad = ver.pad,
+                    mime = ver.mime,
+                    mtime = if (ver.mtimeMs > 0L) ver.mtimeMs else BASE_TIME + (++fakeHistorySeq).toLong() * 1000L,
+                    width = ver.width,
+                    height = ver.height,
+                    duration = ver.duration,
+                    taken = ver.taken,
+                    thumb = ver.thumb?.copyOf(),
+                )
+                destParent.children += created
+                nodes[created.id] = created
+                if (created.dir) revivePurgedChildrenOf(created)
+                created
+            }
         }
         if (!restoredF.dir) {
             chunks[restoredF.id] = HashMap()

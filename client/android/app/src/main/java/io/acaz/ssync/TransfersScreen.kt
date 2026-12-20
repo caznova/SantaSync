@@ -171,11 +171,12 @@ fun TransfersScreen(app: VaultApp, nav: NavHostController, manager: TransferMana
                         onRetry = { manager.retryItem(t.id, owner) },
                         onRelink = {
                             relinkFor = t.id
-                            app.autoLock.allowExternalActivity()
-                            when {
-                                t.kind == TransferKind.Export && manager.isTreeExport(t.id) -> pickExportTree.launch(null)
-                                t.kind == TransferKind.Export -> pickExportFile.launch(t.displayName)
-                                else -> pickSource.launch(arrayOf("*/*"))
+                            app.autoLock.launchExternalActivity {
+                                when {
+                                    t.kind == TransferKind.Export && manager.isTreeExport(t.id) -> pickExportTree.launch(null)
+                                    t.kind == TransferKind.Export -> pickExportFile.launch(t.displayName)
+                                    else -> pickSource.launch(arrayOf("*/*"))
+                                }
                             }
                         },
                         onRemove = { manager.removeItem(t.id, owner) },

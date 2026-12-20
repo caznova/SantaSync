@@ -488,3 +488,33 @@
 "Yesterday · %@" = "Yesterday · %@";
 "%lld/%lld selected" = "%1$lld/%2$lld selected";
 "%lld items" = "%lld items";
+"Load Older" = "Load Older";
+
+/* Host Instances, Recovery Key Rotation & Lightbox Controls */
+"Rotate Recovery Key…" = "Rotate Recovery Key…";
+"Rotate Recovery Key" = "Rotate Recovery Key";
+"Current Recovery Key" = "Current Recovery Key";
+"Generates a new one-time recovery key and immediately invalidates the previous one. Your password and files remain unchanged." = "Generates a new one-time recovery key and immediately invalidates the previous one. Your password and files remain unchanged.";
+"Stealth Lock Screen" = "Stealth Lock Screen";
+"Active vault alias" = "Active vault alias";
+"Active" = "Active";
+"Switch" = "Switch";
+"New host label (optional)" = "New host label (optional)";
+"Add Host…" = "Add Host…";
+"Host Instances" = "Host Instances";
+"When Stealth Lock Screen is enabled, the host selector is hidden while locked and entering a vault's password automatically connects to its matching host while keeping each host's cache and offline files isolated." = "When Stealth Lock Screen is enabled, the host selector is hidden while locked and entering a vault's password automatically connects to its matching host while keeping each host's cache and offline files isolated.";
+"Instance" = "Instance";
+"Back to Existing Vaults" = "Back to Existing Vaults";
+"Host Instance" = "Host Instance";
+"Host" = "Host";
+"Auto (match password)" = "Auto (match password)";
+"Add New Host Instance…" = "Add New Host Instance…";
+"Pin Offline Copy" = "Pin Offline Copy";
+"Unpin Offline Copy" = "Unpin Offline Copy";
+"Open in Another App / Share…" = "Open in Another App / Share…";
+"File Details" = "File Details";
+"Preview unavailable for this file." = "Preview unavailable for this file.";
+"More actions" = "More actions";
+"Previous" = "Previous";
+"Next" = "Next";
+"%lld / %lld" = "%1$lld / %2$lld";

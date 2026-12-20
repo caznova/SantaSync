@@ -101,6 +101,14 @@ final class AppEnvironment {
         #else
         browserViewModel = VaultBrowserViewModel(vault: vault)
         #endif
+        let browserOnScreenChange = vault.onScreenChange
+        let explorerState = explorer
+        vault.onScreenChange = { screen in
+            browserOnScreenChange?(screen)
+            if screen != .unlocked {
+                explorerState.wipe()
+            }
+        }
 
         #if !SSYNC_RECOVERY_UI_FIXTURE && !SSYNC_QUEUE_UI_FIXTURE
         observeHostNetworkPath()
@@ -416,6 +424,12 @@ final class ExplorerUIState: ObservableObject {
         }
     }
 
+    var hasActiveModal: Bool {
+        renameTarget != nil || newFolderPresented || deleteDialogPresented || moveSheetPresented
+            || previewTarget != nil || versionHistoryTarget != nil || changePasswordPresented
+            || rotateRecoveryKeyPresented || changeServerPresented
+    }
+
     /// Forgets every node held for a sheet or dialog (called when the vault locks).
     func wipe() {
         renameTarget = nil
@@ -429,6 +443,8 @@ final class ExplorerUIState: ObservableObject {
         previewTarget = nil
         versionHistoryTarget = nil
         wipeGeneration &+= 1
+        DecodedThumbnailMemoryCache.clear()
+        InMemoryVideoPosterExtractor.shared.clear()
     }
 }
 
@@ -514,8 +530,9 @@ private struct ExplorerFileCommands: Commands {
     @ObservedObject var browser: VaultBrowserViewModel
     @ObservedObject var explorer: ExplorerUIState
 
-    private var unlocked: Bool { vm.screen == .unlocked }
-    private var inFiles: Bool { unlocked && browser.section == .files }
+    private var unlocked: Bool { vm.screen == .unlocked && vm.pendingRecoveryKey == nil }
+    private var hasModal: Bool { explorer.hasActiveModal || vm.pendingConflictBatch != nil }
+    private var inFiles: Bool { unlocked && !hasModal && browser.section == .files }
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
@@ -524,15 +541,15 @@ private struct ExplorerFileCommands: Commands {
                 UploadPanel.run(vm: vm, browser: browser)
             }
             .keyboardShortcut("u", modifiers: [.command, .shift])
-            .disabled(!unlocked || vm.isReadOnly)
+            .disabled(!unlocked || hasModal || vm.isReadOnly)
             Button("New Folder…") {
                 browser.section = .files
                 explorer.newFolderPresented = true
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
-            .disabled(!unlocked || vm.isReadOnly)
+            .disabled(!unlocked || hasModal || vm.isReadOnly)
             Divider()
-            // Space, Return, ⌘A and ⌘X are handled by `BrowserKeyMonitor` so text fields keep them.
+            // Space, Return, ⌘A, ⌘X and ⌘⌫ are handled by `BrowserKeyMonitor` so text fields keep them.
             Button("Quick Look  (Space)") { explorer.preview(browser.selectedNode) }
                 .disabled(!canQuickLook)
             Button("Version History…") {
@@ -543,7 +560,7 @@ private struct ExplorerFileCommands: Commands {
             Button("Rename…") {
                 if let node = browser.selectedNode { explorer.renameTarget = node }
             }
-            .disabled(!unlocked || vm.isReadOnly || browser.selectedNode == nil)
+            .disabled(!inBrowserList || vm.isReadOnly || browser.selectedNode == nil)
             Button(moveTitle) { explorer.moveTargets = browser.selectedNodes }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(!inBrowserList || vm.isReadOnly || browser.selectedIDs.isEmpty)
@@ -557,8 +574,7 @@ private struct ExplorerFileCommands: Commands {
             Button(deleteTitle) {
                 explorer.deleteTargets = browser.selectedNodes
             }
-            .keyboardShortcut(.delete, modifiers: .command)
-            .disabled(!unlocked || vm.isReadOnly || browser.selectedIDs.isEmpty)
+            .disabled(!inFiles || vm.isReadOnly || browser.selectedIDs.isEmpty)
             Divider()
             Button("Show Transfers") { AppEnvironment.shared.openTransfersWindow?() }
                 .keyboardShortcut("t", modifiers: [.command, .option])
@@ -566,10 +582,14 @@ private struct ExplorerFileCommands: Commands {
     }
 
     private var deleteTitle: String {
-        browser.selectedIDs.count > 1 ? "Move \(browser.selectedIDs.count) Items to Trash…" : "Move to Trash…"
+        browser.selectedIDs.count > 1
+            ? "Move \(browser.selectedIDs.count) Items to Trash…  (⌘⌫)"
+            : "Move to Trash…  (⌘⌫)"
     }
 
-    private var inBrowserList: Bool { unlocked && (browser.section == .files || browser.section == .search) }
+    private var inBrowserList: Bool {
+        unlocked && !hasModal && (browser.section == .files || browser.section == .search)
+    }
 
     private var canQuickLook: Bool {
         inBrowserList && explorer.previewTarget == nil && browser.selectedNode.map { !$0.isDirectory } == true
@@ -590,7 +610,10 @@ private struct ExplorerEditCommands: Commands {
     @ObservedObject var browser: VaultBrowserViewModel
     @ObservedObject var explorer: ExplorerUIState
 
-    private var inFiles: Bool { vm.screen == .unlocked && browser.section == .files }
+    private var inFiles: Bool {
+        vm.screen == .unlocked && vm.pendingRecoveryKey == nil && !explorer.hasActiveModal
+            && vm.pendingConflictBatch == nil && browser.section == .files
+    }
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -648,29 +671,31 @@ private struct VaultCommands: Commands {
     @ObservedObject var browser: VaultBrowserViewModel
     @ObservedObject var explorer: ExplorerUIState
 
+    private var inFiles: Bool {
+        vm.screen == .unlocked && vm.pendingRecoveryKey == nil && !explorer.hasActiveModal
+            && vm.pendingConflictBatch == nil && browser.section == .files
+    }
+
     var body: some Commands {
         CommandMenu("Vault") {
             Button("Sync Now") { Task { await vm.syncNow() } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(vm.screen != .unlocked || vm.isSyncing)
+                .disabled(vm.screen != .unlocked || vm.pendingRecoveryKey != nil || vm.isSyncing)
             Button("Find…") { browser.section = .search }
                 .keyboardShortcut("f")
-                .disabled(vm.screen != .unlocked)
+                .disabled(vm.screen != .unlocked || vm.pendingRecoveryKey != nil || explorer.hasActiveModal)
             Button("Trash & Deleted History") { browser.section = .trash }
-                .disabled(vm.screen != .unlocked)
+                .disabled(vm.screen != .unlocked || vm.pendingRecoveryKey != nil || explorer.hasActiveModal)
             Divider()
-            Button("Back") { Task { await browser.goBack() } }
-                .keyboardShortcut("[")
-                .disabled(vm.screen != .unlocked || !browser.canGoBack)
-            Button("Forward") { Task { await browser.goForward() } }
-                .keyboardShortcut("]")
-                .disabled(vm.screen != .unlocked || !browser.canGoForward)
-            Button("Enclosing Folder") {
-                browser.section = .files
+            // ⌘[, ⌘] and ⌘↑ are handled by `BrowserKeyMonitor` so text fields and non-Files panes are never hijacked.
+            Button("Back  (⌘[)") { Task { await browser.goBack() } }
+                .disabled(!inFiles || !browser.canGoBack)
+            Button("Forward  (⌘])") { Task { await browser.goForward() } }
+                .disabled(!inFiles || !browser.canGoForward)
+            Button("Enclosing Folder  (⌘↑)") {
                 Task { await browser.goUp() }
             }
-            .keyboardShortcut(.upArrow)
-            .disabled(vm.screen != .unlocked || browser.breadcrumbs.isEmpty)
+            .disabled(!inFiles || browser.breadcrumbs.isEmpty)
             Divider()
             Button("Change Vault Password…") {
                 explorer.requestBrowserSheet(.changePassword) {

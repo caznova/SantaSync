@@ -295,11 +295,16 @@ struct LockedView: View {
     @State private var password = ""
     @State private var recoveryKey = ""
     @State private var useRecoveryKey = false
-    @State private var selectedSlotID = "auto"
+    @State private var selectedSlotID: String
     @State private var submission: Task<Void, Never>?
     private enum Field { case password, recoveryKey }
     @FocusState private var focus: Field?
     @Environment(\.scenePhase) private var scenePhase
+
+    init(container: AppContainer) {
+        self.container = container
+        _selectedSlotID = State(initialValue: container.preferences.stealthLockScreen ? "auto" : container.instanceID)
+    }
 
     private func scrub() {
         password = ""; recoveryKey = ""; focus = nil
@@ -354,7 +359,17 @@ struct LockedView: View {
                         }
                         .onChange(of: selectedSlotID) { _, chosen in
                             if chosen != "auto" && chosen != container.instanceID {
-                                Task { await container.switchToInstance(chosen) }
+                                Task {
+                                    await container.switchToInstance(chosen)
+                                    if container.instanceID != chosen {
+                                        selectedSlotID = container.instanceID
+                                    }
+                                }
+                            }
+                        }
+                        .onChange(of: container.instanceID) { _, newID in
+                            if !container.preferences.stealthLockScreen && selectedSlotID != "auto" {
+                                selectedSlotID = newID
                             }
                         }
                         Button {
@@ -362,7 +377,7 @@ struct LockedView: View {
                         } label: {
                             Label("Add New Host Instance…", systemImage: "plus.circle")
                         }
-                        .disabled(container.vault.isBusy)
+                        .disabled(container.vault.isBusy || container.preferences.vaultInstances.count >= VaultInstanceSlot.maxSlots)
                     }
                 }
                 Section {

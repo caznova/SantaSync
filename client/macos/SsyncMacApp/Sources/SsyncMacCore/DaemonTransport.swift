@@ -151,6 +151,7 @@ extension DaemonTransport {
         } catch let error as DaemonError where error.code == .uploadBusy {
             guard let retryAfterMs = error.retryAfterMs else { throw error }
             try await Task.sleep(for: .milliseconds(Int64(min(retryAfterMs, DaemonError.maxRetryAfterMs)) + 50))
+            try Task.checkCancellation()
             return try await lock()
         }
     }

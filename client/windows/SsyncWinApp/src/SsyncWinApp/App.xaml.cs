@@ -82,6 +82,7 @@ public partial class App : Application
         _session?.Dispose();
         Host = host;
         var prefs = AppPreferences.Load(Host.PreferencesPath);
+        ThemePalette.Apply(prefs.Theme);
         Client = client;
         if (Host != HostProfile.Default || HostProfile.HasAdditionalVault()) prefs.RememberWithWindowsHello = false;
         KeyStore = new DpapiSessionKeyStore(Host.HelloPath, Host.HelloName);
@@ -121,7 +122,7 @@ public partial class App : Application
         _lockEpoch++;
         _main?.ClearInputs();
         Wipe();
-        foreach (var w in Windows.OfType<Window>().Where(w => w is BrowserWindow or PreviewWindow or SettingsWindow).ToList()) w.Close();
+        foreach (var w in Windows.OfType<Window>().Where(w => w is BrowserWindow or PreviewWindow or VersionHistoryWindow or SettingsWindow).ToList()) w.Close();
         await Vault.LockAsync(requirePassword);
         Vault.InfoMessage = null;
         Vault.ServerUrl = "";
@@ -136,14 +137,16 @@ public partial class App : Application
         _main!.IsEnabled = false;
         var epoch = _lockEpoch;
         DaemonClient? candidate = null;
+        HostProfile? createdTarget = null;
         try
         {
-            var target = setup ? new HostProfile(Guid.NewGuid()) : secret == null ? HostProfile.Default :
+            var target = setup ? (createdTarget = new HostProfile(Guid.NewGuid())) : secret == null ? HostProfile.Default :
                 await HostProfile.MatchAsync(recovery ? secret.Trim() : secret, recovery);
             if (epoch != _lockEpoch || _exiting) return;
             if (target == null) throw new InvalidDataException();
             if (target != Host)
             {
+                var previousHost = Host;
                 Wipe();
                 foreach (var w in Windows.OfType<Window>().Where(w => w != _main).ToList()) w.Close();
                 await Vault.LockAsync(false);
@@ -160,9 +163,11 @@ public partial class App : Application
                 var previous = Client;
                 Bind(target, candidate);
                 candidate = null;
+                createdTarget = null;
                 _autoLock.IsUnlocked = true;
                 _main.BindVault();
                 await previous.DisposeAsync();
+                previousHost.DeleteUnconfigured();
                 if (epoch != _lockEpoch || _exiting) return;
                 await Vault.RefreshAsync();
             }
@@ -179,7 +184,11 @@ public partial class App : Application
             }
             if (epoch != _lockEpoch && !_exiting) await Vault.LockAsync(false);
         }
-        catch (Exception ex) when (ex is DaemonException or InvalidOperationException or IOException or InvalidDataException
+        catch (DaemonException de)
+        {
+            Vault.ErrorMessage = VaultViewModel.UserMessage(de.Code);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException
             or System.ComponentModel.Win32Exception or UnauthorizedAccessException or OperationCanceledException)
         {
             Vault.ErrorMessage = "Unable to open the vault. Check your credentials and try again.";
@@ -187,6 +196,7 @@ public partial class App : Application
         finally
         {
             if (candidate != null) await candidate.DisposeAsync();
+            createdTarget?.DeleteUnconfigured();
             _switching = false;
             _autoLock.IsUnlocked = Vault.Screen == AppScreen.Dashboard;
             _main.IsEnabled = true;

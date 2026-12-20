@@ -1,7 +1,63 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace SsyncWinCore;
+
+/// Growable NDJSON line accumulator that deterministically zeroes old arrays on resize,
+/// consumed line slices after dispatch, and its backing storage on disposal.
+internal sealed class ZeroingLineBuffer(int initialCapacity = 1024) : IDisposable
+{
+    private byte[] _buffer = new byte[Math.Max(64, initialCapacity)];
+    private int _length;
+
+    public byte[] DebugBackingBuffer => _buffer;
+
+    public void Feed(ReadOnlySpan<byte> chunk, Action<ReadOnlyMemory<byte>> onLine)
+    {
+        var start = 0;
+        for (var i = 0; i < chunk.Length; i++)
+        {
+            if (chunk[i] != (byte)'\n') continue;
+            Append(chunk[start..i]);
+            start = i + 1;
+            var lineLen = _length > 0 && _buffer[_length - 1] == (byte)'\r' ? _length - 1 : _length;
+            try
+            {
+                if (lineLen > 0) onLine(_buffer.AsMemory(0, lineLen));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(_buffer.AsSpan(0, _length));
+                _length = 0;
+            }
+        }
+        if (start < chunk.Length) Append(chunk[start..]);
+    }
+
+    private void Append(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty) return;
+        var needed = checked(_length + data.Length);
+        if (needed > _buffer.Length)
+        {
+            var nextCap = _buffer.Length;
+            while (nextCap < needed) nextCap = checked(nextCap * 2);
+            var next = new byte[nextCap];
+            _buffer.AsSpan(0, _length).CopyTo(next);
+            CryptographicOperations.ZeroMemory(_buffer);
+            _buffer = next;
+        }
+        data.CopyTo(_buffer.AsSpan(_length));
+        _length = needed;
+    }
+
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(_buffer);
+        _length = 0;
+    }
+}
 
 public sealed class ProcessDaemonTransport(string executablePath, string? stateDirectory = null) : IDaemonTransport
 {
@@ -66,30 +122,23 @@ public sealed class ProcessDaemonTransport(string executablePath, string? stateD
         _process = p;
         _ = Task.Run(async () =>
         {
+            var chunk = new byte[8192];
+            using var acc = new ZeroingLineBuffer(1024);
             try
             {
                 var stream = p.StandardOutput.BaseStream;
-                var chunk = new byte[8192];
-                var acc = new MemoryStream(256);
                 int n;
                 while ((n = await stream.ReadAsync(chunk)) > 0)
                 {
-                    var start = 0;
-                    for (var i = 0; i < n; i++)
-                    {
-                        if (chunk[i] != (byte)'\n') continue;
-                        acc.Write(chunk, start, i - start);
-                        var line = acc.ToArray(); // a fresh zeroable buffer, never a string
-                        acc.SetLength(0);
-                        start = i + 1;
-                        var len = line.Length > 0 && line[^1] == (byte)'\r' ? line.Length - 1 : line.Length;
-                        if (len > 0) LineReceived?.Invoke(line.AsMemory(0, len));
-                        Array.Clear(line); // dispatched; line bytes may carry key material
-                    }
-                    if (start < n) acc.Write(chunk, start, n - start);
+                    acc.Feed(chunk.AsSpan(0, n), line => LineReceived?.Invoke(line));
+                    CryptographicOperations.ZeroMemory(chunk.AsSpan(0, n));
                 }
             }
             catch (Exception) { }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(chunk);
+            }
             Terminated?.Invoke("helper output closed");
         });
         return Task.CompletedTask;

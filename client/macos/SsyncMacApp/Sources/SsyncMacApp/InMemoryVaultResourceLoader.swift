@@ -237,7 +237,7 @@ final class InMemoryVideoPosterExtractor {
             trackedGeneration = gen
             failed.removeAll()
         }
-        let key = "\(gen):\(node.id)"
+        let key = "\(gen):\(node.id):\(node.mtimeMs):\(node.size)"
         guard !inFlight.contains(key), !failed.contains(key) else { return }
 
         inFlight.insert(key)
@@ -372,6 +372,10 @@ final class InMemoryVideoPosterExtractor {
         } else {
             activeCount = max(0, activeCount - 1)
         }
+    }
+
+    func clear() {
+        failed.removeAll()
     }
 
     private nonisolated static func downsampleImage(_ data: Data, maxPixelSize: Int) -> CGImage? {

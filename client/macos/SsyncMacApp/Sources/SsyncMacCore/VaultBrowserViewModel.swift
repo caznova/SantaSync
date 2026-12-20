@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Sidebar sections of the Vault Browser window.
@@ -95,10 +96,15 @@ public final class VaultBrowserViewModel: ObservableObject {
     /// Slack added to an eviction after `no_space`, like Android's `DownloadGuard`.
     public static let evictionSlack: UInt64 = 16 * 1024 * 1024
     public static let maxCachedThumbnails = 600
+    public static let maxConcurrentThumbnails = 6
 
     // MARK: Navigation
 
-    @Published public var section: BrowserSection = .files
+    @Published public var section: BrowserSection = .files {
+        didSet {
+            if oldValue != section { clearSelection() }
+        }
+    }
     @Published public private(set) var currentFolderId: String = VaultNode.rootID
     /// Folders from the first one under the root down to the current folder (empty at the root).
     @Published public private(set) var breadcrumbs: [VaultNode] = []
@@ -167,6 +173,7 @@ public final class VaultBrowserViewModel: ObservableObject {
     @Published public private(set) var deletedItems: [DeletedVaultNode] = []
     @Published public private(set) var deletedTotal: UInt64 = 0
     @Published public var deletedSearchQuery = ""
+    @Published public private(set) var searchedDeletedQuery = ""
     @Published public private(set) var isLoadingDeleted = false
     @Published public private(set) var versionHistoryLimit: UInt32 = VersionHistoryLimits.defaultMaxVersions
     @Published public private(set) var isApplyingVersionLimit = false
@@ -187,6 +194,8 @@ public final class VaultBrowserViewModel: ObservableObject {
     private var deletedGeneration: UInt64 = 0
     private var thumbnailOrder: [String] = []
     private var thumbnailsInFlight: Set<String> = []
+    private var activeThumbnailRPCs = 0
+    private var thumbnailWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     private var stopRequested = false
     private var unlockTask: Task<Void, Never>?
 
@@ -286,12 +295,17 @@ public final class VaultBrowserViewModel: ObservableObject {
         deletedItems = []
         deletedTotal = 0
         deletedSearchQuery = ""
+        searchedDeletedQuery = ""
         isLoadingDeleted = false
         versionHistoryLimit = VersionHistoryLimits.defaultMaxVersions
         isApplyingVersionLimit = false
         thumbnailCache = [:]
         thumbnailOrder = []
         thumbnailsInFlight = []
+        let waiters = thumbnailWaiters
+        thumbnailWaiters = []
+        activeThumbnailRPCs = 0
+        for w in waiters { w.continuation.resume(returning: false) }
         selectedNode = nil
         selectedIDs = []
         selectionAnchorID = nil
@@ -326,6 +340,7 @@ public final class VaultBrowserViewModel: ObservableObject {
         guard isUnlocked else { return }
         await reloadCurrentFolder()
         if !searchedQuery.isEmpty { await runSearch() }
+        if !cutNodes.isEmpty { await pruneMissingCutNodes() }
         if section == .trash {
             await refreshTrash()
             await refreshDeletedNodes()
@@ -407,9 +422,45 @@ public final class VaultBrowserViewModel: ObservableObject {
     }
 
     public func reloadCurrentFolder() async {
+        let oldByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         let keep = selectedNode
         await openFolder(currentFolderId, recordHistory: false)
-        if let keep, let fresh = items.first(where: { $0.id == keep.id }) { selectedNode = fresh }
+        guard isUnlocked else { return }
+        for fresh in items {
+            if let old = oldByID[fresh.id], Self.contentMetadataChanged(from: old, to: fresh) {
+                invalidateThumbnail(for: fresh.id)
+            }
+        }
+        guard section == .files else { return }
+        let presentIDs = Set(items.map(\.id))
+        let surviving = selectedIDs.intersection(presentIDs)
+        if surviving != selectedIDs {
+            selectedIDs = surviving
+            if let anchor = selectionAnchorID, !surviving.contains(anchor) {
+                selectionAnchorID = surviving.first
+            }
+        }
+        if let keep {
+            if let fresh = items.first(where: { $0.id == keep.id }), surviving.contains(fresh.id) {
+                if Self.contentMetadataChanged(from: keep, to: fresh)
+                    || (!fresh.isDirectory && selectedPreview == nil && !isLoadingPreview)
+                {
+                    setPrimary(fresh)
+                } else {
+                    selectedNode = fresh
+                }
+            } else if surviving.count == 1, let onlyID = surviving.first,
+                let onlyNode = items.first(where: { $0.id == onlyID })
+            {
+                setPrimary(onlyNode)
+            } else {
+                setPrimary(nil)
+            }
+        } else if surviving.count == 1, let onlyID = surviving.first,
+            let onlyNode = items.first(where: { $0.id == onlyID })
+        {
+            setPrimary(onlyNode)
+        }
     }
 
     public func loadMore() async {
@@ -462,11 +513,49 @@ public final class VaultBrowserViewModel: ObservableObject {
         isSearching = true
         defer { if sg == searchGeneration { isSearching = false } }
         do {
+            let oldByID = Dictionary(uniqueKeysWithValues: searchResults.map { ($0.id, $0) })
+            let keep = selectedNode
             let r = try await transport.search(query: q, offset: 0, limit: Self.searchPageSize)
             guard g == generation, sg == searchGeneration else { return }
             searchResults = r.items
             searchedQuery = q
             searchHasMore = r.items.count >= Int(Self.searchPageSize)
+            for fresh in searchResults {
+                if let old = oldByID[fresh.id], Self.contentMetadataChanged(from: old, to: fresh) {
+                    invalidateThumbnail(for: fresh.id)
+                }
+            }
+            if section == .search {
+                let presentIDs = Set(searchResults.map(\.id))
+                let surviving = selectedIDs.intersection(presentIDs)
+                if surviving != selectedIDs {
+                    selectedIDs = surviving
+                    if let anchor = selectionAnchorID, !surviving.contains(anchor) {
+                        selectionAnchorID = surviving.first
+                    }
+                }
+                if let keep {
+                    if let fresh = searchResults.first(where: { $0.id == keep.id }), surviving.contains(fresh.id) {
+                        if Self.contentMetadataChanged(from: keep, to: fresh)
+                            || (!fresh.isDirectory && selectedPreview == nil && !isLoadingPreview)
+                        {
+                            setPrimary(fresh)
+                        } else {
+                            selectedNode = fresh
+                        }
+                    } else if surviving.count == 1, let onlyID = surviving.first,
+                        let onlyNode = searchResults.first(where: { $0.id == onlyID })
+                    {
+                        setPrimary(onlyNode)
+                    } else {
+                        setPrimary(nil)
+                    }
+                } else if surviving.count == 1, let onlyID = surviving.first,
+                    let onlyNode = searchResults.first(where: { $0.id == onlyID })
+                {
+                    setPrimary(onlyNode)
+                }
+            }
         } catch {
             guard g == generation, sg == searchGeneration else { return }
             fail(error, inline: false)
@@ -802,10 +891,15 @@ public final class VaultBrowserViewModel: ObservableObject {
             let r = try await transport.deleteNodes(ids: ids)
             guard g == generation else { return false }
             let gone = Set(ids)
+            for id in gone { invalidateThumbnail(for: id) }
             items.removeAll { gone.contains($0.id) }
             searchResults.removeAll { gone.contains($0.id) }
             setSelection(selectedIDs.subtracting(gone))
             if let s = selectedNode, gone.contains(s.id) { setPrimary(nil) }
+            if !cutNodeIDs.isDisjoint(with: gone) {
+                cutNodeIDs.subtract(gone)
+                cutNodes.removeAll { gone.contains($0.id) }
+            }
             // Deleting a folder on the current path leaves it; go to the nearest surviving ancestor.
             if let i = breadcrumbs.firstIndex(where: { gone.contains($0.id) }) {
                 let target = i == 0 ? VaultNode.rootID : breadcrumbs[i - 1].id
@@ -816,6 +910,9 @@ public final class VaultBrowserViewModel: ObservableObject {
             backStack.removeAll { gone.contains($0) }
             forwardStack.removeAll { gone.contains($0) }
             if !searchedQuery.isEmpty { await runSearch() }
+            if !cutNodes.isEmpty && nodes.contains(where: \.isDirectory) {
+                await pruneMissingCutNodes()
+            }
             await refreshPins()
             await vault.refreshStorage()
             let count = max(r.deletedCount, UInt64(nodes.count))
@@ -884,14 +981,61 @@ public final class VaultBrowserViewModel: ObservableObject {
         let g = generation
         thumbnailsInFlight.insert(node.id)
         defer { if g == generation { thumbnailsInFlight.remove(node.id) } }
+        guard await acquireThumbnailSlot(generation: g) else { return }
+        defer { releaseThumbnailSlot(generation: g) }
+        guard !Task.isCancelled, isUnlocked, g == generation, thumbnailCache[node.id] == nil else { return }
         guard let r = try? await guardedDownload({ try await self.transport.thumbnail(id: node.id) }),
             g == generation, let data = r.data
         else { return }
+        if thumbnailCache[node.id] == nil {
+            thumbnailOrder.append(node.id)
+            if thumbnailOrder.count > Self.maxCachedThumbnails {
+                let drop = thumbnailOrder.removeFirst()
+                thumbnailCache[drop] = nil
+            }
+        }
         thumbnailCache[node.id] = data
-        thumbnailOrder.append(node.id)
-        if thumbnailOrder.count > Self.maxCachedThumbnails {
-            let drop = thumbnailOrder.removeFirst()
-            thumbnailCache[drop] = nil
+    }
+
+    private func acquireThumbnailSlot(generation g: UInt64) async -> Bool {
+        if Task.isCancelled || !isUnlocked || g != generation { return false }
+        if activeThumbnailRPCs < Self.maxConcurrentThumbnails {
+            activeThumbnailRPCs += 1
+            return true
+        }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled || !self.isUnlocked || g != self.generation {
+                    cont.resume(returning: false)
+                } else if self.activeThumbnailRPCs < Self.maxConcurrentThumbnails {
+                    self.activeThumbnailRPCs += 1
+                    cont.resume(returning: true)
+                } else {
+                    self.thumbnailWaiters.append((id: waiterID, continuation: cont))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelThumbnailWaiter(waiterID)
+            }
+        }
+    }
+
+    private func cancelThumbnailWaiter(_ id: UUID) {
+        if let idx = thumbnailWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = thumbnailWaiters.remove(at: idx)
+            waiter.continuation.resume(returning: false)
+        }
+    }
+
+    private func releaseThumbnailSlot(generation g: UInt64) {
+        guard g == generation else { return }
+        if !thumbnailWaiters.isEmpty {
+            let next = thumbnailWaiters.removeFirst()
+            next.continuation.resume(returning: true)
+        } else {
+            activeThumbnailRPCs = max(0, activeThumbnailRPCs - 1)
         }
     }
 
@@ -903,20 +1047,49 @@ public final class VaultBrowserViewModel: ObservableObject {
     }
 
     public func exportFile(id: String, destPath: String, displayName: String? = nil) async {
+        await performSafeExport(
+            destPath: destPath,
+            successMessage: "Exported \(displayName ?? (destPath as NSString).lastPathComponent)."
+        ) { targetPath in
+            try await self.transport.exportFile(id: id, destPath: targetPath)
+        }
+    }
+
+    private func performSafeExport(
+        destPath: String,
+        successMessage: String,
+        exportRPC: @MainActor (String) async throws -> OkResult
+    ) async {
         guard isUnlocked else { return }
-        // The save panel already asked before replacing; the helper refuses an existing file.
-        if FileManager.default.fileExists(atPath: destPath) {
-            do { try FileManager.default.removeItem(atPath: destPath) } catch {
-                vault.showError("The existing file could not be replaced. Choose another name.")
-                return
-            }
+        var st = stat()
+        let destinationExists = lstat(destPath, &st) == 0
+        let targetPath: String
+        if destinationExists {
+            let destURL = URL(fileURLWithPath: destPath)
+            let filename = destURL.lastPathComponent
+            targetPath = destURL
+                .deletingLastPathComponent()
+                .appendingPathComponent(".\(filename).ssync-export-\(UUID().uuidString).part")
+                .path
+        } else {
+            targetPath = destPath
         }
         do {
-            let r = try await guardedDownload { try await self.transport.exportFile(id: id, destPath: destPath) }
-            if r.ok {
-                vault.showInfo("Exported \(displayName ?? (destPath as NSString).lastPathComponent).")
+            let r = try await guardedDownload { try await exportRPC(targetPath) }
+            guard r.ok else {
+                if destinationExists { try? FileManager.default.removeItem(atPath: targetPath) }
+                return
             }
+            if destinationExists {
+                if Darwin.rename(targetPath, destPath) != 0 {
+                    try? FileManager.default.removeItem(atPath: targetPath)
+                    vault.showError("The existing file could not be replaced. Choose another name.")
+                    return
+                }
+            }
+            vault.showInfo(successMessage)
         } catch {
+            if destinationExists { try? FileManager.default.removeItem(atPath: targetPath) }
             vault.report(error)
         }
     }
@@ -958,7 +1131,7 @@ public final class VaultBrowserViewModel: ObservableObject {
         do {
             let updated = try await transport.setPinned(id: node.id, pinned: pinned)
             guard g == generation else { return }
-            replace(updated)
+            replace(updated, checkContentChange: false)
             // Children of an open folder inherit the change; refresh what is shown below it.
             if node.isDirectory, breadcrumbs.contains(where: { $0.id == node.id }) {
                 await reloadCurrentFolder()
@@ -1129,6 +1302,7 @@ public final class VaultBrowserViewModel: ObservableObject {
             let page = try await transport.listDeletedNodes(
                 parentID: parentID, query: query.isEmpty ? nil : query, offset: 0, limit: Self.deletedPageSize)
             guard g == generation, dg == deletedGeneration else { return }
+            searchedDeletedQuery = query
             deletedItems = page.items
             deletedTotal = page.total
         } catch {
@@ -1141,7 +1315,7 @@ public final class VaultBrowserViewModel: ObservableObject {
         guard isUnlocked, hasMoreDeleted, !isLoadingDeleted else { return }
         let dg = deletedGeneration
         let g = generation
-        let query = deletedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = searchedDeletedQuery
         isLoadingDeleted = true
         defer { if dg == deletedGeneration { isLoadingDeleted = false } }
         guard let page = try? await transport.listDeletedNodes(
@@ -1172,6 +1346,7 @@ public final class VaultBrowserViewModel: ObservableObject {
                 cutNodeIDs.subtract(gone)
                 cutNodes.removeAll { gone.contains($0.id) }
             }
+            for id in gone { invalidateThumbnail(for: id) }
             if let i = breadcrumbs.firstIndex(where: { gone.contains($0.id) }) {
                 let target = i == 0 ? VaultNode.rootID : breadcrumbs[i - 1].id
                 await openFolder(target, recordHistory: false)
@@ -1181,6 +1356,9 @@ public final class VaultBrowserViewModel: ObservableObject {
             backStack.removeAll { gone.contains($0) }
             forwardStack.removeAll { gone.contains($0) }
             if !searchedQuery.isEmpty { await runSearch() }
+            if !cutNodes.isEmpty && nodes.contains(where: \.isDirectory) {
+                await pruneMissingCutNodes()
+            }
             await refreshPins()
             await refreshTrash()
             await vault.refreshStorage()
@@ -1312,9 +1490,20 @@ public final class VaultBrowserViewModel: ObservableObject {
         do {
             let restored = try await transport.restoreNodeVersion(id: id, versionSeq: versionSeq)
             guard g == generation else { return nil }
+            invalidateThumbnail(for: id)
+            let wasSelected = selectedNode?.id == id
+            if wasSelected {
+                selectedPreview = nil
+                isLoadingPreview = false
+            }
             replace(restored)
             await reloadCurrentFolder()
             if !searchedQuery.isEmpty { await runSearch() }
+            if wasSelected, let current = selectedNode, current.id == id, !current.isDirectory,
+                selectedPreview == nil, !isLoadingPreview
+            {
+                setPrimary(current)
+            }
             await refreshTrash()
             await refreshDeletedNodes()
             await vault.refreshStorage()
@@ -1339,22 +1528,11 @@ public final class VaultBrowserViewModel: ObservableObject {
     public func exportNodeVersion(
         id: String, versionSeq: UInt64, destPath: String, displayName: String? = nil
     ) async {
-        guard isUnlocked else { return }
-        if FileManager.default.fileExists(atPath: destPath) {
-            do { try FileManager.default.removeItem(atPath: destPath) } catch {
-                vault.showError("The existing file could not be replaced. Choose another name.")
-                return
-            }
-        }
-        do {
-            let r = try await guardedDownload {
-                try await self.transport.exportNodeVersion(id: id, versionSeq: versionSeq, destPath: destPath)
-            }
-            if r.ok {
-                vault.showInfo("Exported \(displayName ?? (destPath as NSString).lastPathComponent) (seq #\(versionSeq)).")
-            }
-        } catch {
-            vault.report(error)
+        await performSafeExport(
+            destPath: destPath,
+            successMessage: "Exported \(displayName ?? (destPath as NSString).lastPathComponent) (seq #\(versionSeq))."
+        ) { targetPath in
+            try await self.transport.exportNodeVersion(id: id, versionSeq: versionSeq, destPath: targetPath)
         }
     }
 
@@ -1383,11 +1561,64 @@ public final class VaultBrowserViewModel: ObservableObject {
         }
     }
 
-    private func replace(_ node: VaultNode) {
+    private nonisolated static func contentMetadataChanged(from old: VaultNode, to fresh: VaultNode) -> Bool {
+        old.size != fresh.size || old.mtimeMs != fresh.mtimeMs || old.hasThumb != fresh.hasThumb
+            || old.mime != fresh.mime || old.width != fresh.width || old.height != fresh.height
+            || old.durationMs != fresh.durationMs
+    }
+
+    private func invalidateThumbnail(for id: String) {
+        thumbnailCache.removeValue(forKey: id)
+        thumbnailOrder.removeAll { $0 == id }
+    }
+
+    private func pruneMissingCutNodes() async {
+        guard isUnlocked, !cutNodes.isEmpty else { return }
+        let g = generation
+        var liveByID: [String: VaultNode] = [:]
+        for n in searchResults + items { liveByID[n.id] = n }
+        var kept: [VaultNode] = []
+        kept.reserveCapacity(cutNodes.count)
+        for cut in cutNodes {
+            if let visible = liveByID[cut.id] {
+                kept.append(visible)
+                continue
+            }
+            do {
+                let fresh = try await transport.getNode(id: cut.id)
+                guard g == generation, isUnlocked else { return }
+                kept.append(fresh)
+            } catch let e as DaemonError where e.code == .notFound {
+                guard g == generation, isUnlocked else { return }
+                invalidateThumbnail(for: cut.id)
+            } catch {
+                guard g == generation, isUnlocked else { return }
+                kept.append(cut)
+            }
+        }
+        guard g == generation, isUnlocked else { return }
+        cutNodes = kept
+        cutNodeIDs = Set(kept.map(\.id))
+    }
+
+    private func replace(_ node: VaultNode, checkContentChange: Bool = true) {
+        let old = items.first(where: { $0.id == node.id })
+            ?? searchResults.first(where: { $0.id == node.id })
+            ?? (selectedNode?.id == node.id ? selectedNode : nil)
+        let changed = checkContentChange && (old.map { Self.contentMetadataChanged(from: $0, to: node) } ?? false)
+        if changed {
+            invalidateThumbnail(for: node.id)
+        }
         if let i = items.firstIndex(where: { $0.id == node.id }) { items[i] = node }
         if let i = searchResults.firstIndex(where: { $0.id == node.id }) { searchResults[i] = node }
         if let i = breadcrumbs.firstIndex(where: { $0.id == node.id }) { breadcrumbs[i] = node }
-        if selectedNode?.id == node.id { selectedNode = node }
+        if selectedNode?.id == node.id {
+            if changed {
+                setPrimary(node)
+            } else {
+                selectedNode = node
+            }
+        }
     }
 
     private func fail(_ error: any Error, inline: Bool) {

@@ -1,63 +1,230 @@
 <Window x:Class="SsyncWinApp.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Ssync Settings" Width="520" Height="680">
-  <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <StackPanel Margin="24">
-      <TextBlock Text="{Binding ErrorMessage}" Foreground="#C42B1C" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
-      <TextBlock Text="{Binding InfoMessage}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-
-      <TextBlock Text="Drive &amp; folder mount" FontSize="16" FontWeight="SemiBold" Margin="0,8" />
-      <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="DriveMode" Content="Drive letter" GroupName="mode" Checked="Mode_Changed" Margin="0,0,16,0" />
-        <RadioButton x:Name="FolderMode" Content="Folder" GroupName="mode" Checked="Mode_Changed" />
-      </StackPanel>
-      <ComboBox x:Name="DriveBox" Width="100" HorizontalAlignment="Left" Margin="0,8" AutomationProperties.Name="Drive letter" />
-      <DockPanel x:Name="FolderRow" Margin="0,8">
-        <Button DockPanel.Dock="Right" Content="Choose…" Click="ChooseFolder_Click" Margin="8,0,0,0" />
-        <TextBox x:Name="FolderPath" IsReadOnly="True" AutomationProperties.Name="Mount folder" />
+        Title="sSync — Settings" Width="580" Height="740"
+        MinWidth="500" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource SurfaceWindowBrush}">
+  <DockPanel>
+    <!-- Top Glass Header -->
+    <Border DockPanel.Dock="Top"
+            Background="{DynamicResource SurfaceSidebarBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="20,14">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Save Settings" Style="{StaticResource PrimaryPillButtonStyle}" Click="Save_Click" VerticalAlignment="Center" />
+        <StackPanel Orientation="Horizontal">
+          <Border Width="36" Height="36" CornerRadius="10"
+                  Background="{DynamicResource AccentSoftBrush}"
+                  BorderBrush="{DynamicResource AccentBorderBrush}"
+                  BorderThickness="1"
+                  Margin="0,0,12,0">
+            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="16"
+                       Foreground="{DynamicResource AccentBrandBrush}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Settings &amp; Preferences" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+            <TextBlock Text="Configure drive mounting, auto-lock security, theme, and retention." FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </StackPanel>
+        </StackPanel>
       </DockPanel>
-      <CheckBox Content="Mount automatically after unlock" IsChecked="{Binding Preferences.AutoMount}" />
-      <Button Content="Apply Mount Settings (remounts)" Click="ApplyMount_Click" HorizontalAlignment="Left" Margin="0,8" />
+    </Border>
 
-      <TextBlock Text="Security" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
-      <CheckBox x:Name="HelloBox" Content="Remember with Windows Hello" IsChecked="{Binding Preferences.RememberWithWindowsHello}" />
-      <CheckBox Content="Lock when the PC sleeps" IsChecked="{Binding Preferences.LockOnSleep}" />
-      <CheckBox Content="Lock when the screen locks" IsChecked="{Binding Preferences.LockOnScreenLock}" />
-      <CheckBox x:Name="ShieldBox" Content="Hide Ssync windows from screen capture and Recall" IsChecked="{Binding Preferences.ExcludeFromScreenCapture}" />
-      <StackPanel Orientation="Horizontal" Margin="0,8">
-        <TextBlock Text="Lock after idle:" VerticalAlignment="Center" Margin="0,0,8,0" />
-        <ComboBox x:Name="IdleBox" Width="120" AutomationProperties.Name="Idle timeout" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="20,16,20,24">
+        <!-- Error Banner -->
+        <Border x:Name="SettingsErrorBanner"
+                Visibility="Collapsed"
+                Background="{DynamicResource DangerSoftBrush}"
+                BorderBrush="{DynamicResource DangerBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="12,9"
+                Margin="0,0,0,12">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" Text="&#xE783;" Foreground="{DynamicResource DangerBrush}" FontSize="15" VerticalAlignment="Center" Margin="0,0,10,0" />
+            <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource DangerBrush}" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Assertive" />
+          </DockPanel>
+        </Border>
+
+        <!-- Info Banner -->
+        <Border x:Name="SettingsInfoBanner"
+                Visibility="Collapsed"
+                Background="{DynamicResource SuccessSoftBrush}"
+                CornerRadius="10"
+                Padding="12,9"
+                Margin="0,0,0,12">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" Text="&#xE73E;" Foreground="{DynamicResource SuccessBrush}" FontSize="15" VerticalAlignment="Center" Margin="0,0,10,0" />
+            <TextBlock Text="{Binding InfoMessage}" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+          </DockPanel>
+        </Border>
+
+        <!-- 1. Drive & Folder Mount Card -->
+        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEDA2;" FontSize="15" Foreground="{DynamicResource AccentBrandBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <TextBlock Text="Drive &amp; Folder Mount" Style="{StaticResource SectionTitleStyle}" />
+            </StackPanel>
+            <TextBlock Text="Expose your encrypted vault in Windows Explorer via WinFsp without storing plaintext on disk."
+                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+            <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,10">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                  <RadioButton x:Name="DriveMode" Content="Virtual drive letter (e.g. S:)" GroupName="mode" Checked="Mode_Changed" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,20,0" />
+                  <RadioButton x:Name="FolderMode" Content="Local folder path" GroupName="mode" Checked="Mode_Changed" Foreground="{DynamicResource TextPrimaryBrush}" />
+                </StackPanel>
+
+                <ComboBox x:Name="DriveBox" Width="120" HorizontalAlignment="Left" AutomationProperties.Name="Drive letter" />
+
+                <DockPanel x:Name="FolderRow">
+                  <Button DockPanel.Dock="Right" Content="Choose Folder…" Style="{StaticResource SecondaryPillButtonStyle}" Click="ChooseFolder_Click" Margin="8,0,0,0" />
+                  <TextBox x:Name="FolderPath" IsReadOnly="True" Padding="8,6" AutomationProperties.Name="Mount folder" />
+                </DockPanel>
+              </StackPanel>
+            </Border>
+
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="Apply &amp; Remount" Style="{StaticResource SecondaryPillButtonStyle}" Click="ApplyMount_Click" />
+              <CheckBox Content="Mount automatically after unlocking" IsChecked="{Binding Preferences.AutoMount}" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+            </DockPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 2. Security & Privacy Shield Card -->
+        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72E;" FontSize="15" Foreground="{DynamicResource SuccessBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <TextBlock Text="Security &amp; Privacy Shield" Style="{StaticResource SectionTitleStyle}" />
+            </StackPanel>
+            <TextBlock Text="Control biometric unlock, automatic locking triggers, and screen capture protection."
+                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+            <CheckBox x:Name="HelloBox" Content="Remember session key with Windows Hello" IsChecked="{Binding Preferences.RememberWithWindowsHello}" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+            <CheckBox Content="Lock automatically when the PC goes to sleep" IsChecked="{Binding Preferences.LockOnSleep}" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+            <CheckBox Content="Lock automatically when the Windows screen locks" IsChecked="{Binding Preferences.LockOnScreenLock}" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+            <CheckBox x:Name="ShieldBox" Content="Hide sSync windows from screen capture, sharing, and Windows Recall" IsChecked="{Binding Preferences.ExcludeFromScreenCapture}" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,12" />
+
+            <Border Style="{StaticResource SubtleCardBorderStyle}">
+              <DockPanel>
+                <ComboBox x:Name="IdleBox" DockPanel.Dock="Right" Width="140" AutomationProperties.Name="Idle timeout" />
+                <TextBlock Text="Auto-lock after inactivity" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+          </StackPanel>
+        </Border>
+
+        <!-- 3. Appearance & Vault Storage Card -->
+        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE790;" FontSize="15" Foreground="#7C3AED" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <TextBlock Text="Appearance, Cache &amp; Version History" Style="{StaticResource SectionTitleStyle}" />
+            </StackPanel>
+            <TextBlock Text="Customize color theme, local disk space reserve, and historical file revision retention."
+                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+            <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,8">
+              <DockPanel>
+                <ComboBox x:Name="ThemeBox" DockPanel.Dock="Right" Width="140" SelectionChanged="Theme_Changed" AutomationProperties.Name="Theme" />
+                <TextBlock Text="Color theme" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+
+            <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,8">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                  <TextBox x:Name="ReserveBox" Width="80" Padding="6,4" AutomationProperties.Name="Space reserve in gigabytes" />
+                  <Button Content="Apply" Style="{StaticResource SecondaryPillButtonStyle}" Padding="10,4" Click="Reserve_Click" Margin="8,0,0,0" />
+                </StackPanel>
+                <TextBlock Text="Keep free on local disk (GB)" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+
+            <Border Style="{StaticResource SubtleCardBorderStyle}">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                  <TextBox x:Name="VersionLimitBox" Width="80" Padding="6,4" AutomationProperties.Name="Version history limit" />
+                  <Button Content="Apply" Style="{StaticResource SecondaryPillButtonStyle}" Padding="10,4" Click="VersionLimit_Click" Margin="8,0,0,0" />
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Version history limit (1–50)" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" />
+                  <TextBlock Text="Maximum historical revisions retained per file" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                </StackPanel>
+              </DockPanel>
+            </Border>
+          </StackPanel>
+        </Border>
+
+        <!-- 4. Password & Recovery Key Card -->
+        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8D7;" FontSize="15" Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <TextBlock Text="Password &amp; Recovery Key" Style="{StaticResource SectionTitleStyle}" />
+            </StackPanel>
+            <TextBlock Text="Authenticate with either your current password or your 52-character recovery key."
+                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+            <Grid Margin="0,0,0,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <Label Content="Current password" Target="{Binding ElementName=CurPw}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="0,2" />
+                <PasswordBox x:Name="CurPw" Padding="8,6" />
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <Label Content="…or recovery key" Target="{Binding ElementName=CurKey}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="0,2" />
+                <PasswordBox x:Name="CurKey" Padding="8,6" />
+              </StackPanel>
+            </Grid>
+
+            <Grid Margin="0,0,0,12">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <Label Content="New password" Target="{Binding ElementName=NewPw}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="0,2" />
+                <PasswordBox x:Name="NewPw" Padding="8,6" />
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <Label Content="Confirm new password" Target="{Binding ElementName=NewPw2}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="0,2" />
+                <PasswordBox x:Name="NewPw2" Padding="8,6" />
+              </StackPanel>
+            </Grid>
+
+            <WrapPanel>
+              <Button Content="Change Password" Style="{StaticResource PrimaryPillButtonStyle}" Click="ChangePw_Click" Margin="0,0,8,0" />
+              <Button Content="Rotate Recovery Key…" Style="{StaticResource SecondaryPillButtonStyle}" Click="Rotate_Click" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 5. Danger Zone Card -->
+        <Border Style="{StaticResource CardBorderStyle}" BorderBrush="{DynamicResource DangerBorderBrush}">
+          <DockPanel>
+            <Button DockPanel.Dock="Right" Content="Reset This PC…" Style="{StaticResource DangerPillButtonStyle}" Click="Reset_Click" VerticalAlignment="Center" Margin="12,0,0,0" />
+            <StackPanel VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7BA;" FontSize="14" Foreground="{DynamicResource DangerBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBlock Text="Danger Zone" FontSize="14.5" FontWeight="Bold" Foreground="{DynamicResource DangerBrush}" />
+              </StackPanel>
+              <TextBlock Text="Remove local configuration, cached encrypted chunks, and Windows Hello key from this PC. Your encrypted vault on the server is untouched."
+                         Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
       </StackPanel>
-
-      <TextBlock Text="Appearance &amp; storage" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
-      <StackPanel Orientation="Horizontal">
-        <TextBlock Text="Theme:" VerticalAlignment="Center" Margin="0,0,8,0" />
-        <ComboBox x:Name="ThemeBox" Width="120" AutomationProperties.Name="Theme" />
-      </StackPanel>
-      <StackPanel Orientation="Horizontal" Margin="0,8">
-        <TextBlock Text="Keep free on disk (GB):" VerticalAlignment="Center" Margin="0,0,8,0" />
-        <TextBox x:Name="ReserveBox" Width="80" AutomationProperties.Name="Space reserve in gigabytes" />
-        <Button Content="Apply" Click="Reserve_Click" Margin="8,0,0,0" />
-      </StackPanel>
-      <Button Content="Save Settings" Click="Save_Click" Style="{DynamicResource AccentButtonStyle}" HorizontalAlignment="Left" Margin="0,8" />
-
-      <TextBlock Text="Password &amp; recovery" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
-      <Label Content="Current password" Target="{Binding ElementName=CurPw}" />
-      <PasswordBox x:Name="CurPw" />
-      <Label Content="…or recovery key" Target="{Binding ElementName=CurKey}" />
-      <PasswordBox x:Name="CurKey" />
-      <Label Content="New password" Target="{Binding ElementName=NewPw}" />
-      <PasswordBox x:Name="NewPw" />
-      <Label Content="Confirm new password" Target="{Binding ElementName=NewPw2}" />
-      <PasswordBox x:Name="NewPw2" />
-      <WrapPanel Margin="0,8">
-        <Button Content="Change Password" Click="ChangePw_Click" Margin="0,0,8,0" />
-        <Button Content="New Recovery Key" Click="Rotate_Click" />
-      </WrapPanel>
-
-      <TextBlock Text="Danger zone" FontSize="16" FontWeight="SemiBold" Margin="0,16,0,8" />
-      <Button Content="Reset Ssync on this PC…" Click="Reset_Click" HorizontalAlignment="Left" />
-    </StackPanel>
-  </ScrollViewer>
+    </ScrollViewer>
+  </DockPanel>
 </Window>

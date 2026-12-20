@@ -9,20 +9,24 @@ struct VaultBrowserWindow: View {
 
     var body: some View {
         Group {
-            switch vm.screen {
-            case .unlocked:
-                BrowserSplitView()
-                    .task(id: browser.currentFolderId) {
-                        await vm.setDurableFocus(browser.currentFolderId)
-                    }
-            case .connecting:
-                ProgressView("Starting sSync…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .setup:
-                GateContainer { SetupView() }
-            case .locked, .recoveryRequired:
-                GateContainer { LockedView() }
-            case .helperUnavailable(let message):
-                GateContainer { HelperUnavailableView(message: message) }
+            if let recovery = vm.pendingRecoveryKey {
+                GateContainer { RecoveryKeyView(result: recovery) }
+            } else {
+                switch vm.screen {
+                case .unlocked:
+                    BrowserSplitView()
+                        .task(id: browser.currentFolderId) {
+                            await vm.setDurableFocus(browser.currentFolderId)
+                        }
+                case .connecting:
+                    ProgressView("Starting sSync…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .setup:
+                    GateContainer { SetupView() }
+                case .locked, .recoveryRequired:
+                    GateContainer { LockedView() }
+                case .helperUnavailable(let message):
+                    GateContainer { HelperUnavailableView(message: message) }
+                }
             }
         }
         .frame(minWidth: 760, minHeight: 460)
@@ -46,6 +50,12 @@ struct VaultBrowserWindow: View {
         }
         .onChange(of: explorer.pendingBrowserSheet) { _, _ in
             explorer.consumePendingBrowserSheetIfNeeded()
+        }
+        .onChange(of: browser.isUnlocked) { _, unlocked in
+            if !unlocked { DecodedThumbnailMemoryCache.clear() }
+        }
+        .onChange(of: explorer.wipeGeneration) { _, _ in
+            DecodedThumbnailMemoryCache.clear()
         }
     }
 }

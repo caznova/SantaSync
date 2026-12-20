@@ -66,6 +66,10 @@ pub fn blocked(name: &str) -> bool {
     BLOCKED.iter().any(|b| name.eq_ignore_ascii_case(b))
 }
 
+fn reserved_at(parent: u64, name: &str) -> bool {
+    parent == ROOT && name.eq_ignore_ascii_case(ssync_core::TRASH_DIR_NAME)
+}
+
 /// Owner and protected DACL: the current user only, full control.
 pub fn sddl_user_only(sid: &str) -> String {
     format!("O:{sid}G:{sid}D:P(A;;FA;;;{sid})")
@@ -189,9 +193,9 @@ impl Vfs {
 
     pub fn open_handle_mode(&mut self, id: u64, write_intent: bool) -> Result<bool, Error> {
         let mut o = self.lock_overlay()?;
-        if o.get(id).is_some() {
+        if let Some(e) = o.get(id) {
             if self.closing || self.publishing.contains(&id) {
-                if write_intent {
+                if write_intent && !e.dir {
                     return Err(Error::ReadOnly);
                 }
                 return Ok(false);
@@ -200,6 +204,25 @@ impl Vfs {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_publishing_dir(&self, id: u64) -> bool {
+        self.publishing.contains(&id)
+            && self
+                .lock_overlay()
+                .ok()
+                .and_then(|o| o.get(id).map(|e| e.dir))
+                .unwrap_or(false)
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn committed_head_seq(&self, id: u64) -> Option<u64> {
+        let cid = self.core_id(id).ok()?;
+        self.vault
+            .node_source(&hex::encode(cid))
+            .ok()
+            .map(|s| s.seq)
     }
 
     pub fn close_handle(&mut self, id: u64) {
@@ -238,7 +261,7 @@ impl Vfs {
     }
 
     pub fn find(&mut self, parent: u64, name: &str) -> Result<Option<u64>, Error> {
-        if blocked(name) {
+        if blocked(name) || reserved_at(parent, name) {
             return Ok(None);
         }
         let folded = name.to_lowercase();
@@ -301,7 +324,7 @@ impl Vfs {
             let ids: Vec<u64> = o.entries().map(|(id, _)| id).collect();
             for id in ids {
                 let Some(e) = o.get(id) else { continue };
-                if e.parent != dir || blocked(&e.name) {
+                if e.parent != dir || blocked(&e.name) || reserved_at(dir, &e.name) {
                     continue;
                 }
                 if !seen.insert(e.name.to_lowercase()) {
@@ -333,7 +356,10 @@ impl Vfs {
                 .map_err(|_| Error::Other)?;
             let len = page.len();
             for n in page {
-                if blocked(&n.display_name) || !seen.insert(n.display_name.to_lowercase()) {
+                if blocked(&n.display_name)
+                    || reserved_at(dir, &n.display_name)
+                    || !seen.insert(n.display_name.to_lowercase())
+                {
                     continue;
                 }
                 let id = self.intern(Self::parse(&n.id).map_err(|_| Error::Other)?);
@@ -465,7 +491,7 @@ impl Vfs {
     }
 
     pub fn create(&mut self, parent: u64, name: &str, dir: bool) -> Result<u64, Error> {
-        if blocked(name) {
+        if blocked(name) || reserved_at(parent, name) {
             return Err(Error::AccessDenied);
         }
         if self.closing {
@@ -501,11 +527,75 @@ impl Vfs {
     }
 
     pub fn rename(&mut self, id: u64, parent: u64, name: &str, replace: bool) -> Result<(), Error> {
-        if blocked(name) {
+        if blocked(name) || reserved_at(parent, name) {
             return Err(Error::AccessDenied);
+        }
+        if self.closing {
+            return Err(Error::ReadOnly);
         }
         if !self.getattr(parent)?.dir {
             return Err(Error::NotDirectory);
+        }
+        let is_staged = self.lock_overlay()?.get(id).is_some();
+        if !is_staged {
+            if id == ROOT {
+                return Err(Error::AccessDenied);
+            }
+            let core_id = self.core_id(id)?;
+            let parent_core_id = self.core_id(parent).map_err(|_| Error::ReadOnly)?;
+            let hex_id = hex::encode(core_id);
+            let current = self
+                .vault
+                .get_node(hex_id.clone())
+                .map_err(|_| Error::NotFound)?;
+            if current.kind != NodeKind::Dir {
+                return Err(Error::ReadOnly);
+            }
+            if let Some(existing) = self.find(parent, name)? {
+                if existing != id {
+                    return Err(if replace {
+                        Error::ReadOnly
+                    } else {
+                        Error::NameCollision
+                    });
+                }
+                if current.name == name {
+                    return Ok(());
+                }
+            }
+            let map_err = |e: ssync_core::SsyncError| match e {
+                ssync_core::SsyncError::NotFound => Error::NotFound,
+                ssync_core::SsyncError::Locked | ssync_core::SsyncError::NotConfigured => {
+                    Error::ReadOnly
+                }
+                ssync_core::SsyncError::InvalidArgument(_) => Error::Inval,
+                ssync_core::SsyncError::Conflict(msg) => {
+                    if msg.contains("cycle") {
+                        Error::Inval
+                    } else {
+                        Error::NameCollision
+                    }
+                }
+                ssync_core::SsyncError::NoSpace => Error::NoSpace,
+                ssync_core::SsyncError::Protocol(msg)
+                    if msg.eq_ignore_ascii_case("forbidden") =>
+                {
+                    Error::ReadOnly
+                }
+                _ => Error::Other,
+            };
+            let src = self.vault.node_source(&hex_id).map_err(map_err)?;
+            if src.parent_id != parent_core_id {
+                self.vault
+                    .move_nodes(vec![hex_id.clone()], hex::encode(parent_core_id))
+                    .map_err(map_err)?;
+            }
+            if current.name != name {
+                self.vault
+                    .rename_node(hex_id, name.to_owned())
+                    .map_err(map_err)?;
+            }
+            return Ok(());
         }
         {
             let o = self.lock_overlay()?;
@@ -1249,6 +1339,50 @@ mod tests {
         let d2 = v.create(d1, "d2", true).unwrap();
         assert_eq!(v.rename(d1, d1, "self", false), Err(Error::Inval));
         assert_eq!(v.rename(d1, d2, "cycle", false), Err(Error::Inval));
+
+        // Reserved `.ssync-trash` container at ROOT is blocked for create, rename, find, and readdir.
+        for trash_name in [".ssync-trash", ".SSYNC-TRASH"] {
+            assert_eq!(
+                v.create(ROOT, trash_name, true),
+                Err(Error::AccessDenied),
+                "{trash_name}"
+            );
+            assert_eq!(
+                v.create(ROOT, trash_name, false),
+                Err(Error::AccessDenied),
+                "{trash_name}"
+            );
+            assert_eq!(
+                v.rename(a, ROOT, trash_name, false),
+                Err(Error::AccessDenied),
+                "{trash_name}"
+            );
+            assert_eq!(v.find(ROOT, trash_name), Ok(None), "{trash_name}");
+        }
+        drop(v);
+
+        // Explorer "New folder" flushed after 800ms can still be renamed to its user-chosen name,
+        // while committed files remain immutable (`ReadOnly`).
+        let nf = {
+            let mut v = vfs.lock().unwrap();
+            v.create(ROOT, "New folder", true).unwrap()
+        };
+        flush_shared(&vfs, || Ok(Box::new(hook.clone())), true, &Arc::default()).unwrap();
+        {
+            let mut v = vfs.lock().unwrap();
+            assert_eq!(v.rename(nf, ROOT, "Projects", false), Ok(()));
+            assert_eq!(v.find(ROOT, "New folder"), Ok(None));
+            assert_eq!(v.find(ROOT, "Projects"), Ok(Some(nf)));
+            assert_eq!(
+                v.rename(nf, ROOT, "committed.txt", false),
+                Err(Error::NameCollision)
+            );
+            let committed_file = v.find(ROOT, "committed.txt").unwrap().unwrap();
+            assert_eq!(
+                v.rename(committed_file, ROOT, "moved.txt", false),
+                Err(Error::ReadOnly)
+            );
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

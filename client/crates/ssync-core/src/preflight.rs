@@ -45,6 +45,15 @@ pub(super) fn normalize(name: &str) -> Result<String> {
     ssync_format::normalize_name(name).map_err(|e| SsyncError::InvalidArgument(e.to_string()))
 }
 
+pub(super) fn check_not_reserved(parent: Id, name: &str) -> Result<()> {
+    if parent == ROOT_ID && name == crate::history::TRASH_DIR_NAME {
+        return Err(SsyncError::InvalidArgument(
+            "reserved vault container name".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn segments(path: &str) -> Result<Vec<String>> {
     // Validate the whole path, even when an early segment is absent or a file.
     path.split('/').map(normalize).collect()
@@ -184,6 +193,7 @@ impl Vault {
                 let mut parent = start;
                 for (depth, name) in names.iter().enumerate() {
                     work::check(stop)?;
+                    check_not_reserved(parent, name)?;
                     let hit = match cache.entry((parent, name.clone())) {
                         Entry::Occupied(e) => e.into_mut(),
                         Entry::Vacant(e) => e.insert(exact_children(db, parent, name, 1)?.pop()),

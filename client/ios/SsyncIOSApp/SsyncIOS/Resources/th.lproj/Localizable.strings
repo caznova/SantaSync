@@ -488,3 +488,33 @@
 "Yesterday · %@" = "เมื่อวาน · %@";
 "%lld/%lld selected" = "เลือก %1$lld/%2$lld";
 "%lld items" = "%lld รายการ";
+"Load Older" = "โหลดรายการเก่ากว่า";
+
+/* Host Instances, Recovery Key Rotation & Lightbox Controls */
+"Rotate Recovery Key…" = "เปลี่ยนคีย์กู้คืนใหม่…";
+"Rotate Recovery Key" = "เปลี่ยนคีย์กู้คืนใหม่";
+"Current Recovery Key" = "คีย์กู้คืนปัจจุบัน";
+"Generates a new one-time recovery key and immediately invalidates the previous one. Your password and files remain unchanged." = "สร้างคีย์กู้คืนแบบแสดงครั้งเดียวชุดใหม่และยกเลิกคีย์ชุดเดิมทันที โดยรหัสผ่านและไฟล์ของคุณจะไม่เปลี่ยนแปลง";
+"Stealth Lock Screen" = "ซ่อนรายการโฮสต์บนหน้าจอล็อก";
+"Active vault alias" = "ชื่อเรียกตู้นิรภัยที่ใช้งานอยู่";
+"Active" = "ใช้งานอยู่";
+"Switch" = "สลับ";
+"New host label (optional)" = "ชื่อเรียกโฮสต์ใหม่ (ไม่บังคับ)";
+"Add Host…" = "เพิ่มโฮสต์…";
+"Host Instances" = "รายการโฮสต์ตู้นิรภัย";
+"When Stealth Lock Screen is enabled, the host selector is hidden while locked and entering a vault's password automatically connects to its matching host while keeping each host's cache and offline files isolated." = "เมื่อเปิดการซ่อนรายการโฮสต์บนหน้าจอล็อก ตัวเลือกโฮสต์จะถูกซ่อนขณะล็อก และเมื่อป้อนรหัสผ่านของตู้นิรภัย ระบบจะเชื่อมต่อกับโฮสต์ที่ตรงกันโดยอัตโนมัติ พร้อมแยกแคชและไฟล์ออฟไลน์ของแต่ละโฮสต์ออกจากกัน";
+"Instance" = "อินสแตนซ์";
+"Back to Existing Vaults" = "กลับไปยังตู้นิรภัยที่มีอยู่";
+"Host Instance" = "โฮสต์ตู้นิรภัย";
+"Host" = "โฮสต์";
+"Auto (match password)" = "อัตโนมัติ (จับคู่ตามรหัสผ่าน)";
+"Add New Host Instance…" = "เพิ่มโฮสต์ตู้นิรภัยใหม่…";
+"Pin Offline Copy" = "ปักหมุดไว้ใช้แบบออฟไลน์";
+"Unpin Offline Copy" = "เลิกปักหมุดสำเนาออฟไลน์";
+"Open in Another App / Share…" = "เปิดในแอปอื่น / แชร์…";
+"File Details" = "รายละเอียดไฟล์";
+"Preview unavailable for this file." = "ไม่สามารถแสดงตัวอย่างไฟล์นี้ได้";
+"More actions" = "การทำงานเพิ่มเติม";
+"Previous" = "ก่อนหน้า";
+"Next" = "ถัดไป";
+"%lld / %lld" = "%1$lld / %2$lld";

@@ -36,8 +36,14 @@ internal fun rememberShareAction(): (Node, Boolean) -> Unit {
         try {
             val id = withContext(Dispatchers.IO) { readers.tickets.issue(node) { ensureActive() }.also { owned = it } }
             admitted.publish {
-                (context.applicationContext as? VaultApp)?.autoLock?.allowExternalActivity()
-                context.startActivity(Intent.createChooser(VaultProvider.intentFor(context, node, id, send), null))
+                val autoLock = (context.applicationContext as? VaultApp)?.autoLock
+                autoLock?.allowExternalActivity()
+                try {
+                    context.startActivity(Intent.createChooser(VaultProvider.intentFor(context, node, id, send), null))
+                } catch (t: Throwable) {
+                    autoLock?.cancelExternalActivityAllowance()
+                    throw t
+                }
                 Handler(Looper.getMainLooper()).postDelayed({ readers.tickets.remove(id) }, ShareTickets.TTL)
                 owned = null
             }

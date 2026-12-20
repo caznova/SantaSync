@@ -323,6 +323,7 @@ struct StorageSettingsView: View {
                     newHostAlias = ""
                     Task { await container.beginAddHostInstance(alias: label) }
                 }
+                .disabled(container.vault.isBusy || container.preferences.vaultInstances.count >= VaultInstanceSlot.maxSlots)
             }
         } header: {
             Text("Host Instances")

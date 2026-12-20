@@ -787,7 +787,19 @@ struct VaultViewModelTests {
     }
 
     @Test func mountSettingsChangedIgnoresFieldsOlderHelpersOmit() async {
-        let (vm, _, _, _, prefs, _, a) = makeVM("locked")
+        let (vm, t, _, d, prefs, _, a) = makeVM("locked")
+        t.setHandler { r in
+            switch r {
+            case .unlockPassword:
+                d.state.withLock { $0 = ("unlocked", true) }
+                return #"{"mounted":true,"head_seq":12}"#
+            case .status:
+                let s = d.state.withLock { $0 }
+                return #"{"vault_state":"\#(s.vault)","mounted":\#(s.mounted),"head_seq":12,"pending_uploads":0,"syncing":false}"#
+            default:
+                return try d.handle(r)
+            }
+        }
         await vm.start()
         await vm.unlock(secret: "pw", method: .password)
         vm.handle(.stateChanged(DaemonStatus(vaultState: .unlocked, mounted: true, mountPath: nil, mountMode: nil)))
@@ -1437,5 +1449,139 @@ struct VaultViewModelTests {
         #expect(await vm.rotateRecoveryKey(auth: .currentPassword("bad")) == nil)
         #expect(vm.errorMessages.last == "The current vault password is not correct.")
         a.stop()
+    }
+
+    @Test func pendingRecoveryKeyRemainsVisibleAfterCreateUnlocksAndClearsOnLock() async throws {
+        let (vm, t, _, d, _, _, a) = makeVM("not_configured")
+        defer { a.stop() }
+        t.setHandler { r in
+            if case .initVault = r {
+                d.state.withLock { $0 = ("unlocked", false) }
+                return #"{"recovery_key":"ONE-TIME-KEY","vault_id":"v1","unconfirmed":false}"#
+            }
+            return try d.handle(r)
+        }
+        await vm.start()
+        await vm.createVault(url: "https://s.example", token: "tok", deviceName: "Mac", password: "pw")
+        #expect(vm.screen == .unlocked)
+        #expect(vm.pendingRecoveryKey?.recoveryKey == "ONE-TIME-KEY")
+
+        // Locking before confirming immediately wipes the plaintext recovery key from memory.
+        await vm.lockNow()
+        #expect(vm.screen == .locked)
+        #expect(vm.pendingRecoveryKey == nil)
+
+        // Helper termination also wipes pendingRecoveryKey.
+        let (vm2, t2, _, d2, _, _, a2) = makeVM("not_configured")
+        defer { a2.stop() }
+        t2.setHandler { r in
+            if case .initVault = r {
+                d2.state.withLock { $0 = ("unlocked", false) }
+                return #"{"recovery_key":"KEY-2","vault_id":"v2","unconfirmed":false}"#
+            }
+            return try d2.handle(r)
+        }
+        await vm2.start()
+        await vm2.createVault(url: "https://s.example", token: "tok", deviceName: "Mac", password: "pw")
+        #expect(vm2.pendingRecoveryKey?.recoveryKey == "KEY-2")
+        t2.terminate("crashed")
+        for _ in 0..<50 where vm2.pendingRecoveryKey != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(vm2.pendingRecoveryKey == nil)
+    }
+
+    @Test func stateChangedBroadcastPreservesSolicitedStatusFieldsUntilUnmountedOrLocked() async {
+        let (vm, t, _, d, _, _, a) = makeVM("locked")
+        defer { a.stop() }
+        t.setHandler { r in
+            if case .status = r {
+                let s = d.state.withLock { $0 }
+                if s.vault == "unlocked" {
+                    return """
+                    {"vault_state":"unlocked","mounted":true,"mount_path":"/Users/me/sSync","mount_mode":"folder",\
+                    "server_url":"https://s.example","device_name":"Mac","head_seq":12,"pending_uploads":0,"syncing":false,\
+                    "free_bytes":99999,"space_reserve_bytes":1024,"pin_count":4,"trash_count":3,\
+                    "max_upload_bps":5000,"max_download_bps":8000}
+                    """
+                }
+            }
+            return try d.handle(r)
+        }
+        await vm.start()
+        await vm.unlock(secret: "pw", method: .password)
+        #expect(vm.status?.serverURL == "https://s.example")
+        #expect(vm.status?.mountPath == "/Users/me/sSync")
+        #expect(vm.status?.trashCount == 3)
+        #expect(vm.status?.pinCount == 4)
+
+        // Broadcast state_changed scrubs server_url and mount_path and omits solicited-only fields.
+        vm.handle(.stateChanged(DaemonStatus(
+            vaultState: .unlocked, mounted: true, mountPath: nil, serverURL: nil, deviceName: "Mac",
+            headSeq: 15, pendingUploads: 1, syncing: true)))
+        #expect(vm.status?.headSeq == 15)
+        #expect(vm.status?.serverURL == "https://s.example")
+        #expect(vm.status?.mountPath == "/Users/me/sSync")
+        #expect(vm.status?.mountMode == .folder)
+        #expect(vm.status?.trashCount == 3)
+        #expect(vm.status?.pinCount == 4)
+        #expect(vm.status?.freeBytes == 99999)
+        #expect(vm.status?.spaceReserveBytes != nil)
+        #expect(vm.status?.maxUploadBps != nil)
+        #expect(vm.status?.maxDownloadBps != nil)
+
+        // Unmounting clears mountPath and mountMode while keeping unlocked vault fields.
+        vm.handle(.stateChanged(DaemonStatus(vaultState: .unlocked, mounted: false, headSeq: 16)))
+        #expect(vm.status?.mountPath == nil)
+        #expect(vm.status?.mountMode == nil)
+        #expect(vm.status?.serverURL == "https://s.example")
+
+        // Locking clears all unlocked fields.
+        vm.handle(.stateChanged(DaemonStatus(vaultState: .locked)))
+        #expect(vm.status?.serverURL == nil)
+        #expect(vm.status?.trashCount == nil)
+        #expect(vm.status?.pinCount == nil)
+        #expect(vm.storage == nil)
+    }
+
+    @Test func reunlockCancelsSleepingUploadBusyLockRetry() async throws {
+        let (vm, t, store, d, _, _, a) = makeVM("locked")
+        defer { a.stop() }
+        try store.save(sessionKeyB64: MockTransport.sessionKey)
+        await vm.start()
+        await vm.unlock(secret: "pw", method: .password)
+
+        let lockCalls = Mutex(0)
+        t.setHandler { r in
+            if case .lock = r {
+                let n = lockCalls.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if n == 1 {
+                    throw DaemonError(code: .uploadBusy, message: "busy", retryAfterMs: 300)
+                }
+            }
+            return try d.handle(r)
+        }
+
+        let lockTask = Task { await vm.lockNow(reason: .screenLocked) }
+        for _ in 0..<100 where lockCalls.withLock({ $0 }) == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(vm.screen == .recoveryRequired)
+
+        // User authenticates with Touch ID while lockNow is sleeping in its upload_busy backoff.
+        await vm.unlockWithTouchID()
+        #expect(vm.screen == .unlocked)
+        #expect(!vm.recoveryAuthenticationRequired)
+
+        // Wait well past the 300ms backoff: the stale lock retry must never fire a second lock RPC!
+        await lockTask.value
+        try await Task.sleep(for: .milliseconds(380))
+        #expect(lockCalls.withLock { $0 } == 1)
+        #expect(vm.screen == .unlocked)
+        #expect(vm.vaultState == .unlocked)
+        #expect(!vm.recoveryAuthenticationRequired)
     }
 }

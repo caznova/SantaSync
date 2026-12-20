@@ -1156,8 +1156,11 @@ public struct VaultNodeVersion: Identifiable, Sendable, Hashable {
         kind == .file ? (name as NSString).pathExtension.lowercased() : ""
     }
     public var isTextPreviewable: Bool {
-        kind == .file && ["txt", "md", "markdown", "json", "csv", "log", "swift", "rs", "kt", "py", "sh", "xml",
-            "yaml", "yml", "toml", "ini", "html", "css", "js", "ts", "c", "h", "sql"].contains(fileExtension)
+        kind == .file && ["txt", "md", "markdown", "json", "csv", "log", "swift", "rs", "kt", "java", "py", "sh", "xml",
+            "yaml", "yml", "toml", "ini", "html", "css", "js", "ts", "c", "h", "cpp", "hpp", "sql"].contains(fileExtension)
+    }
+    public var isImagePreviewable: Bool {
+        kind == .file && ["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "tif", "heic", "heif", "avif", "dng", "ico"].contains(fileExtension)
     }
 
     public init(

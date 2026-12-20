@@ -811,4 +811,200 @@ struct VaultBrowserViewModelTests {
         #expect(b.previewableFiles.allSatisfy { !$0.isDirectory })
         #expect(!b.previewableFiles.isEmpty)
     }
+
+    @Test func exportOverwritePreservesExistingFileOnFailureAndReplacesAtomicallyOnSuccess() async throws {
+        let (b, vm, t, f, _, _) = await makeBrowser()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ssync-export-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("important.txt")
+        try Data("original-user-bytes".utf8).write(to: dest)
+
+        let shouldFail = Mutex(true)
+        t.setHandler { r in
+            switch r {
+            case .exportFile(_, let targetPath):
+                if shouldFail.withLock({ $0 }) {
+                    // Simulate partial write before network failure.
+                    try? Data("corrupt-partial".utf8).write(to: URL(fileURLWithPath: targetPath))
+                    throw DaemonError(code: .network, message: "offline")
+                }
+                try Data("fresh-vault-bytes".utf8).write(to: URL(fileURLWithPath: targetPath))
+                return #"{"ok":true}"#
+            case .exportNodeVersion(_, _, let targetPath):
+                if shouldFail.withLock({ $0 }) {
+                    try? Data("corrupt-ver".utf8).write(to: URL(fileURLWithPath: targetPath))
+                    throw DaemonError(code: .network, message: "offline")
+                }
+                try Data("version-4-bytes".utf8).write(to: URL(fileURLWithPath: targetPath))
+                return #"{"ok":true}"#
+            default:
+                return try f.handle(r)
+            }
+        }
+
+        let file = b.items[1]
+        await b.exportFile(file, to: dest)
+        #expect(try Data(contentsOf: dest) == Data("original-user-bytes".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["important.txt"])
+
+        await b.exportNodeVersion(id: file.id, versionSeq: 4, destPath: dest.path, displayName: file.displayName)
+        #expect(try Data(contentsOf: dest) == Data("original-user-bytes".utf8))
+
+        shouldFail.withLock { $0 = false }
+        vm.dismissAllErrors()
+        await b.exportFile(file, to: dest)
+        #expect(try Data(contentsOf: dest) == Data("fresh-vault-bytes".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["important.txt"])
+
+        await b.exportNodeVersion(id: file.id, versionSeq: 4, destPath: dest.path, displayName: file.displayName)
+        #expect(try Data(contentsOf: dest) == Data("version-4-bytes".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["important.txt"])
+    }
+
+    @Test func loadThumbnailBoundsConcurrencyAndCancelsQueuedWaiters() async throws {
+        let (b, _, t, f, _, _) = await makeBrowser()
+        let active = Mutex(0)
+        let peak = Mutex(0)
+        let (gate, continuation) = AsyncStream<Void>.makeStream()
+        let releaseGate = Mutex(false)
+
+        t.setHandler { r in
+            if case .thumbnail = r {
+                let cur = active.withLock {
+                    $0 += 1
+                    return $0
+                }
+                peak.withLock { $0 = max($0, cur) }
+                return MockTransport.defaultResult(r)
+            }
+            return try f.handle(r)
+        }
+        t.state.withLock {
+            $0.beforeReply = { r in
+                if case .thumbnail = r {
+                    while !releaseGate.withLock({ $0 }) {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    active.withLock { $0 -= 1 }
+                }
+            }
+        }
+        _ = (gate, continuation)
+
+        let nodes = (0..<24).map { i in
+            VaultNode(id: "th-\(i)", name: "img-\(i).jpg", mime: "image/jpeg", hasThumb: true)
+        }
+        var tasks: [Task<Void, Never>] = []
+        for n in nodes {
+            tasks.append(Task { await b.loadThumbnail(for: n) })
+        }
+        try await waitUntil { active.withLock { $0 } == VaultBrowserViewModel.maxConcurrentThumbnails }
+        #expect(peak.withLock { $0 } <= VaultBrowserViewModel.maxConcurrentThumbnails)
+
+        // Cancel the last 10 queued waiters before slots free up: they must not send RPCs.
+        for task in tasks.suffix(10) { task.cancel() }
+        try await Task.sleep(for: .milliseconds(20))
+
+        releaseGate.withLock { $0 = true }
+        for task in tasks { await task.value }
+        #expect(peak.withLock { $0 } <= VaultBrowserViewModel.maxConcurrentThumbnails)
+        #expect(t.methods.filter { $0 == "thumbnail" }.count == 14)
+    }
+
+    @Test func reloadAndRestoreVersionInvalidateThumbnailsRefreshPreviewAndPruneDeletedSelection() async throws {
+        let (b, _, t, f, _, _) = await makeBrowser()
+        let versionContent = Mutex("v2-text")
+        let thumbBytes = Mutex(Data([0xFF, 0xD8, 0x01]))
+        let fileSize = Mutex<UInt64>(7)
+        let fileExists = Mutex(true)
+
+        t.setHandler { r in
+            switch r {
+            case .listChildren(let parent, _, _, _, _) where parent == VaultNode.rootID:
+                if fileExists.withLock({ $0 }) {
+                    let sz = fileSize.withLock { $0 }
+                    return #"{"items":[\#(MockTransport.node("doc1", name: "doc1.txt", size: sz, mime: "text/plain", thumb: true))],"total":1}"#
+                }
+                return #"{"items":[],"total":0}"#
+            case .readFilePreview(let id, _) where id == "doc1":
+                let text = versionContent.withLock { $0 }
+                let b64 = Data(text.utf8).base64EncodedString()
+                return #"{"data_b64":"\#(b64)","size":\#(text.utf8.count),"mime":"text/plain","truncated":false}"#
+            case .thumbnail(let id) where id == "doc1":
+                return #"{"data_b64":"\#(thumbBytes.withLock { $0 }.base64EncodedString())"}"#
+            case .restoreNodeVersion(let id, _):
+                versionContent.withLock { $0 = "v1-restored" }
+                thumbBytes.withLock { $0 = Data([0xFF, 0xD8, 0x02]) }
+                fileSize.withLock { $0 = 11 }
+                return MockTransport.node(id, name: "doc1.txt", size: 11, mime: "text/plain", thumb: true)
+            default:
+                return try f.handle(r)
+            }
+        }
+
+        await b.reloadCurrentFolder()
+        let doc = try #require(b.items.first)
+        await b.loadThumbnail(for: doc)
+        #expect(b.thumbnail(for: doc) == Data([0xFF, 0xD8, 0x01]))
+        b.select(doc)
+        try await waitUntil { b.selectedPreview?.content == .text("v2-text") }
+
+        // Restoring an earlier version invalidates thumbnailCache and reloads selectedPreview.
+        _ = await b.restoreNodeVersion(id: "doc1", versionSeq: 1, displayName: "doc1.txt")
+        #expect(b.thumbnailCache["doc1"] == nil)
+        try await waitUntil { b.selectedPreview?.content == .text("v1-restored") }
+
+        // Switching sections clears selection cleanly.
+        b.section = .trash
+        #expect(b.selectedIDs.isEmpty && b.selectedNode == nil && b.selectedPreview == nil)
+        b.section = .files
+        b.select(b.items[0])
+        try await waitUntil { b.selectedPreview != nil }
+
+        // Remote deletion clears selectedIDs, selectedNode, and selectedPreview on reloadCurrentFolder.
+        fileExists.withLock { $0 = false }
+        await b.reloadCurrentFolder()
+        #expect(b.selectedIDs.isEmpty)
+        #expect(b.selectedNode == nil)
+        #expect(b.selectedPreview == nil)
+    }
+
+    @Test func cutClipboardPrunedOnDeleteAncestorTrashAndRemoteDeletion() async throws {
+        let (b, _, t, f, _, _) = await makeBrowser()
+        let a = b.items[1]
+        let c = b.items[2]
+        b.setSelection([a.id, c.id])
+        b.cutSelection()
+        #expect(b.cutNodeIDs == [a.id, c.id])
+
+        // 1. Direct deleteNodes prunes deleted cut items.
+        #expect(await b.deleteNodes([a]))
+        #expect(b.cutNodeIDs == [c.id])
+
+        // 2. Cutting a child inside Fotos, then trashing ancestor folder Fotos prunes the descendant.
+        let fotos = b.items[0]
+        await b.open(fotos)
+        let beach = try #require(b.items.first)
+        b.select(beach)
+        b.cutSelection()
+        #expect(b.cutNodeIDs == [beach.id])
+        await b.goUp()
+        #expect(await b.trashNodes([fotos]))
+        #expect(b.cutNodeIDs.isEmpty && b.cutNodes.isEmpty)
+
+        // 3. Remote deletion via contentChanged prunes missing cut items.
+        let d = b.items[1]
+        b.select(d)
+        b.cutSelection()
+        #expect(b.cutNodeIDs == [d.id])
+        t.setHandler { r in
+            if case .listChildren = r { return #"{"items":[],"total":0}"# }
+            if case .getNode(let id) = r, id == d.id { throw DaemonError(code: .notFound, message: "") }
+            return try f.handle(r)
+        }
+        await b.contentChanged()
+        #expect(b.cutNodeIDs.isEmpty && b.cutNodes.isEmpty)
+    }
 }

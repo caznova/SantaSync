@@ -524,7 +524,7 @@ private fun PendingForgetScreen(app: VaultApp, window: Long, error: SsyncError?)
                 else app.gate.unlockForForget(window, input, recovery)
             }
         }) { Text(stringResource(R.string.retry)) }
-        Button(onClick = { app.autoLock.allowExternalActivity(); picker.launch(null) }) { Text(stringResource(R.string.forget_regrant)) }
+        Button(onClick = { app.autoLock.launchExternalActivity { picker.launch(null) } }) { Text(stringResource(R.string.forget_regrant)) }
     }
 }
 

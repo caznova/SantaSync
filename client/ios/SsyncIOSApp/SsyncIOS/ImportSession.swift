@@ -148,9 +148,18 @@ enum ProviderDiscovery {
                   unlinkat(parent, name, 0) == 0, fstat(fd, &pinned) == 0, pinned.st_nlink == 0 else { throw DeliveredCleanupError() }
         }
         do {
+            let logicalID = try PinnedUploadSource.contentLogicalIdentity(fd: fd)
             // The public owned-descriptor API reserves from ParentAnchorCache.shared;
             // outstanding/failed/unconfirmed rows continue to consume its 64-slot budget.
-            return try SelectedFile(source: .openOwnedDescriptor(fd: fd, displayName: metadata.name, mime: metadata.mime), date: metadata.date)
+            return try SelectedFile(
+                source: .openOwnedDescriptor(
+                    fd: fd,
+                    displayName: metadata.name,
+                    mime: metadata.mime,
+                    logicalIdentity: logicalID
+                ),
+                date: metadata.date
+            )
         } catch SsyncClientError.invalidArgument { throw SelectionLimit() }
     }
 
@@ -288,27 +297,73 @@ enum ProviderDiscovery {
                 guard !plans.isEmpty else { return }
 
                 let batchSize = 16
+                let softCeiling = 48
+                let hardCeiling = PinnedUploadSource.maxDescriptorCount
                 var cursor = 0
+                var firstAssetError: Error?
                 while cursor < plans.count {
                     try Task.checkCancellation(); try session.check()
-                    let chunk = Array(plans[cursor..<min(cursor + batchSize, plans.count)])
-                    while PinnedUploadSource.activeDescriptorCount + chunk.count > 48 {
+                    var drainChecks = 0
+                    while PinnedUploadSource.activeDescriptorCount >= softCeiling {
                         try Task.checkCancellation(); try session.check()
-                        if !container.transfers.isProcessing { break }
-                        try await Task.sleep(for: .milliseconds(200))
+                        if container.transfers.isProcessing || container.transfers.hasPendingDurableEnqueues {
+                            drainChecks = 0
+                            try await Task.sleep(for: .milliseconds(150))
+                        } else if drainChecks < 6 {
+                            // Allow ParentAnchorCache's async close(fd) queue to release slots just retired.
+                            drainChecks += 1
+                            try await Task.sleep(for: .milliseconds(50))
+                        } else {
+                            break
+                        }
                     }
+                    let active = PinnedUploadSource.activeDescriptorCount
+                    let hardHeadroom = hardCeiling - active
+                    guard hardHeadroom > 0 else {
+                        throw ProviderDiscovery.SelectionLimit()
+                    }
+                    let softHeadroom = softCeiling - active
+                    let budget = softHeadroom > 0 ? softHeadroom : hardHeadroom
+                    let take = min(batchSize, plans.count - cursor, budget)
+                    let chunk = Array(plans[cursor..<(cursor + take)])
+
                     var batchFiles: [SelectedFile] = []
                     batchFiles.reserveCapacity(chunk.count)
+                    var consumed = 0
                     for plan in chunk {
                         try Task.checkCancellation(); try session.check()
-                        let prepared = try await PhotoKitAssetStreamer.materialize(plan)
-                        batchFiles.append(SelectedFile(source: prepared.source, date: prepared.dateMs))
-                        preparedCount += 1
+                        do {
+                            let prepared = try await PhotoKitAssetStreamer.materialize(plan)
+                            batchFiles.append(SelectedFile(source: prepared.source, date: prepared.dateMs))
+                            consumed += 1
+                            preparedCount += 1
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch let error as SsyncClientError where error == .locked {
+                            throw error
+                        } catch let error as SsyncClientError where error == .invalidArgument {
+                            // Descriptor budget filled mid-chunk: enqueue already-prepared items first,
+                            // or report SelectionLimit if zero slots could be acquired.
+                            if batchFiles.isEmpty {
+                                throw ProviderDiscovery.SelectionLimit()
+                            }
+                            break
+                        } catch {
+                            if firstAssetError == nil { firstAssetError = error }
+                            consumed += 1
+                            preparedCount += 1
+                        }
                     }
-                    try await enqueue(batchFiles, parent: parent, lease: lease, in: container)
-                    cursor += chunk.count
+                    if !batchFiles.isEmpty {
+                        try await enqueue(batchFiles, parent: parent, lease: lease, in: container)
+                    }
+                    cursor += max(1, consumed)
                 }
                 try Task.checkCancellation(); await container.browser.reload()
+                if let firstAssetError, operation == id, session.isValid {
+                    if firstAssetError as? SsyncClientError == .readOnly { container.vault.markReadOnlySession() }
+                    container.vault.showError(VaultMessage.key(for: firstAssetError))
+                }
             } catch let error where error is ProviderDiscovery.SelectionLimit || error is ImportDirectoryBudget.LimitExceeded {
                 if operation == id { container.vault.showError("import.splitSelection") }
             } catch is CancellationError { } catch {

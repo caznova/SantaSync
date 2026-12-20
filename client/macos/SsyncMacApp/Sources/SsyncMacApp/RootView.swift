@@ -16,7 +16,11 @@ struct RootView: View {
             Divider().opacity(0.6)
             MessagesView()
             Group {
-                if page == .settings {
+                if let recovery = vm.pendingRecoveryKey {
+                    RecoveryKeyView(result: recovery)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                } else if page == .settings {
                     SettingsView(page: $page)
                 } else {
                     Group {
@@ -123,6 +127,7 @@ struct HeaderView: View {
                 ) {
                     page = page == .settings ? .main : .settings
                 }
+                .disabled(vm.pendingRecoveryKey != nil)
                 .accessibilityLabel(page == .settings ? "Close Settings" : "Settings")
             }
         }

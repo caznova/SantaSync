@@ -63,7 +63,7 @@ class MainActivity : FragmentActivity() {
 
     /** Shared content URIs wait in RAM until an unlocked window picks a destination. Nothing is copied. */
     private fun acceptShare(intent: android.content.Intent?) {
-        val uris = sharedUris(intent ?: return, allowFileUris = hasDirectStoragePermission(this))
+        val uris = sharedUris(intent ?: return, allowFileUris = hasDirectStoragePermission(this), context = this)
         if (uris.isEmpty()) return
         // Only this activity's grant lets the queue read them later; keep the grants with the activity.
         (application as VaultApp).enqueueSharedUris(uris)
@@ -86,6 +86,7 @@ class MainActivity : FragmentActivity() {
             window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
         val app = application as VaultApp
+        registerAppSandboxContext(this)
         app.autoLock.start() // idempotent; worker-only processes never arm the watchdog
         val incomingShare = intent?.action == android.content.Intent.ACTION_SEND ||
             intent?.action == android.content.Intent.ACTION_SEND_MULTIPLE
@@ -95,8 +96,9 @@ class MainActivity : FragmentActivity() {
                 android.Manifest.permission.POST_NOTIFICATIONS,
             ) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            app.autoLock.allowExternalActivity()
-            askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            app.autoLock.launchExternalActivity {
+                askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
         if (savedInstanceState == null) acceptShare(intent)
         // Even a stopped Activity must release its painters and back stack. Its recomposer
@@ -258,7 +260,7 @@ fun MainNav(app: VaultApp, appVm: AppViewModel) {
             val id = entry.arguments?.getString("id") ?: ROOT_ID
             val sort = runCatching { SortKey.valueOf(entry.arguments?.getString("sort") ?: "") }.getOrDefault(SortKey.Name)
             val desc = entry.arguments?.getString("desc") == "true"
-            ViewerScreen(app, nav, id, sort, desc, entry.arguments?.getString("index")?.toIntOrNull() ?: 0)
+            ViewerScreen(app, nav, id, sort, desc, entry.arguments?.getString("index")?.toIntOrNull() ?: 0, appVm = appVm)
         }
     }
 }
@@ -267,7 +269,9 @@ fun MainNav(app: VaultApp, appVm: AppViewModel) {
 internal fun sharedUris(
     intent: android.content.Intent,
     allowFileUris: Boolean = hasDirectStoragePermission(null),
+    context: android.content.Context? = null,
 ): List<android.net.Uri> {
+    registerAppSandboxContext(context)
     if (intent.action != android.content.Intent.ACTION_SEND &&
         intent.action != android.content.Intent.ACTION_SEND_MULTIPLE
     ) {
@@ -295,7 +299,7 @@ internal fun sharedUris(
     return (fromExtras + fromClip)
         .filter {
             it.scheme == android.content.ContentResolver.SCHEME_CONTENT ||
-                (allowFileUris && it.scheme == android.content.ContentResolver.SCHEME_FILE)
+                (allowFileUris && isAllowedExternalFileUri(it, context))
         }
         .distinct()
 }

@@ -370,6 +370,8 @@
     <string name="device_picker_sort_newest">Group by day</string>
     <string name="device_picker_sort_name">By name</string>
     <string name="device_picker_select_all_files">Select all</string>
+    <string name="device_picker_select_more_media">Select more photos…</string>
+    <string name="load_more">Load more</string>
     <string name="device_picker_day_today">Today · %1$s</string>
     <string name="device_picker_day_yesterday">Yesterday · %1$s</string>
     <string name="device_picker_day_unknown">Unknown date</string>

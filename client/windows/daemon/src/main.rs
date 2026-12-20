@@ -82,6 +82,9 @@ fn drive(
     match result {
         Ok((jobs, _core_done)) => {
             let newly_done = add_newly_done(&mut p.seen_done, &jobs);
+            if newly_done > 0 {
+                let _ = worker.catalog_changed();
+            }
             let result = Ok(json!({"done":p.done.saturating_add(newly_done),"jobs":jobs.clone()}));
             lane.finish(p.reply_id, || {
                 events::event("durable_transfers_changed", json!({"jobs":jobs}));
@@ -91,9 +94,11 @@ fn drive(
         Err(_) if interrupted => {
             match lane.local(|| rpc::durable::jobs(worker)) {
                 Ok(jobs) => {
-                    p.done = p
-                        .done
-                        .saturating_add(add_newly_done(&mut p.seen_done, &jobs));
+                    let newly_done = add_newly_done(&mut p.seen_done, &jobs);
+                    if newly_done > 0 {
+                        let _ = worker.catalog_changed();
+                    }
+                    p.done = p.done.saturating_add(newly_done);
                     lane.park(p.reply_id, p.max, p.seen_done, p.done);
                     Ok(())
                 }
@@ -126,20 +131,24 @@ fn add_newly_done(seen: &mut HashSet<u64>, jobs: &[Value]) -> u32 {
     seen.extend(newly_done);
     count
 }
+type DurableMsg = (Request, Option<mpsc::Sender<()>>);
+
 fn durable_lane(
     worker: Arc<rpc::Daemon>,
     lane: rpc::durable::DurableLane,
-    lines: std::sync::mpsc::Receiver<Request>,
+    lines: std::sync::mpsc::Receiver<DurableMsg>,
 ) -> Result<()> {
-    for r in lines {
+    for (r, barrier) in lines {
         if lane.is_retired() {
             // Reserved runs belong to retire()/finish(); queued controls do not.
             if r.method != "transfer_run_queue" {
                 reply(r.id, Err(ssync_core::SsyncError::Cancelled.into()));
             }
+            drop(barrier);
             continue;
         }
         if r.method == "transfer_run_queue" {
+            drop(barrier);
             let start = lane.local(|| {
                 Ok((
                     rpc::durable::parse_max(&r.params)?,
@@ -165,6 +174,7 @@ fn durable_lane(
             let result = lane.local(|| rpc::durable::call(&worker, &r.method, &r.params));
             reply(r.id, result);
             lane.settled();
+            drop(barrier);
             if let Some(p) = lane.take_parked() {
                 drive(&worker, &lane, p)?;
             }
@@ -175,8 +185,9 @@ fn durable_lane(
 
 fn forward_durable(
     worker: &Arc<rpc::Daemon>,
-    sender: &mut Option<(rpc::durable::DurableLane, std::sync::mpsc::Sender<Request>)>,
+    sender: &mut Option<(rpc::durable::DurableLane, std::sync::mpsc::Sender<DurableMsg>)>,
     r: Request,
+    barrier: Option<mpsc::Sender<()>>,
     epoch: &AtomicU64,
 ) -> Result<()> {
     let valid = if !r.params.is_object() {
@@ -220,7 +231,7 @@ fn forward_durable(
     }
     let id = r.id;
     let is_run = r.method == "transfer_run_queue";
-    if sender.as_ref().unwrap().1.send(r).is_err() {
+    if sender.as_ref().unwrap().1.send((r, barrier)).is_err() {
         *sender = None;
         if let Some(run_id) = lane.retire() {
             reply(run_id, Err(ssync_core::SsyncError::Cancelled.into()));
@@ -234,29 +245,41 @@ fn forward_durable(
 
 fn main() -> anyhow::Result<()> {
     ssync_win_platform::harden_process()?;
-    let mut args = std::env::args_os().skip(1).peekable();
-    if args
-        .peek()
-        .is_some_and(|arg| arg == "--match-password" || arg == "--match-recovery")
-    {
-        let recovery = args.next().unwrap() == "--match-recovery";
-        anyhow::ensure!(args.next().is_none());
+    let mut state_dir: Option<PathBuf> = None;
+    let mut match_mode: Option<bool> = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--state-dir" {
+            let dir = args
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("usage: ssync-win-daemon [--state-dir DIR]"))?;
+            anyhow::ensure!(state_dir.replace(PathBuf::from(dir)).is_none());
+        } else if arg == "--match-password" || arg == "--match-recovery" {
+            let is_recovery = arg == "--match-recovery";
+            anyhow::ensure!(match_mode.replace(is_recovery).is_none());
+        } else {
+            anyhow::bail!("usage: ssync-win-daemon [--state-dir DIR]");
+        }
+    }
+    if let Some(recovery) = match_mode {
         let mut input = Zeroizing::new(String::new());
         io::stdin().take(65537).read_to_string(&mut input)?;
         anyhow::ensure!(!input.is_empty() && input.len() <= 65536);
-        let root = ssync_win_platform::default_state_dir().ok_or_else(error::invalid)?;
+        let root = match state_dir {
+            Some(dir) => dir,
+            None => ssync_win_platform::default_state_dir().ok_or_else(error::invalid)?,
+        };
         let result = match_profile(&root, &input, recovery)?;
         println!("{result}");
         return Ok(());
     }
-    let dir = match (args.next(), args.next(), args.next()) {
-        (Some(f), Some(d), None) if f == "--state-dir" => PathBuf::from(d),
-        (None, _, _) => ssync_win_platform::default_state_dir().ok_or_else(error::invalid)?,
-        _ => anyhow::bail!("usage: ssync-win-daemon [--state-dir DIR]"),
+    let dir = match state_dir {
+        Some(d) => d,
+        None => ssync_win_platform::default_state_dir().ok_or_else(error::invalid)?,
     };
     let daemon = Arc::new(rpc::Daemon::open(&dir)?);
     let epoch = Arc::new(AtomicU64::new(0));
-    let (tx, rx) = mpsc::sync_channel::<(Request, Option<rpc::Job>, Option<mpsc::Sender<()>>)>(64);
+    let (tx, rx) = mpsc::sync_channel::<(Request, Option<rpc::Job>, Option<mpsc::Sender<()>>)>(512);
     let d = &daemon;
     let worker_daemon = daemon.clone();
     let generation = epoch.clone();
@@ -277,7 +300,7 @@ fn main() -> anyhow::Result<()> {
                     | "transfer_remove"
             ) {
                 let id = r.id;
-                if let Err(e) = forward_durable(d, &mut durable, r, &generation) {
+                if let Err(e) = forward_durable(d, &mut durable, r, barrier, &generation) {
                     reply(id, Err(e));
                 }
             } else {
@@ -298,8 +321,8 @@ fn main() -> anyhow::Result<()> {
                     }
                     reply(r.id, Err(ssync_core::SsyncError::Cancelled.into()));
                 }
+                drop(barrier);
             }
-            drop(barrier);
         }
     });
     let mut stdin = io::stdin().lock();
@@ -382,6 +405,12 @@ fn main() -> anyhow::Result<()> {
                     | "thumbnail"
                     | "read_file_preview"
                     | "read_file_range"
+                    | "version_history_limit"
+                    | "list_trash"
+                    | "list_node_versions"
+                    | "list_deleted_nodes"
+                    | "read_node_version_preview"
+                    | "export_node_version"
                     | "server_stats"
                     | "gc_declare_retry"
                     | "managed_sweep_preview"
@@ -394,6 +423,7 @@ fn main() -> anyhow::Result<()> {
                     | "transfer_policy_block"
                     | "set_network_class"
                     | "transfer_list"
+                    | "transfer_run_queue"
                     | "active_folder"
                     | "set_active_folder"
             );
@@ -445,7 +475,11 @@ fn match_profile(default: &std::path::Path, secret: &str, recovery: bool) -> Res
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || id == profiles[0].0 {
                 continue;
             }
-            anyhow::ensure!(entry.file_type()?.is_dir());
+            let ft = entry.file_type()?;
+            anyhow::ensure!(!ft.is_symlink());
+            if !ft.is_dir() {
+                continue;
+            }
             #[cfg(windows)]
             anyhow::ensure!(!ssync_win32::stat(&entry.path())?.is_reparse);
             profiles.push((id, entry.path().join("state")));
@@ -474,7 +508,11 @@ fn match_profile(default: &std::path::Path, secret: &str, recovery: bool) -> Res
         anyhow::ensure!(buf.len() <= 4096);
         let header = VaultHeader::from_json(&buf)?;
         let opened = if recovery {
-            header.open_with_recovery_key(&RecoveryKey::parse(secret)?)
+            match RecoveryKey::parse(secret) {
+                Ok(key) => header.open_with_recovery_key(&key),
+                Err(Error::InvalidRecoveryText) => Err(Error::WrongRecoveryKey),
+                Err(e) => Err(e),
+            }
         } else {
             header.open_with_password(secret)
         };
@@ -518,6 +556,10 @@ fn local_routing_requires_one_authenticated_header() {
     );
     assert_eq!(
         match_profile(&first, "wrong-password", false).unwrap(),
+        "none"
+    );
+    assert_eq!(
+        match_profile(&first, "not-a-valid-recovery-key", true).unwrap(),
         "none"
     );
     std::fs::write(second.join("header"), a.to_json().unwrap()).unwrap();

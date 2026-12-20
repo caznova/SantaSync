@@ -87,6 +87,9 @@ public final class VaultViewModel: ObservableObject {
     private var durableNetworkApplied = false
     private var checkingDurableAdmission = false
     private var locking = false
+    private var lockGeneration: UInt64 = 0
+    private var activeLockTask: Task<LockResult, any Error>?
+    private var unlockRPCInFlight = 0
     @Published public private(set) var recoveryAuthenticationRequired = false
     // Timing only: survives lock/helper loss/reset; no vault identity or secrets.
     // Conservative across vault switches, bounded to ssync-net's one-hour maximum.
@@ -621,6 +624,8 @@ public final class VaultViewModel: ObservableObject {
         let cleanSecret = method == .recoveryKey ? secret.trimmingCharacters(in: .whitespacesAndNewlines) : secret
 
         func attemptUnlock() async throws -> UnlockResult {
+            self.unlockRPCInFlight += 1
+            defer { self.unlockRPCInFlight -= 1 }
             switch method {
             case .password:
                 return try await self.transport.unlockPassword(
@@ -645,6 +650,7 @@ public final class VaultViewModel: ObservableObject {
 
             do {
                 let r = try await attemptUnlock()
+                self.cancelInFlightLockForReunlock()
                 self.sessionRevokeFailed = false
                 self.clearRecoveryFence()
                 await self.didUnlock(r)
@@ -668,6 +674,7 @@ public final class VaultViewModel: ObservableObject {
                     }
                 }
                 if let (matchedSlot, r) = matched {
+                    self.cancelInFlightLockForReunlock()
                     self.preferences.activeInstanceID = matchedSlot
                     self.sessionRevokeFailed = false
                     self.clearRecoveryFence()
@@ -712,7 +719,13 @@ public final class VaultViewModel: ObservableObject {
                 try await transport.switchInstanceSlot(targetSlot)
                 preferences.activeInstanceID = targetSlot
             }
-            let r = try await transport.unlockSessionKey(key, mountPath: path, autoMount: autoMount, mountMode: mode)
+            let r: UnlockResult = try await {
+                self.unlockRPCInFlight += 1
+                defer { self.unlockRPCInFlight -= 1 }
+                return try await self.transport.unlockSessionKey(
+                    key, mountPath: path, autoMount: autoMount, mountMode: mode)
+            }()
+            cancelInFlightLockForReunlock()
             clearRecoveryFence()
             await didUnlock(r)
         } catch let e as DaemonError where e.code == .wrongPassword || e.code == .invalidArgument || e.code == .notConfigured {
@@ -787,6 +800,8 @@ public final class VaultViewModel: ObservableObject {
             self.preferences.activeInstanceID = slotID
             self.selectedLockSlotID = self.preferences.stealthLockScreen ? "auto" : slotID
             self.probeResult = nil
+            self.pendingRecoveryKey = nil
+            self.status = nil
             self.refreshSessionAvailability()
             let s = try await self.transport.status()
             self.apply(status: s)
@@ -816,10 +831,19 @@ public final class VaultViewModel: ObservableObject {
 
     // MARK: Lock
 
+    private func cancelInFlightLockForReunlock() {
+        lockGeneration &+= 1
+        activeLockTask?.cancel()
+        activeLockTask = nil
+        locking = false
+    }
+
     /// Locks the vault. The Touch ID session stays saved, so the next unlock can use Touch ID.
     public func lockNow(reason: AutoLockReason? = nil) async {
         guard !locking, vaultState == .unlocked || reason == nil else { return }
         locking = true
+        lockGeneration &+= 1
+        let myGen = lockGeneration
         fenceUnlockedEvents()
         automaticallyRunDurableQueue = false
         pendingDurableArm = nil
@@ -830,18 +854,42 @@ public final class VaultViewModel: ObservableObject {
         // Fence immediately: the lock flush/retry itself may take time, during which ordinary
         // UI requests must not race the security-triggered teardown.
         requireRecoveryAuthentication()
-        defer { locking = false }
+        let task = Task { @MainActor () -> LockResult in
+            do {
+                return try await self.transport.lock()
+            } catch let error as DaemonError where error.code == .uploadBusy {
+                guard let retryAfterMs = error.retryAfterMs else { throw error }
+                try await Task.sleep(
+                    for: .milliseconds(Int64(min(retryAfterMs, DaemonError.maxRetryAfterMs)) + 50))
+                try Task.checkCancellation()
+                while self.unlockRPCInFlight > 0 {
+                    try await Task.sleep(for: .milliseconds(10))
+                    try Task.checkCancellation()
+                }
+                guard self.lockGeneration == myGen else { throw CancellationError() }
+                return try await self.transport.lock()
+            }
+        }
+        activeLockTask = task
+        defer {
+            if lockGeneration == myGen {
+                locking = false
+                activeLockTask = nil
+            }
+        }
         do {
-            _ = try await transport.lockRetryingUploadBusy()
+            _ = try await task.value
+            guard lockGeneration == myGen, !Task.isCancelled else { return }
             clearRecoveryFence()
             applyLocked()
-            if let s = try? await transport.status() { apply(status: s) }
+            if let s = try? await transport.status(), lockGeneration == myGen { apply(status: s) }
         } catch {
+            guard lockGeneration == myGen, !(error is CancellationError) else { return }
             // Keep the dirty stage alive, but fence every ordinary helper request until the user
             // authenticates recovery or a later lock is positively acknowledged.
             requireRecoveryAuthentication()
             report(error)
-            if let s = try? await transport.status() { apply(status: s) }
+            if let s = try? await transport.status(), lockGeneration == myGen { apply(status: s) }
         }
     }
 
@@ -881,6 +929,7 @@ public final class VaultViewModel: ObservableObject {
 
     private func applyLocked() {
         fenceUnlockedEvents()
+        pendingRecoveryKey = nil
         var s = status ?? DaemonStatus(vaultState: .locked)
         if s.vaultState == .unlocked { s.vaultState = .locked }
         s.mounted = false
@@ -1445,6 +1494,7 @@ public final class VaultViewModel: ObservableObject {
             self.storage = nil
             self.lastSync = nil
             self.probeResult = nil
+            self.pendingRecoveryKey = nil
             self.uploadProgress = nil
             self.wipeTransfers()
             self.durableWindows = []
@@ -2376,6 +2426,7 @@ public final class VaultViewModel: ObservableObject {
 
     private func helperExited(_ message: String) {
         // The helper held the keys; without it the vault is locked.
+        cancelInFlightLockForReunlock()
         clearRecoveryFence()
         applyLocked()
         screen = .helperUnavailable(message)
@@ -2384,9 +2435,60 @@ public final class VaultViewModel: ObservableObject {
     // MARK: Helpers
 
     private func apply(status s: DaemonStatus) {
-        status = s
-        if let st = s.storage { storage = st }
-        switch s.vaultState {
+        let prev = status
+        if prev?.vaultState == .unlocked && s.vaultState != .unlocked {
+            pendingRecoveryKey = nil
+        }
+        var merged = s
+        if s.vaultState == .unlocked {
+            if !s.mounted {
+                merged.mountPath = nil
+                merged.mountMode = nil
+            } else if prev?.vaultState == .unlocked {
+                merged.mountPath = s.mountPath ?? prev?.mountPath
+                merged.mountMode = s.mountMode ?? prev?.mountMode
+            }
+            if prev?.vaultState == .unlocked {
+                merged.serverURL = s.serverURL ?? prev?.serverURL
+                merged.deviceName = s.deviceName ?? prev?.deviceName
+                merged.trashCount = s.trashCount ?? prev?.trashCount
+                merged.pinCount = s.pinCount ?? prev?.pinCount
+                merged.storage = s.storage ?? prev?.storage
+                merged.spaceReserveBytes = s.spaceReserveBytes ?? prev?.spaceReserveBytes
+                merged.freeBytes = s.freeBytes ?? prev?.freeBytes
+                merged.maxUploadBps = s.maxUploadBps ?? prev?.maxUploadBps
+                merged.maxDownloadBps = s.maxDownloadBps ?? prev?.maxDownloadBps
+            } else if let prev, prev.vaultState != .notConfigured {
+                merged.spaceReserveBytes = s.spaceReserveBytes ?? prev.spaceReserveBytes
+                merged.freeBytes = s.freeBytes ?? prev.freeBytes
+                merged.maxUploadBps = s.maxUploadBps ?? prev.maxUploadBps
+                merged.maxDownloadBps = s.maxDownloadBps ?? prev.maxDownloadBps
+            }
+        } else {
+            merged.mounted = false
+            merged.mountPath = nil
+            merged.mountMode = nil
+            merged.serverURL = nil
+            merged.trashCount = nil
+            merged.pinCount = nil
+            merged.storage = nil
+            if s.vaultState == .notConfigured {
+                merged.deviceName = nil
+            } else if prev?.vaultState == .locked {
+                merged.deviceName = s.deviceName ?? prev?.deviceName
+                merged.spaceReserveBytes = s.spaceReserveBytes ?? prev?.spaceReserveBytes
+                merged.freeBytes = s.freeBytes ?? prev?.freeBytes
+                merged.maxUploadBps = s.maxUploadBps ?? prev?.maxUploadBps
+                merged.maxDownloadBps = s.maxDownloadBps ?? prev?.maxDownloadBps
+            }
+        }
+        status = merged
+        if let st = merged.storage {
+            storage = st
+        } else if merged.vaultState != .unlocked {
+            storage = nil
+        }
+        switch merged.vaultState {
         case .notConfigured:
             clearRecoveryFence()
             screen = .setup
@@ -2396,13 +2498,13 @@ public final class VaultViewModel: ObservableObject {
         case .unlocked:
             screen = recoveryAuthenticationRequired ? .recoveryRequired : .unlocked
         }
-        autoLock?.isArmed = s.vaultState == .unlocked
-        if s.vaultState != .unlocked {
+        autoLock?.isArmed = merged.vaultState == .unlocked
+        if merged.vaultState != .unlocked {
             uploadProgress = nil
             wipeTransfers()
             wipeServerState()
         } else {
-            isReadOnly = s.readOnly || forbiddenSeen
+            isReadOnly = merged.readOnly || forbiddenSeen
         }
     }
 
@@ -2438,8 +2540,13 @@ public final class VaultViewModel: ObservableObject {
     private func applyMount(_ m: MountChanged) {
         guard var s = status else { return }
         s.mounted = m.mounted
-        if let p = m.mountPath { s.mountPath = p }
-        if let mode = m.mountMode { s.mountMode = mode }
+        if m.mounted {
+            if let p = m.mountPath { s.mountPath = p }
+            if let mode = m.mountMode { s.mountMode = mode }
+        } else {
+            s.mountPath = nil
+            s.mountMode = nil
+        }
         apply(status: s)
     }
 

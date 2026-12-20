@@ -317,3 +317,151 @@ fn encrypted_thumbnail_is_optional() {
             .starts_with(b"\xff\xd8")
     );
 }
+
+#[test]
+fn trash_name_guard_filtered_deleted_total_nested_batch_delete_and_pipe_burst() {
+    let tmp = tempdir().unwrap();
+    let server = TestServer::start().unwrap();
+    let mut c = Client::open(&tmp.path().join("state"));
+    c.call("init_vault", config(&server));
+
+    // 1. Reject `.ssync-trash` at ROOT_ID in create_folder, rename_node, and move_nodes.
+    invalid(
+        &mut c,
+        "create_folder",
+        json!({"parent_id": ROOT_ID, "name": ".ssync-trash"}),
+    );
+    let sub = c.call("create_folder", json!({"name": "Sub"}))["id"].clone();
+    invalid(
+        &mut c,
+        "rename_node",
+        json!({"id": sub, "new_name": ".ssync-trash"}),
+    );
+    let inner_trash_named = c.call(
+        "create_folder",
+        json!({"parent_id": sub, "name": ".ssync-trash"}),
+    )["id"]
+        .clone();
+    invalid(
+        &mut c,
+        "move_nodes",
+        json!({"ids": [inner_trash_named], "target_parent_id": ROOT_ID}),
+    );
+    c.call("delete_nodes", json!({"ids": [inner_trash_named, sub]}));
+
+    // 2. Filtered `list_deleted_nodes` reports exact total across pages (not offset + len + 1).
+    let mut match_ids = Vec::new();
+    for i in 0..5 {
+        let id = c.call("create_folder", json!({"name": format!("report-{i}")}))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        match_ids.push(id);
+    }
+    let other_id = c.call("create_folder", json!({"name": "other-item"}))["id"].clone();
+    c.call("delete_nodes", json!({"ids": match_ids}));
+    c.call("delete_nodes", json!({"ids": [other_id]}));
+
+    let page1 = c.call(
+        "list_deleted_nodes",
+        json!({"query": "report", "offset": 0, "limit": 2}),
+    );
+    assert_eq!(page1["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page1["total"], 5);
+
+    let out_of_range = c.call(
+        "list_deleted_nodes",
+        json!({"query": "report", "offset": 50, "limit": 2}),
+    );
+    assert!(out_of_range["items"].as_array().unwrap().is_empty());
+    assert_eq!(out_of_range["total"], 5);
+
+    // 3. Stdin burst > 32 queued requests must not trigger fake-EOF self-exit.
+    let mut burst_ids = Vec::new();
+    for _ in 0..80 {
+        burst_ids.push(c.send("status", json!({})));
+    }
+    for id in burst_ids {
+        assert_eq!(c.reply_to(id)["ok"], true);
+    }
+
+    // 4. Multi-batch parent-before-child `delete_nodes` (1001 items, parent first, child last).
+    let exported = c.call("export_session_key", json!({}));
+    let key = zeroize::Zeroizing::new(
+        BASE64
+            .decode(exported["session_key_b64"].as_str().unwrap().as_bytes())
+            .unwrap(),
+    );
+    let log_key = ssync_format::MasterKey::from_bytes(key.as_slice().try_into().unwrap()).log_key();
+    let vault = *ssync_format::VaultHeader::from_json(
+        &server.store().get_vault().unwrap().unwrap().bytes,
+    )
+    .unwrap()
+    .vault_id();
+    let parent_dir = ssync_format::random_id().unwrap();
+    let filler: Vec<_> = (0..999).map(|_| ssync_format::random_id().unwrap()).collect();
+    let nested_child = ssync_format::random_id().unwrap();
+    let device = ssync_format::random_id().unwrap();
+
+    let mut batch1_ops = vec![ssync_format::Op::put(ssync_format::PutNode {
+        id: parent_dir.to_vec(),
+        parent_id: ssync_format::ROOT_ID.to_vec(),
+        name: "parent-dir".into(),
+        kind: ssync_format::NodeKind::Dir as i32,
+        ..Default::default()
+    })];
+    for f in &filler {
+        batch1_ops.push(ssync_format::Op::put(ssync_format::PutNode {
+            id: f.to_vec(),
+            parent_id: ssync_format::ROOT_ID.to_vec(),
+            name: hex::encode(f),
+            kind: ssync_format::NodeKind::Dir as i32,
+            ..Default::default()
+        }));
+    }
+    let rec1_id = ssync_format::random_id().unwrap();
+    let rec1 = ssync_format::LogRecord {
+        device_id: device.to_vec(),
+        device_counter: 1,
+        ops: batch1_ops,
+        ..Default::default()
+    };
+    server
+        .store()
+        .append_log(
+            &rec1_id,
+            &ssync_format::seal_record(&log_key, &vault, &rec1_id, &rec1).unwrap(),
+            None,
+        )
+        .unwrap();
+
+    let rec2_id = ssync_format::random_id().unwrap();
+    let rec2 = ssync_format::LogRecord {
+        device_id: device.to_vec(),
+        device_counter: 2,
+        ops: vec![ssync_format::Op::put(ssync_format::PutNode {
+            id: nested_child.to_vec(),
+            parent_id: parent_dir.to_vec(),
+            name: "nested-child".into(),
+            kind: ssync_format::NodeKind::Dir as i32,
+            ..Default::default()
+        })],
+        ..Default::default()
+    };
+    server
+        .store()
+        .append_log(
+            &rec2_id,
+            &ssync_format::seal_record(&log_key, &vault, &rec2_id, &rec2).unwrap(),
+            None,
+        )
+        .unwrap();
+
+    c.call("sync_now", json!({}));
+    let mut del_ids = vec![hex::encode(parent_dir)];
+    del_ids.extend(filler.iter().map(hex::encode));
+    del_ids.push(hex::encode(nested_child));
+    let deleted = c.call("delete_nodes", json!({"ids": del_ids}));
+    assert_eq!(deleted["deleted_count"], 1001);
+    assert!(children(&mut c, &json!(ROOT_ID)).is_empty());
+}

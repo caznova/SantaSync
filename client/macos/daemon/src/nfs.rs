@@ -392,17 +392,33 @@ impl Vfs {
         })
     }
     fn attributes(&self, o: &Overlay, id: u64) -> R<fattr3> {
-        if id <= 2 && id > 0 {
-            return Ok(attr(id, id == 1, 0, false, 0));
+        let dir_ms = o.events.catalog_change_ms();
+        if id == 1 {
+            return Ok(attr(1, true, 0, false, dir_ms));
+        }
+        if id == 2 {
+            return Ok(attr(2, false, 0, false, 0));
         }
         if let Some(s) = o.items.get(&id) {
-            return Ok(attr(id, s.dir, s.data.len as u64, true, 0));
+            return Ok(attr(
+                id,
+                s.dir,
+                s.data.len as u64,
+                true,
+                if s.dir { dir_ms } else { 0 },
+            ));
         }
         let n = self
             .vault
             .get_node(hex::encode(o.nodes.get(&id).ok_or(NFS3ERR_STALE)?))
             .map_err(|e| self.cache.error(e))?;
-        Ok(attr(id, n.kind == NodeKind::Dir, n.size, false, n.mtime_ms))
+        let is_dir = n.kind == NodeKind::Dir;
+        let ms = if is_dir {
+            n.mtime_ms.max(dir_ms)
+        } else {
+            n.mtime_ms
+        };
+        Ok(attr(id, is_dir, n.size, false, ms))
     }
     fn parent(&self, o: &Overlay, id: u64) -> R<()> {
         if self.attributes(o, id)?.ftype as u32 != ftype3::NF3DIR as u32 {
@@ -414,6 +430,9 @@ impl Vfs {
         self.parent(o, parent)?;
         if parent == 1 && n == MARKER {
             return Ok(Some(2));
+        }
+        if parent == 1 && n == ssync_core::TRASH_DIR_NAME {
+            return Ok(None);
         }
         if let Some((&id, _)) = o
             .items
@@ -442,6 +461,9 @@ impl Vfs {
         a: Option<&sattr3>,
     ) -> R<(u64, fattr3)> {
         let n = name(n)?;
+        if parent == 1 && n == ssync_core::TRASH_DIR_NAME {
+            return Err(NFS3ERR_ACCES);
+        }
         let mut o = self.overlay.lock().unwrap();
         if let Some(id) = self.find(&mut o, parent, &n)? {
             return Err(if o.items.contains_key(&id) {
@@ -549,6 +571,7 @@ impl NFSFileSystem for Vfs {
     async fn readdir(&self, d: u64, after: u64, max: usize) -> R<ReadDirResult> {
         let mut o = self.overlay.lock().unwrap();
         self.parent(&o, d)?;
+        let dir_ms = o.events.catalog_change_ms();
         let mut entries = Vec::new();
         let mut entry = |id, n: String, a| {
             if id > after {
@@ -567,7 +590,13 @@ impl NFSFileSystem for Vfs {
                 entry(
                     id,
                     s.name.clone(),
-                    attr(id, s.dir, s.data.len as u64, true, 0),
+                    attr(
+                        id,
+                        s.dir,
+                        s.data.len as u64,
+                        true,
+                        if s.dir { dir_ms } else { 0 },
+                    ),
                 )
             }
         }
@@ -581,16 +610,22 @@ impl NFSFileSystem for Vfs {
                     .map_err(|e| self.cache.error(e))?;
                 let len = page.len();
                 for n in page {
-                    if metadata(&n.display_name) || (d == 1 && n.display_name == MARKER) {
+                    if metadata(&n.display_name)
+                        || (d == 1
+                            && (n.display_name == MARKER
+                                || n.display_name == ssync_core::TRASH_DIR_NAME))
+                    {
                         continue;
                     }
                     let id = o.intern(parse(&n.id)?);
                     if !o.items.contains_key(&id) {
-                        entry(
-                            id,
-                            n.display_name,
-                            attr(id, n.kind == NodeKind::Dir, n.size, false, n.mtime_ms),
-                        )
+                        let is_dir = n.kind == NodeKind::Dir;
+                        let ms = if is_dir {
+                            n.mtime_ms.max(dir_ms)
+                        } else {
+                            n.mtime_ms
+                        };
+                        entry(id, n.display_name, attr(id, is_dir, n.size, false, ms))
                     }
                 }
                 if len < 256 {
@@ -701,47 +736,143 @@ impl NFSFileSystem for Vfs {
         Ok(())
     }
     async fn rename(&self, d: u64, n: &filename3, to: u64, new: &filename3) -> R<()> {
+        let old = name(n)?;
         let new = name(new)?;
-        let mut o = self.overlay.lock().unwrap();
-        let id = self.find(&mut o, d, &name(n)?)?.ok_or(NFS3ERR_NOENT)?;
-        mutable(&o, id)?;
-        writable(&o, o.items[&id].scratch)?;
-        let target = self.find(&mut o, to, &new)?;
-        if target == Some(id) {
-            return Ok(());
+        if (d == 1 && (old == ssync_core::TRASH_DIR_NAME || old == MARKER))
+            || (to == 1 && (new == ssync_core::TRASH_DIR_NAME || new == MARKER))
+        {
+            return Err(NFS3ERR_ACCES);
         }
-        let mut parent = to;
-        while let Some(s) = o.items.get(&parent) {
-            if parent == id {
-                return Err(NFS3ERR_INVAL);
+        let committed_dir = {
+            let mut o = self.overlay.lock().unwrap();
+            let id = self.find(&mut o, d, &old)?.ok_or(NFS3ERR_NOENT)?;
+            if o.items.contains_key(&id) {
+                mutable(&o, id)?;
+                writable(&o, o.items[&id].scratch)?;
+                let target = self.find(&mut o, to, &new)?;
+                if target == Some(id) {
+                    return Ok(());
+                }
+                let mut parent = to;
+                while let Some(s) = o.items.get(&parent) {
+                    if parent == id {
+                        return Err(NFS3ERR_INVAL);
+                    }
+                    parent = s.parent
+                }
+                let scratch = metadata(&new) || o.items.get(&to).is_some_and(|s| s.scratch);
+                // Scratch provenance is sticky: renaming a sidecar cannot turn it
+                // into a real upload, even if its new basename looks ordinary.
+                if scratch && !o.items[&id].scratch {
+                    return Err(NFS3ERR_XDEV);
+                }
+                if let Some(t) = target {
+                    mutable(&o, t)?;
+                    // Overwriting the target removes it, which is a change to that item.
+                    writable(&o, o.items[&t].scratch)?;
+                    if o.items[&id].scratch != o.items[&t].scratch {
+                        return Err(NFS3ERR_XDEV);
+                    }
+                    if o.items[&id].dir != o.items[&t].dir {
+                        return Err(NFS3ERR_INVAL);
+                    }
+                    if o.items.values().any(|s| s.parent == t) {
+                        return Err(NFS3ERR_NOTEMPTY);
+                    }
+                    o.remove(t);
+                }
+                let s = o.items.get_mut(&id).unwrap();
+                s.parent = to;
+                s.name = new;
+                s.dirty = std::time::Instant::now();
+                o.events.bump_catalog_change();
+                return Ok(());
             }
-            parent = s.parent
-        }
-        let scratch = metadata(&new) || o.items.get(&to).is_some_and(|s| s.scratch);
-        // Scratch provenance is sticky: renaming a sidecar cannot turn it
-        // into a real upload, even if its new basename looks ordinary.
-        if scratch && !o.items[&id].scratch {
-            return Err(NFS3ERR_XDEV);
-        }
-        if let Some(t) = target {
-            mutable(&o, t)?;
-            // Overwriting the target removes it, which is a change to that item.
-            writable(&o, o.items[&t].scratch)?;
-            if o.items[&id].scratch != o.items[&t].scratch {
-                return Err(NFS3ERR_XDEV);
+            // Committed node: allow non-destructive directory rename / move (e.g. Finder "New Folder" / "untitled folder"
+            // renamed after the 800 ms background auto-flush), while keeping committed files immutable.
+            if id <= 2 {
+                return Err(NFS3ERR_ACCES);
             }
-            if o.items[&id].dir != o.items[&t].dir {
-                return Err(NFS3ERR_INVAL);
+            writable(&o, false)?;
+            if metadata(&new) {
+                return Err(NFS3ERR_ACCES);
             }
-            if o.items.values().any(|s| s.parent == t) {
-                return Err(NFS3ERR_NOTEMPTY);
+            if o.items.contains_key(&to) {
+                // Target parent directory is still staged; ask NFS client to retry after flush.
+                return Err(NFS3ERR_JUKEBOX);
             }
-            o.remove(t);
-        }
-        let s = o.items.get_mut(&id).unwrap();
-        s.parent = to;
-        s.name = new;
-        s.dirty = std::time::Instant::now();
+            let target = self.find(&mut o, to, &new)?;
+            if target == Some(id) && old == new {
+                return Ok(());
+            }
+            if target.is_some() && target != Some(id) {
+                return Err(NFS3ERR_EXIST);
+            }
+            let node_id = *o.nodes.get(&id).ok_or(NFS3ERR_STALE)?;
+            let dest_parent_id = *o.nodes.get(&to).ok_or(NFS3ERR_STALE)?;
+            let events = o.events.clone();
+            let epoch = events.credential_epoch();
+            (node_id, dest_parent_id, d == to, new, events, epoch)
+        };
+        let (node_id, dest_parent_id, same_parent, new_name, events, epoch) = committed_dir;
+        let vault = self.vault.clone();
+        let cache = self.cache.clone();
+        tokio::task::spawn_blocking(move || -> R<()> {
+            let hex_id = hex::encode(node_id);
+            let current = vault
+                .get_node(hex_id.clone())
+                .map_err(|e| cache.error(e))?;
+            if current.kind != NodeKind::Dir {
+                return Err(NFS3ERR_ROFS);
+            }
+            let map_mut_err = |e: ssync_core::SsyncError| -> nfsstat3 {
+                match &e {
+                    ssync_core::SsyncError::Conflict(msg) => {
+                        if msg.contains("cycle") {
+                            NFS3ERR_INVAL
+                        } else {
+                            NFS3ERR_EXIST
+                        }
+                    }
+                    ssync_core::SsyncError::Protocol(msg)
+                        if msg.eq_ignore_ascii_case("forbidden") =>
+                    {
+                        if events.set_read_only(epoch) {
+                            crate::events::event(
+                                "error",
+                                crate::error::safe(&anyhow::Error::new(e)),
+                            );
+                        }
+                        NFS3ERR_ROFS
+                    }
+                    _ => cache.error(e),
+                }
+            };
+            if !same_parent {
+                vault
+                    .move_nodes(vec![hex_id.clone()], hex::encode(dest_parent_id))
+                    .map_err(map_mut_err)?;
+            }
+            if current.name != new_name {
+                vault
+                    .rename_node(hex_id.clone(), new_name)
+                    .map_err(map_mut_err)?;
+            }
+            let head = vault.node_source(&hex_id).map(|s| s.seq).unwrap_or(0);
+            events.bump_catalog_change();
+            events.synced_for_epoch(
+                epoch,
+                &ssync_core::SyncResult {
+                    head_seq: head,
+                    applied_records: 1,
+                    rejected_records: 0,
+                    changed: true,
+                },
+            );
+            Ok(())
+        })
+        .await
+        .map_err(|_| NFS3ERR_IO)??;
         Ok(())
     }
     async fn symlink(&self, _: u64, _: &filename3, _: &nfspath3, _: &sattr3) -> R<(u64, fattr3)> {

@@ -41,6 +41,17 @@ private const val MAX_VIDEO_POSTER_SIDE = 480
 private const val MAX_FALLBACK_THUMB_SIDE = 320
 private const val FALLBACK_IMAGE_ENCODED_LIMIT = 32L * 1024L * 1024L
 
+internal fun zeroByteBuffer(buffer: ByteBuffer?) {
+    if (buffer == null) return
+    buffer.clear()
+    val zeros = ByteArray(minOf(buffer.remaining(), 8192))
+    while (buffer.hasRemaining()) {
+        val chunk = minOf(buffer.remaining(), zeros.size)
+        buffer.put(zeros, 0, chunk)
+    }
+    buffer.clear()
+}
+
 data class VaultImage(
     val id: String,
     val full: Boolean = false,
@@ -87,14 +98,16 @@ class VaultImageFetcher(private val vault: SsyncVault, private val data: VaultIm
                 val input = VerifiedInput(reader) { ensureActive() }
                 java.io.DataInputStream(input).readFully(bytes)
                 input.finish()
+                var direct: ByteBuffer? = null
                 val bitmap: Bitmap = try {
                     val source = if (Build.VERSION.SDK_INT >= 31) {
                         ImageDecoder.createSource(bytes)
                     } else {
-                        val direct = ByteBuffer.allocateDirect(bytes.size)
-                        direct.put(bytes)
-                        direct.flip()
-                        ImageDecoder.createSource(direct)
+                        ByteBuffer.allocateDirect(bytes.size).also { buf ->
+                            direct = buf
+                            buf.put(bytes)
+                            buf.flip()
+                        }.let(ImageDecoder::createSource)
                     }
                     ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                         val w = info.size.width
@@ -127,6 +140,8 @@ class VaultImageFetcher(private val vault: SsyncVault, private val data: VaultIm
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: throw PreviewOnly()
+                } finally {
+                    zeroByteBuffer(direct)
                 }
                 ImageFetchResult(bitmap.asImage(), isSampled = sampled, dataSource = DataSource.DISK)
             } finally { bytes.fill(0) }
@@ -148,14 +163,16 @@ class VaultImageFetcher(private val vault: SsyncVault, private val data: VaultIm
                 val input = VerifiedInput(reader) { callCtx.ensureActive() }
                 java.io.DataInputStream(input).readFully(bytes)
                 input.finish()
+                var direct: ByteBuffer? = null
                 val bitmap: Bitmap = try {
                     val source = if (Build.VERSION.SDK_INT >= 31) {
                         ImageDecoder.createSource(bytes)
                     } else {
-                        val direct = ByteBuffer.allocateDirect(bytes.size)
-                        direct.put(bytes)
-                        direct.flip()
-                        ImageDecoder.createSource(direct)
+                        ByteBuffer.allocateDirect(bytes.size).also { buf ->
+                            direct = buf
+                            buf.put(bytes)
+                            buf.flip()
+                        }.let(ImageDecoder::createSource)
                     }
                     ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                         val w = info.size.width
@@ -189,6 +206,8 @@ class VaultImageFetcher(private val vault: SsyncVault, private val data: VaultIm
                             inPreferredConfig = Bitmap.Config.ARGB_8888
                         },
                     ) ?: return@use null
+                } finally {
+                    zeroByteBuffer(direct)
                 }
                 ImageFetchResult(bitmap.asImage(), isSampled = true, dataSource = DataSource.DISK)
             } catch (e: Throwable) {

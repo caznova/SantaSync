@@ -21,13 +21,19 @@ public sealed class DaemonClient : IAsyncDisposable
     public long Generation => Interlocked.Read(ref _generation);
 
     public event Action<DaemonEvent>? EventReceived;
+    public event Action<string>? TransportTerminated;
 
     public DaemonClient(IDaemonTransport transport, SynchronizationContext? eventContext = null)
     {
         _transport = transport;
         _eventContext = eventContext;
         _transport.LineReceived += OnLine;
-        _transport.Terminated += reason => FailAll(new DaemonException(DaemonErrorCodes.Transport, reason));
+        _transport.Terminated += reason =>
+        {
+            FailAll(new DaemonException(DaemonErrorCodes.Transport, reason));
+            if (_eventContext == null) TransportTerminated?.Invoke(reason);
+            else _eventContext.Post(_ => TransportTerminated?.Invoke(reason), null);
+        };
     }
 
     public Task StartAsync(CancellationToken ct = default) => _transport.StartAsync(ct);
@@ -231,6 +237,26 @@ public sealed class DaemonClient : IAsyncDisposable
     public Task<VaultNode> RenameNodeAsync(string id, string newName) => CallAsync<VaultNode>("rename_node", new() { ["id"] = id, ["new_name"] = newName });
     public Task<JsonElement> DeleteNodesAsync(IEnumerable<string> ids) => RawAsync("delete_nodes", new() { ["ids"] = Arr(ids) });
     public Task<JsonElement> MoveNodesAsync(IEnumerable<string> ids, string targetParentId) => RawAsync("move_nodes", new() { ["ids"] = Arr(ids), ["target_parent_id"] = targetParentId });
+
+    // Trash & Version History
+    public Task<VersionHistoryLimitResult> VersionHistoryLimitAsync() => CallAsync<VersionHistoryLimitResult>("version_history_limit");
+    public Task<VersionHistoryLimitResult> SetVersionHistoryLimitAsync(uint maxVersions) => CallAsync<VersionHistoryLimitResult>("set_version_history_limit", new() { ["max_versions"] = maxVersions });
+    public Task<TrashNodesResult> TrashNodesAsync(IEnumerable<string> ids) => CallAsync<TrashNodesResult>("trash_nodes", new() { ["ids"] = Arr(ids) });
+    public Task<TrashPage> ListTrashAsync(uint offset, uint limit) => CallAsync<TrashPage>("list_trash", new() { ["offset"] = offset, ["limit"] = limit });
+    public Task<RestoreTrashNodesResult> RestoreTrashNodesAsync(IEnumerable<string> ids) => CallAsync<RestoreTrashNodesResult>("restore_trash_nodes", new() { ["ids"] = Arr(ids) });
+    public Task<PurgeTrashNodesResult> PurgeTrashNodesAsync(IEnumerable<string> ids) => CallAsync<PurgeTrashNodesResult>("purge_trash_nodes", new() { ["ids"] = Arr(ids) });
+    public Task<EmptyTrashResult> EmptyTrashAsync() => CallAsync<EmptyTrashResult>("empty_trash");
+    public Task<NodeVersionList> ListNodeVersionsAsync(string id) => CallAsync<NodeVersionList>("list_node_versions", new() { ["id"] = id });
+    public Task<DeletedNodePage> ListDeletedNodesAsync(string? parentId, string? query, uint offset, uint limit)
+    {
+        var p = new JsonObject { ["offset"] = offset, ["limit"] = limit };
+        if (!string.IsNullOrEmpty(parentId)) p["parent_id"] = parentId;
+        if (!string.IsNullOrWhiteSpace(query)) p["query"] = query;
+        return CallAsync<DeletedNodePage>("list_deleted_nodes", p);
+    }
+    public Task<VaultNode> RestoreNodeVersionAsync(string id, ulong versionSeq) => CallAsync<VaultNode>("restore_node_version", new() { ["id"] = id, ["version_seq"] = versionSeq });
+    public Task<FilePreviewResult> ReadNodeVersionPreviewAsync(string id, ulong versionSeq, uint maxBytes) => CallAsync<FilePreviewResult>("read_node_version_preview", new() { ["id"] = id, ["version_seq"] = versionSeq, ["max_bytes"] = maxBytes });
+    public Task<JsonElement> ExportNodeVersionAsync(string id, ulong versionSeq, string destPath) => RawAsync("export_node_version", new() { ["id"] = id, ["version_seq"] = versionSeq, ["dest_path"] = destPath });
 
     // Durable queue & transfer policy
     public Task<DurableTransferJob> TransferEnqueueAsync(string localPath, string parentId, string name, string? mime, ConflictPolicy policy)

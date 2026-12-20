@@ -378,6 +378,8 @@
     <string name="device_picker_sort_newest">จัดกลุ่มตามวัน</string>
     <string name="device_picker_sort_name">เรียงชื่อ</string>
     <string name="device_picker_select_all_files">เลือกทั้งหมด</string>
+    <string name="device_picker_select_more_media">เลือกรูปเพิ่มเติม…</string>
+    <string name="load_more">โหลดเพิ่มเติม</string>
     <string name="device_picker_day_today">วันนี้ · %1$s</string>
     <string name="device_picker_day_yesterday">เมื่อวาน · %1$s</string>
     <string name="device_picker_day_unknown">ไม่ทราบวันที่</string>

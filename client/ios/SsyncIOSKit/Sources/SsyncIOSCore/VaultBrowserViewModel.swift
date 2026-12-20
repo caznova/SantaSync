@@ -206,6 +206,10 @@ public final class VaultBrowserViewModel {
     public private(set) var versionHistoryLimit: UInt32 = VersionHistoryLimits.defaultMaxVersions
     private var trashRevision: UInt64 = 0
     private var deletedRevision: UInt64 = 0
+    private var nextTrashOffset: UInt32 = 0
+    private var nextDeletedOffset: UInt32 = 0
+    private var deletedHasMoreFlag = false
+    private var deletedSearchDebounce: Task<Void, Never>?
 
     /// Bumped by `wipe()`; stale async replies are dropped when it changes.
     public private(set) var lockGeneration: UInt64 = 0
@@ -293,8 +297,9 @@ public final class VaultBrowserViewModel {
         currentFolderID = VaultNode.rootID; requestedID = currentFolderID; focusID = nil; pendingFocusTask?.cancel(); pendingFocusTask = nil; pendingFocusToken = nil
         navigationRevision += 1; listedRevision = nil
         totalChildren = 0; nextPageOffset = 0
-        trashItems = []; trashTotal = 0; isLoadingTrash = false; trashRevision += 1
-        deletedItems = []; deletedTotal = 0; deletedQuery = ""; isLoadingDeleted = false; deletedRevision += 1
+        trashItems = []; trashTotal = 0; nextTrashOffset = 0; isLoadingTrash = false; trashRevision += 1
+        deletedSearchDebounce?.cancel(); deletedSearchDebounce = nil
+        deletedItems = []; deletedTotal = 0; nextDeletedOffset = 0; deletedHasMoreFlag = false; deletedQuery = ""; isLoadingDeleted = false; deletedRevision += 1
         versionHistoryLimit = VersionHistoryLimits.defaultMaxVersions
         pinPermit?.stop(); pinPermit = nil
     }
@@ -567,7 +572,24 @@ public final class VaultBrowserViewModel {
     private func refreshAfterMutation(_ lease: SessionLease) async {
         guard lease.isValid else { return }
         await listFolder(requestedID, revision: request(requestedID), lease: lease)
+        await refreshActiveSearchIfNeeded(lease)
         await refreshInventory(lease)
+    }
+    private func refreshActiveSearchIfNeeded(_ lease: SessionLease) async {
+        guard lease.isValid else { return }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else {
+            if !searchResults.isEmpty {
+                searchResults = []; searchOffset = 0; searchHasMore = false
+            }
+            return
+        }
+        searchDebounce?.cancel(); searchDebounce = nil
+        searchRevision += 1
+        let rev = searchRevision
+        searchResults = []; searchOffset = 0; searchHasMore = false
+        isSearching = true
+        await searchPage(searchQuery, rev, lease)
     }
     private func checkCollision(parent: String, name: String, except: String? = nil, lease: SessionLease) async throws {
         let matches = try await lease.call { try await client.lookupExactChildren(parentId: parent, name: name) }
@@ -954,8 +976,8 @@ public final class VaultBrowserViewModel {
 
     // MARK: Trash & Version History
 
-    public var hasMoreTrash: Bool { UInt64(trashItems.count) < trashTotal }
-    public var hasMoreDeleted: Bool { UInt64(deletedItems.count) < deletedTotal }
+    public var hasMoreTrash: Bool { UInt64(nextTrashOffset) < trashTotal }
+    public var hasMoreDeleted: Bool { deletedHasMoreFlag }
 
     public func refreshTrash() async {
         guard let lease = vault.gate.lease else { return }
@@ -968,7 +990,8 @@ public final class VaultBrowserViewModel {
             let rows = try await lease.call { try await client.listTrash(offset: 0, limit: pageSize) }
             guard lease.isValid, rev == trashRevision else { return }
             trashItems = rows
-            trashTotal = count
+            nextTrashOffset = UInt32(clamping: rows.count)
+            trashTotal = rows.isEmpty ? 0 : count
         } catch {
             if rev == trashRevision { fail(error, lease) }
         }
@@ -977,27 +1000,50 @@ public final class VaultBrowserViewModel {
     public func loadMoreTrash() async {
         guard let lease = vault.gate.lease, hasMoreTrash, !isLoadingTrash else { return }
         let rev = trashRevision
-        let offset = UInt32(clamping: trashItems.count)
+        let offset = nextTrashOffset
         isLoadingTrash = true
         defer { if rev == trashRevision { isLoadingTrash = false } }
         do {
             let count = try await lease.call { try await client.trashCount() }
             let rows = try await lease.call { try await client.listTrash(offset: offset, limit: pageSize) }
-            guard lease.isValid, rev == trashRevision else { return }
+            guard lease.isValid, rev == trashRevision, nextTrashOffset == offset else { return }
             var seen = Set(trashItems.map(\.id))
             trashItems.append(contentsOf: rows.filter { seen.insert($0.id).inserted })
-            trashTotal = count
+            nextTrashOffset = UInt32(clamping: UInt64(offset) + UInt64(rows.count))
+            if rows.isEmpty || nextTrashOffset == UInt32.max {
+                trashTotal = UInt64(nextTrashOffset)
+            } else {
+                trashTotal = count
+            }
         } catch {
             if rev == trashRevision { fail(error, lease) }
         }
     }
 
     public func setDeletedQuery(_ query: String) {
+        deletedSearchDebounce?.cancel(); deletedSearchDebounce = nil
         deletedQuery = query
+    }
+
+    public func searchDeletedNodes(_ query: String, parentID: String? = nil) {
+        guard vault.gate.lease != nil else { return }
+        deletedSearchDebounce?.cancel(); deletedSearchDebounce = nil
+        deletedRevision += 1
+        deletedQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nanos = trimmed.isEmpty ? 0 : searchDebounceNanos
+        deletedSearchDebounce = Task {
+            if nanos > 0 {
+                try? await Task.sleep(nanoseconds: nanos)
+            }
+            guard !Task.isCancelled else { return }
+            await refreshDeletedNodes(parentID: parentID)
+        }
     }
 
     public func refreshDeletedNodes(parentID: String? = nil) async {
         guard let lease = vault.gate.lease else { return }
+        deletedSearchDebounce?.cancel(); deletedSearchDebounce = nil
         deletedRevision += 1
         let rev = deletedRevision
         let trimmed = deletedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1011,7 +1057,9 @@ public final class VaultBrowserViewModel {
                 }
                 guard lease.isValid, rev == deletedRevision else { return }
                 deletedItems = rows
-                deletedTotal = count
+                nextDeletedOffset = UInt32(clamping: rows.count)
+                deletedTotal = rows.isEmpty ? 0 : count
+                deletedHasMoreFlag = UInt64(nextDeletedOffset) < deletedTotal
             } else {
                 let rows = try await lease.call {
                     try await client.listDeletedNodes(parentId: parentID, query: trimmed, offset: 0, limit: pageSize + 1)
@@ -1019,7 +1067,9 @@ public final class VaultBrowserViewModel {
                 guard lease.isValid, rev == deletedRevision else { return }
                 let clipped = Array(rows.prefix(Int(pageSize)))
                 deletedItems = clipped
-                deletedTotal = UInt64(clipped.count) + (rows.count > Int(pageSize) ? 1 : 0)
+                nextDeletedOffset = UInt32(clamping: clipped.count)
+                deletedHasMoreFlag = rows.count > Int(pageSize) && !clipped.isEmpty
+                deletedTotal = UInt64(clipped.count) + (deletedHasMoreFlag ? 1 : 0)
             }
         } catch {
             if rev == deletedRevision { fail(error, lease) }
@@ -1030,7 +1080,7 @@ public final class VaultBrowserViewModel {
         guard let lease = vault.gate.lease, hasMoreDeleted, !isLoadingDeleted else { return }
         let rev = deletedRevision
         let trimmed = deletedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let offset = UInt32(clamping: deletedItems.count)
+        let offset = nextDeletedOffset
         isLoadingDeleted = true
         defer { if rev == deletedRevision { isLoadingDeleted = false } }
         do {
@@ -1038,14 +1088,27 @@ public final class VaultBrowserViewModel {
                 try await client.listDeletedNodes(
                     parentId: parentID, query: trimmed.isEmpty ? nil : trimmed, offset: offset, limit: pageSize + 1)
             }
-            guard lease.isValid, rev == deletedRevision else { return }
+            guard lease.isValid, rev == deletedRevision, nextDeletedOffset == offset else { return }
             let clipped = Array(rows.prefix(Int(pageSize)))
-            var seen = Set(deletedItems.map(\.id))
-            deletedItems.append(contentsOf: clipped.filter { seen.insert($0.id).inserted })
             if trimmed.isEmpty {
-                deletedTotal = try await lease.call { try await client.deletedNodeCount(parentId: parentID) }
+                let count = try await lease.call { try await client.deletedNodeCount(parentId: parentID) }
+                guard lease.isValid, rev == deletedRevision, nextDeletedOffset == offset else { return }
+                var seen = Set(deletedItems.map(\.id))
+                deletedItems.append(contentsOf: clipped.filter { seen.insert($0.id).inserted })
+                nextDeletedOffset = UInt32(clamping: UInt64(offset) + UInt64(clipped.count))
+                if clipped.isEmpty || nextDeletedOffset == UInt32.max {
+                    deletedTotal = UInt64(nextDeletedOffset)
+                    deletedHasMoreFlag = false
+                } else {
+                    deletedTotal = count
+                    deletedHasMoreFlag = rows.count > Int(pageSize) && UInt64(nextDeletedOffset) < count
+                }
             } else {
-                deletedTotal = UInt64(deletedItems.count) + (rows.count > Int(pageSize) ? 1 : 0)
+                var seen = Set(deletedItems.map(\.id))
+                deletedItems.append(contentsOf: clipped.filter { seen.insert($0.id).inserted })
+                nextDeletedOffset = UInt32(clamping: UInt64(offset) + UInt64(clipped.count))
+                deletedHasMoreFlag = rows.count > Int(pageSize) && !clipped.isEmpty && nextDeletedOffset < UInt32.max
+                deletedTotal = UInt64(deletedItems.count) + (deletedHasMoreFlag ? 1 : 0)
             }
         } catch {
             if rev == deletedRevision { fail(error, lease) }
@@ -1062,6 +1125,7 @@ public final class VaultBrowserViewModel {
             if let cutIdx = ancestors.firstIndex(where: { gone.contains($0.id) }) {
                 let fallback = cutIdx == 0 ? VaultNode.rootID : ancestors[cutIdx - 1].id
                 _ = await listFolder(fallback, revision: request(fallback), lease: lease)
+                await refreshActiveSearchIfNeeded(lease)
                 await refreshInventory(lease)
             } else {
                 await refreshAfterMutation(lease)
@@ -1168,13 +1232,113 @@ public final class VaultBrowserViewModel {
     }
 
     public func readVersionTextPreview(id: String, versionSeq: UInt64, maxBytes: UInt32 = 256 * 1024) async -> String? {
-        guard let lease = vault.gate.lease else { return nil }
+        guard let lease = vault.gate.lease, maxBytes > 0 else { return nil }
         do {
             let data = try await DownloadGuard.run(vault: vault, lease: lease) {
                 try await client.readNodeVersionRange(id: id, versionSeq: versionSeq, offset: 0, len: maxBytes)
             }
-            guard lease.isValid, !data.contains(0) else { return nil }
-            return String(data: data, encoding: .utf8)
+            guard lease.isValid else { return nil }
+            return Self.decodeSafeUTF8Preview(data, mayBeTruncated: data.count == Int(maxBytes))
+        } catch {
+            return nil
+        }
+    }
+
+    /// Decodes a bounded UTF-8 byte slice, trimming 1–3 trailing incomplete UTF-8 continuation/lead bytes
+    /// when `mayBeTruncated` indicates the slice stopped at `maxBytes` mid-scalar (e.g. >256 KiB Thai/CJK/Emoji).
+    static func decodeSafeUTF8Preview(_ data: Data, mayBeTruncated: Bool) -> String? {
+        guard !data.contains(0) else { return nil }
+        if let exact = String(data: data, encoding: .utf8) {
+            return exact
+        }
+        guard mayBeTruncated, !data.isEmpty else { return nil }
+        let maxTrim = min(3, data.count)
+        for trim in 1...maxTrim {
+            let idx = data.count - trim
+            let byte = data[idx]
+            if (byte & 0xC0) == 0x80 {
+                continue
+            }
+            let expectedLength: Int
+            switch byte {
+            case 0xC2...0xDF: expectedLength = 2
+            case 0xE0...0xEF: expectedLength = 3
+            case 0xF0...0xF4: expectedLength = 4
+            default: return nil
+            }
+            guard trim < expectedLength else { return nil }
+            return String(data: data.prefix(idx), encoding: .utf8)
+        }
+        return nil
+    }
+
+    /// Reads and downsamples an image version in memory (never writing temporary files to disk),
+    /// respecting `ViewerBudget.galleryEncodedCap` and pixel-dimension admission limits.
+    public func readVersionImagePreview(
+        id: String,
+        versionSeq: UInt64,
+        size: UInt64,
+        maxPixelSize: Int = 1024
+    ) async -> CGImage? {
+        guard let lease = vault.gate.lease else { return nil }
+        do {
+            if size > 0, size <= UInt64(ViewerBudget.galleryEncodedCap) {
+                let bytes = try await DownloadGuard.run(vault: vault, lease: lease) { [client] in
+                    let reader = try await client.openNodeVersion(id: id, versionSeq: versionSeq)
+                    return try await BlockingIO.shared.run {
+                        try lease.check()
+                        let actualSize = try reader.size()
+                        guard actualSize > 0, actualSize <= UInt64(ViewerBudget.galleryEncodedCap) else {
+                            throw SsyncClientError.budgetExceeded
+                        }
+                        var buffer = Data()
+                        buffer.reserveCapacity(Int(actualSize))
+                        while true {
+                            try lease.check()
+                            try Task.checkCancellation()
+                            let chunk = try reader.readNext(len: FileHandleByteSource.chunkSize)
+                            if chunk.isEmpty { break }
+                            guard UInt64(buffer.count + chunk.count) <= UInt64(ViewerBudget.galleryEncodedCap) else {
+                                throw SsyncClientError.budgetExceeded
+                            }
+                            buffer.append(chunk)
+                        }
+                        guard UInt64(buffer.count) == actualSize else { throw SsyncClientError.contentHashMismatch }
+                        return buffer
+                    }
+                }
+                guard lease.isValid, !Task.isCancelled else { return nil }
+                let token = VaultCancellationToken()
+                let preview = try await withTaskCancellationHandler {
+                    try await SessionLease.$performing.withValue(lease) {
+                        try await BlockingIO.images.run {
+                            try ViewerBudget.decodeGallery(bytes, maxPixelSize: maxPixelSize) {
+                                try lease.check()
+                                if token.isCancelled() { throw CancellationError() }
+                            }
+                        }
+                    }
+                } onCancel: { token.cancel() }
+                return lease.isValid ? preview.cgImage : nil
+            }
+            // Fallback for oversized images that still carry a bounded pre-sealed version thumbnail.
+            guard let thumbBytes = try await DownloadGuard.run(vault: vault, lease: lease, operation: {
+                try await client.nodeVersionThumbnail(id: id, versionSeq: versionSeq)
+            }), lease.isValid else {
+                return nil
+            }
+            let token = VaultCancellationToken()
+            let thumb = try await withTaskCancellationHandler {
+                try await SessionLease.$performing.withValue(lease) {
+                    try await BlockingIO.images.run {
+                        try ViewerBudget.decode(thumbBytes, browsing: true) {
+                            try lease.check()
+                            if token.isCancelled() { throw CancellationError() }
+                        }
+                    }
+                }
+            } onCancel: { token.cancel() }
+            return lease.isValid ? thumb.cgImage : nil
         } catch {
             return nil
         }

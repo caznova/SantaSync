@@ -101,14 +101,46 @@ pub(super) fn list_deleted_nodes(v: &Vault, p: &Value) -> Result<Value> {
     let query = explorer::nonempty(p, "query")?.map(str::to_owned);
     let has_query = query.as_ref().is_some_and(|q| !q.trim().is_empty());
     if has_query {
-        let mut raw = v.list_deleted_nodes(parent_id, query, offset, capped.saturating_add(1))?;
+        const COUNT_PAGE: u32 = 1000;
+        let mut raw = v.list_deleted_nodes(
+            parent_id.clone(),
+            query.clone(),
+            offset,
+            capped.saturating_add(1),
+        )?;
         let has_more = raw.len() > capped as usize;
         if has_more {
             raw.truncate(capped as usize);
         }
-        let total = u64::from(offset)
-            .saturating_add(raw.len() as u64)
-            .saturating_add(u64::from(has_more));
+        let total = if has_more {
+            let mut count = u64::from(offset).saturating_add(capped as u64);
+            let mut scan = offset.saturating_add(capped);
+            loop {
+                let batch =
+                    v.list_deleted_nodes(parent_id.clone(), query.clone(), scan, COUNT_PAGE)?;
+                count = count.saturating_add(batch.len() as u64);
+                if batch.len() < COUNT_PAGE as usize {
+                    break;
+                }
+                scan = scan.saturating_add(COUNT_PAGE);
+            }
+            count
+        } else if offset > 0 && raw.is_empty() {
+            let mut count = 0u64;
+            let mut scan = 0u32;
+            loop {
+                let batch =
+                    v.list_deleted_nodes(parent_id.clone(), query.clone(), scan, COUNT_PAGE)?;
+                count = count.saturating_add(batch.len() as u64);
+                if batch.len() < COUNT_PAGE as usize {
+                    break;
+                }
+                scan = scan.saturating_add(COUNT_PAGE);
+            }
+            count
+        } else {
+            u64::from(offset).saturating_add(raw.len() as u64)
+        };
         let items: Vec<Value> = raw.into_iter().map(deleted_node_json).collect();
         Ok(json!({
             "items": items,

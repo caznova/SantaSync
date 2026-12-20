@@ -361,7 +361,7 @@ private struct LightboxPlaceholderPage: View {
             }
             if node.hasThumb {
                 await container.browser.loadThumbnail(for: node)
-            } else if node.isVideo {
+            } else if node.isVideo || node.viewableKind == .image {
                 await container.browser.loadVideoPosterIfNeeded(for: node)
             }
             if !Task.isCancelled {
@@ -416,7 +416,7 @@ private struct LightboxFilmstripCell: View {
             }
             if node.hasThumb {
                 await container.browser.loadThumbnail(for: node)
-            } else if node.isVideo {
+            } else if node.isVideo || node.viewableKind == .image {
                 await container.browser.loadVideoPosterIfNeeded(for: node)
             }
             if !Task.isCancelled {
@@ -546,32 +546,38 @@ struct NodeDetailsSheet: View {
     @State private var share = false
     @State private var showVersions = false
     @State private var stats: FolderStats?
-    private var liveNode: VaultNode { container.browser.items.first { $0.id == node.id } ?? node }
+    private var liveNode: VaultNode {
+        container.browser.items.first { $0.id == node.id }
+            ?? container.browser.searchResults.first { $0.id == node.id }
+            ?? container.browser.pins.first { $0.id == node.id }?.node
+            ?? node
+    }
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Name", value: node.displayName)
-                    LabeledContent("Size", value: byteLabel(stats?.totalBytes ?? node.size))
+                    LabeledContent("Name", value: liveNode.displayName)
+                    LabeledContent("Size", value: byteLabel(stats?.totalBytes ?? liveNode.size))
                     if let stats { LabeledContent("Files", value: stats.fileCount.formatted()) }
-                    if !node.mime.isEmpty { LabeledContent("Type", value: node.mime) }
-                    if node.mtimeMs > 0 { LabeledContent("Modified", value: dateLabel(node.mtimeMs)) }
-                    if node.takenAtMs > 0 { LabeledContent("Taken", value: dateLabel(node.takenAtMs)) }
-                    if node.width > 0 { LabeledContent("Dimensions", value: "\(node.width) × \(node.height)") }
+                    if !liveNode.mime.isEmpty { LabeledContent("Type", value: liveNode.mime) }
+                    if liveNode.mtimeMs > 0 { LabeledContent("Modified", value: dateLabel(liveNode.mtimeMs)) }
+                    if liveNode.takenAtMs > 0 { LabeledContent("Taken", value: dateLabel(liveNode.takenAtMs)) }
+                    if liveNode.width > 0 { LabeledContent("Dimensions", value: "\(liveNode.width) × \(liveNode.height)") }
                 }
                 Button("Version History") { showVersions = true }
                 Button(liveNode.pin == .pinned ? "Unpin" : "Pin") { Task { await container.togglePin(liveNode) } }
-                if !node.isDirectory { Button("Share / Export Copy") { share = true } }
+                if !liveNode.isDirectory { Button("Share / Export Copy") { share = true } }
             }
             .navigationTitle("Details").toolbar { Button("Close") { dismiss() } }
-            .task {
-                guard node.isDirectory else { return }
+            .task(id: liveNode.id) {
+                guard liveNode.isDirectory else { return }
                 guard let lease = container.vault.gate.lease else { return }
-                let result = try? await lease.call { try await container.client.folderStats(id: node.id) }
+                let id = liveNode.id
+                let result = try? await lease.call { try await container.client.folderStats(id: id) }
                 guard lease.isValid else { return }
                 if !Task.isCancelled { stats = result }
             }
-            .sheet(isPresented: $share) { ShareCopySheet(container: container, node: node) }
+            .sheet(isPresented: $share) { ShareCopySheet(container: container, node: liveNode) }
             .sheet(isPresented: $showVersions) { VersionHistorySheet(container: container, subject: .live(liveNode)) }
         }
     }
@@ -983,8 +989,7 @@ struct TrashView: View {
         .listStyle(.plain)
         .searchable(text: $filterText, prompt: "Search deleted items")
         .onChange(of: filterText) { _, q in
-            browser.setDeletedQuery(q)
-            Task { await browser.refreshDeletedNodes() }
+            browser.searchDeletedNodes(q)
         }
     }
 }
@@ -996,10 +1001,13 @@ struct VersionHistorySheet: View {
 
     @State private var versions: [VaultNodeVersion] = []
     @State private var loading = true
+    @State private var loadErrorKey: String?
     @State private var restoringSeq: UInt64?
     @State private var previewSeq: UInt64?
     @State private var previewText: String?
+    @State private var previewImage: UIImage?
     @State private var loadingPreview = false
+    @State private var previewTask: Task<Void, Never>?
 
     private var browser: VaultBrowserViewModel { container.browser }
     private var readOnly: Bool { container.vault.isReadOnlySession }
@@ -1019,6 +1027,14 @@ struct VersionHistorySheet: View {
 
                 if loading {
                     Section { ProgressView("Loading…") }
+                } else if let loadErrorKey {
+                    Section {
+                        Text(verbatim: VaultMessage.localized(loadErrorKey))
+                            .foregroundStyle(.red)
+                        Button("Retry") {
+                            Task { await reloadVersions() }
+                        }
+                    }
                 } else if versions.isEmpty {
                     Section { Text("No versions available.").foregroundStyle(.secondary) }
                 } else {
@@ -1055,21 +1071,31 @@ struct VersionHistorySheet: View {
                                         .foregroundStyle(.secondary)
                                 }
 
-                                if previewSeq == v.versionSeq, let previewText {
-                                    Text(verbatim: previewText)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .lineLimit(12)
-                                        .padding(8)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                                if previewSeq == v.versionSeq {
+                                    if let previewImage {
+                                        Image(uiImage: previewImage)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(maxWidth: .infinity, maxHeight: 240)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    } else if let previewText {
+                                        Text(verbatim: previewText)
+                                            .font(.system(.caption, design: .monospaced))
+                                            .lineLimit(12)
+                                            .padding(8)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                                    } else if loadingPreview {
+                                        ProgressView()
+                                    }
                                 }
 
                                 HStack(spacing: 12) {
-                                    if v.isTextPreviewable {
+                                    if v.isTextPreviewable || v.isImagePreviewable {
                                         Button(previewSeq == v.versionSeq ? "Hide Preview" : "Preview") {
                                             togglePreview(v)
                                         }
-                                        .disabled(loadingPreview)
+                                        .disabled(loadingPreview && previewSeq == v.versionSeq)
                                     }
                                     if !(v.isCurrentHead && subject.lifecycle == .live) {
                                         Button("Restore as Head") {
@@ -1092,47 +1118,88 @@ struct VersionHistorySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") {
-                        previewText = nil
+                        clearPreview()
                         dismiss()
                     }
                     .accessibilityIdentifier("versions.close")
                 }
             }
             .task(id: subject.id) {
-                loading = true
-                let gen = container.vault.lockGeneration
-                if let list = try? await browser.listNodeVersions(id: subject.id), gen == container.vault.lockGeneration {
-                    versions = list
-                }
-                loading = false
+                await reloadVersions()
             }
             .onDisappear {
-                previewText = nil
+                clearPreview()
                 versions = []
             }
             .onReceive(NotificationCenter.default.publisher(for: AppContainer.didWipe, object: container)) { _ in
-                previewText = nil
+                clearPreview()
                 versions = []
                 dismiss()
             }
         }
     }
 
+    private func clearPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        previewSeq = nil
+        previewText = nil
+        previewImage = nil
+        loadingPreview = false
+    }
+
+    private func reloadVersions() async {
+        loading = true
+        loadErrorKey = nil
+        let gen = container.vault.lockGeneration
+        do {
+            let list = try await browser.listNodeVersions(id: subject.id)
+            guard !Task.isCancelled, gen == container.vault.lockGeneration else { return }
+            versions = list
+            loading = false
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, gen == container.vault.lockGeneration else { return }
+            loadErrorKey = VaultMessage.key(for: error)
+            loading = false
+        }
+    }
+
     private func togglePreview(_ v: VaultNodeVersion) {
         if previewSeq == v.versionSeq {
-            previewSeq = nil
-            previewText = nil
+            clearPreview()
             return
         }
+        previewTask?.cancel()
         loadingPreview = true
         previewSeq = v.versionSeq
         previewText = nil
+        previewImage = nil
         let gen = container.vault.lockGeneration
-        Task {
-            let text = await browser.readVersionTextPreview(id: v.nodeID, versionSeq: v.versionSeq)
-            guard gen == container.vault.lockGeneration else { return }
-            previewText = text
-            loadingPreview = false
+        let targetSeq = v.versionSeq
+        previewTask = Task {
+            if v.isImagePreviewable {
+                let cg = await browser.readVersionImagePreview(id: v.nodeID, versionSeq: targetSeq, size: v.size)
+                guard !Task.isCancelled, gen == container.vault.lockGeneration, previewSeq == targetSeq else { return }
+                loadingPreview = false
+                if let cg {
+                    previewImage = UIImage(cgImage: cg)
+                } else {
+                    previewSeq = nil
+                    container.vault.showError(SsyncClientError.unsupportedMedia.localizationKey)
+                }
+            } else {
+                let text = await browser.readVersionTextPreview(id: v.nodeID, versionSeq: targetSeq)
+                guard !Task.isCancelled, gen == container.vault.lockGeneration, previewSeq == targetSeq else { return }
+                loadingPreview = false
+                if let text {
+                    previewText = text
+                } else {
+                    previewSeq = nil
+                    container.vault.showError(SsyncClientError.unsupportedMedia.localizationKey)
+                }
+            }
         }
     }
 
@@ -1145,7 +1212,7 @@ struct VersionHistorySheet: View {
             guard gen == container.vault.lockGeneration else { return }
             restoringSeq = nil
             if restored != nil {
-                previewText = nil
+                clearPreview()
                 dismiss()
             }
         }

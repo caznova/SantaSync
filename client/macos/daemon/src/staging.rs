@@ -166,8 +166,10 @@ impl Overlay {
         self.notify();
     }
     pub fn discard_scratch(&mut self) {
+        let mut changed = false;
         self.items.retain(|id, item| {
             if item.scratch {
+                changed = true;
                 if let Some(node) = self.nodes.remove(id) {
                     self.by_node.remove(&node);
                 }
@@ -176,8 +178,12 @@ impl Overlay {
                 true
             }
         });
+        if changed {
+            self.events.bump_catalog_change();
+        }
     }
     pub fn notify(&self) {
+        self.events.bump_catalog_change();
         self.events.update(serde_json::json!({"pending_uploads":self.items.values().filter(|s|!s.scratch).count()}))
     }
     pub fn edit(&mut self, id: u64, at: usize, input: Option<&[u8]>) -> Result<()> {

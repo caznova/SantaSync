@@ -229,6 +229,32 @@ class AutoLockForegroundRevealTest {
         assertNull(s.keys.load())
     }
 
+    @Test fun failedExternalActivityLaunchRollsBackStopExemptionSoBackgroundStillLocks() {
+        SystemClock.set(1_000)
+        val s = Session()
+        s.settings.autoLockSeconds = 0
+        s.settings.lockOnBackground = true
+        assertEquals(VaultState.Unlocked, s.gate.resolve())
+        s.gate.remember()
+
+        val activity = Screen()
+        s.callbacks.onActivityStarted(activity)
+        s.callbacks.onActivityResumed(activity)
+
+        assertThrows(IllegalStateException::class.java) {
+            s.monitor.launchExternalActivity {
+                throw IllegalStateException("No Activity found to handle Intent")
+            }
+        }
+
+        // Because the launch threw and never paused/resumed, lockOnBackground must still lock on stop.
+        s.callbacks.onActivityStopped(activity)
+        assertEquals(View.INVISIBLE, activity.content.shown)
+        assertTrue(s.monitor.locking.value)
+        s.drainLock()
+        assertEquals(VaultState.Locked, s.vault.state())
+    }
+
     @Test fun hostInstanceSlotsIsolateAliasesAndBiometricFlags() {
         val settings = MemorySettings()
         assertTrue(settings.stealthLockScreen)

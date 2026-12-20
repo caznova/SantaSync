@@ -358,6 +358,86 @@ fn lifecycle_and_operations_over_stdio() {
     );
     assert!(c.event("durable_transfers_changed") && c.event("durable_transfer_progress"));
     c.call("transfer_remove", json!({"job_id":job_id}));
+
+    // Trash & Version History RPC parity over stdio
+    assert_eq!(
+        c.call("version_history_limit", json!({}))["max_versions"],
+        5
+    );
+    assert_eq!(
+        c.call("set_version_history_limit", json!({"max_versions":10}))["max_versions"],
+        10
+    );
+    let source_v2 = path.join("renamed.txt");
+    std::fs::write(&source_v2, b"second revision plaintext").unwrap();
+    let up_v2 = c.call(
+        "upload_file",
+        json!({"local_path":source_v2,"parent_id":sub,"job_id":"rev2","conflict_policy":"overwrite","thumbnails":false}),
+    );
+    assert_eq!(up_v2["status"], "overwritten");
+    let versions = c.call("list_node_versions", json!({"id":id}));
+    assert_eq!(versions["max_versions"], 10);
+    let version_items = versions["items"].as_array().unwrap();
+    assert!(version_items.len() >= 2);
+    let old_seq = version_items
+        .iter()
+        .find(|v| v["is_current_head"] == false)
+        .unwrap()["version_seq"]
+        .as_u64()
+        .unwrap();
+    let preview = c.call(
+        "read_node_version_preview",
+        json!({"id":id,"version_seq":old_seq,"max_bytes":8}),
+    );
+    assert_eq!(preview["data_b64"], "Y29udHJhY3Q=");
+    let exported_ver = output.join("restored_v1.txt");
+    c.call(
+        "export_node_version",
+        json!({"id":id,"version_seq":old_seq,"dest_path":exported_ver}),
+    );
+    assert_eq!(
+        std::fs::read(&exported_ver).unwrap(),
+        b"contract plaintext marker"
+    );
+    let restored = c.call(
+        "restore_node_version",
+        json!({"id":id,"version_seq":old_seq}),
+    );
+    assert_eq!(restored["id"], id);
+    assert_eq!(
+        c.call("trash_nodes", json!({"ids":[id]}))["trashed_count"],
+        1
+    );
+    assert_eq!(c.call("status", json!({}))["trash_count"], 1);
+    assert_eq!(c.call("list_trash", json!({}))["total"], 1);
+    assert_eq!(
+        c.call("restore_trash_nodes", json!({"ids":[id]}))["items"][0]["id"],
+        id
+    );
+    assert_eq!(c.call("status", json!({}))["trash_count"], 0);
+    assert_eq!(
+        c.call("trash_nodes", json!({"ids":[id]}))["trashed_count"],
+        1
+    );
+    assert_eq!(
+        c.call("purge_trash_nodes", json!({"ids":[id]}))["purged_count"],
+        1
+    );
+    let deleted = c.call("list_deleted_nodes", json!({"query":"renamed"}));
+    assert!(deleted["total"].as_u64().unwrap() >= 1);
+    let revived = c.call(
+        "restore_node_version",
+        json!({"id":id,"version_seq":old_seq}),
+    );
+    assert_eq!(revived["id"], id);
+    c.call("trash_nodes", json!({"ids":[id]}));
+    assert_eq!(c.call("empty_trash", json!({}))["emptied_count"], 1);
+    let revived_again = c.call(
+        "restore_node_version",
+        json!({"id":id,"version_seq":old_seq}),
+    );
+    assert_eq!(revived_again["id"], id);
+
     assert_eq!(
         c.call("delete_nodes", json!({"ids":[id]}))["deleted_count"],
         1

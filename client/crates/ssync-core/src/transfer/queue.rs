@@ -624,6 +624,7 @@ impl Vault {
         let (chunk_size, _) =
             self.upload_geometry(&request, req.size, || self.admit_transfer(&request))?;
         let parent = browse::parse(&req.parent_id)?;
+        preflight::check_not_reserved(parent, &name)?;
         self.work(
             &request,
             |_| Ok(()),

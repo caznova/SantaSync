@@ -27,6 +27,7 @@ struct TrashPane: View {
     @State private var selectedTrashIDs: Set<String> = []
     @State private var purgeTargets: [TrashItem] = []
     @State private var confirmEmptyTrash = false
+    @State private var filterDebounce: Task<Void, Never>?
 
     private var selectedTrashItems: [TrashItem] {
         browser.trashItems.filter { selectedTrashIDs.contains($0.id) }
@@ -80,6 +81,7 @@ struct TrashPane: View {
             await browser.refreshDeletedNodes()
         }
         .onChange(of: subtab) { _, next in
+            filterDebounce?.cancel()
             Task {
                 if next == .inTrash {
                     await browser.refreshTrash()
@@ -88,8 +90,17 @@ struct TrashPane: View {
                 }
             }
         }
+        .onChange(of: browser.deletedSearchQuery) { _, _ in
+            if subtab == .deletedHistory {
+                scheduleDeletedFilter(now: false)
+            }
+        }
+        .onDisappear {
+            filterDebounce?.cancel()
+        }
         .onChange(of: browser.isUnlocked) { _, unlocked in
             if !unlocked {
+                filterDebounce?.cancel()
                 selectedTrashIDs = []
                 purgeTargets = []
                 confirmEmptyTrash = false
@@ -176,12 +187,12 @@ struct TrashPane: View {
                         .controlSize(.small)
                         .frame(width: 210)
                         .onSubmit {
-                            Task { await browser.refreshDeletedNodes() }
+                            scheduleDeletedFilter(now: true)
                         }
                     if !browser.deletedSearchQuery.isEmpty {
                         Button {
                             browser.deletedSearchQuery = ""
-                            Task { await browser.refreshDeletedNodes() }
+                            scheduleDeletedFilter(now: true)
                         } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                         }
@@ -302,10 +313,12 @@ struct TrashPane: View {
         if browser.deletedItems.isEmpty && browser.isLoadingDeleted {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if browser.deletedItems.isEmpty {
+            let unsearched = browser.searchedDeletedQuery.isEmpty
+                && browser.deletedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             PaneMessage(
                 symbol: "clock.arrow.circlepath",
-                title: browser.deletedSearchQuery.isEmpty ? "No Emptied or Deleted Items" : "No Matching Deleted Items",
-                detail: browser.deletedSearchQuery.isEmpty
+                title: unsearched ? "No Emptied or Deleted Items" : "No Matching Deleted Items",
+                detail: unsearched
                     ? "Nodes removed via Empty Trash or permanent deletion appear here so you can inspect up to \(browser.versionHistoryLimit) versions and restore any version back to Head."
                     : "Try a different filter term."
             )
@@ -396,6 +409,17 @@ struct TrashPane: View {
         .padding(.horizontal, 12)
         .frame(height: 24)
         .background(.bar)
+    }
+
+    private func scheduleDeletedFilter(now: Bool) {
+        filterDebounce?.cancel()
+        filterDebounce = Task {
+            if !now {
+                try? await Task.sleep(for: .milliseconds(250))
+                if Task.isCancelled { return }
+            }
+            await browser.refreshDeletedNodes()
+        }
     }
 
     private var purgeDialogTitle: String {

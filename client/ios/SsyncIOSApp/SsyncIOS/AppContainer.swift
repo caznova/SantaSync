@@ -109,6 +109,16 @@ final class AppContainer {
 
     func rememberSession(_ enabled: Bool) {
         vault.rememberSession(enabled)
+        guard !enabled, sessionStore != nil else { return }
+        let activeID = instanceID
+        let otherSlotIDs = preferences.vaultInstances.map(\.id).filter { $0 != activeID }
+        guard !otherSlotIDs.isEmpty else { return }
+        let otherStores = otherSlotIDs.map { Self.makeSessionStore(for: $0, preferences: preferences) }
+        Task.detached {
+            for store in otherStores {
+                _ = store.eraseAndMarkLocked()
+            }
+        }
     }
 
     /// True when running inside the XCTest harness (integration tests own the container).
@@ -280,6 +290,10 @@ final class AppContainer {
     }
 
     func beginAddHostInstance(alias: String? = nil) async {
+        guard preferences.vaultInstances.count < VaultInstanceSlot.maxSlots else {
+            vault.showError(SsyncClientError.invalidArgument.localizationKey)
+            return
+        }
         if vault.screen == .unlocked {
             vault.lock()
             await vault.waitForClose()
@@ -296,6 +310,7 @@ final class AppContainer {
         preferences.removeHostInstance(id: removedID)
         await switchToInstance(preferences.activeInstanceId)
         Self.evictLiveClient(for: removedID)
+        await VaultStoragePaths.removeInstanceDirectories(removedID)
     }
 
     func forgetActiveHostInstance() async {
@@ -307,6 +322,7 @@ final class AppContainer {
             preferences.removeHostInstance(id: removedID)
             await switchToInstance(preferences.activeInstanceId)
             Self.evictLiveClient(for: removedID)
+            await VaultStoragePaths.removeInstanceDirectories(removedID)
         }
     }
 
@@ -340,6 +356,7 @@ final class AppContainer {
                 return false
             }
 
+            var candidateError: SsyncClientError?
             let candidates = preferences.vaultInstances.map(\.id).filter { $0 != instanceID }
             for candID in candidates {
                 do {
@@ -373,6 +390,19 @@ final class AppContainer {
                     Self.inFlight = Task { next }
                     onReplaceContainer?(next)
                     return unlocked
+                } catch let typed as SsyncClientError {
+                    switch typed {
+                    case .wrongPassword, .notConfigured:
+                        continue
+                    case .rateLimited:
+                        candidateError = typed
+                    case .network:
+                        if case .rateLimited? = candidateError { break }
+                        candidateError = typed
+                    default:
+                        if candidateError == nil { candidateError = typed }
+                    }
+                    continue
                 } catch {
                     continue
                 }
@@ -380,7 +410,7 @@ final class AppContainer {
 
             // None of the configured vault instances matched the entered secret.
             vault.lock()
-            vault.showError(SsyncClientError.wrongPassword.message)
+            vault.showError((candidateError ?? .wrongPassword).message)
             return false
         }.value
     }

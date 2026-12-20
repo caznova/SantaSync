@@ -112,6 +112,7 @@ public final class TransferManager {
     /// Job ids of rows restored from Core after unlock; their descriptors were released on lock.
     public private(set) var restoredJobIDs: Set<UInt64> = []
     public func durableJobID(for rowID: UUID) -> UInt64? { durableJobs[rowID] }
+    public var hasPendingDurableEnqueues: Bool { !durableEnqueues.isEmpty }
     private var tokens: [UUID: VaultCancellationToken] = [:]
     private var discoveries: [UUID: ExportDirectoryJournal] = [:]
     private var cleanups: [UUID: Task<Void, Error>] = [:]
@@ -336,7 +337,9 @@ public final class TransferManager {
                 continue
             }
             let request = UploadRequest(parentID: batch.parent, name: pin.displayName, mime: pin.mime,
-                                        size: pin.size, mtimeMs: spec.mtimeMs, conflictPolicy: choice ?? .skip,
+                                        size: pin.size, mtimeMs: spec.mtimeMs,
+                                        takenAtMs: pin.takenAtMs, width: pin.pixelWidth, height: pin.pixelHeight,
+                                        conflictPolicy: choice ?? .skip,
                                         expectedOverwriteTarget: reviewed)
             work[row.id] = .upload(pin, request, expectedName: nil, expectedAncestors: batch.expectedAncestors); items.append(row)
             enqueueDurable(row.id, request: request, lease: vault?.gate.lease)
@@ -380,7 +383,8 @@ public final class TransferManager {
                     var enqueueRequest = request
                     if enqueueRequest.thumbnailPolicy == .auto,
                        (InMemoryVideoPoster.isAppleVideo(name: pin.displayName, mime: pin.mime)
-                        || InMemoryVideoPoster.isAppleRasterImage(name: pin.displayName, mime: pin.mime)) {
+                        || InMemoryVideoPoster.isAppleHEIFImage(name: pin.displayName, mime: pin.mime)
+                        || Self.isStrictDecodeImage(name: pin.displayName, mime: pin.mime)) {
                         if let source = try? await BlockingIO.transfer.run({
                             try lease?.check()
                             return try FileHandleByteSource(pinned: pin)
@@ -576,26 +580,7 @@ public final class TransferManager {
                     let source = try await BlockingIO.transfer.run {
                         try permit.check(); return try FileHandleByteSource(pinned: pin)
                     }
-                    let size = pin.size
-                    let jpeg = pin.mime.lowercased() == "image/jpeg" || ["jpg", "jpeg"].contains((pin.displayName as NSString).pathExtension.lowercased())
-                    if jpeg, size <= ViewerBudget.encodedCap {
-                        let bytes = try await BlockingIO.transfer.run {
-                            try permit.check(); return try source.read(offset: 0, len: UInt32(size))
-                        }
-                        let strictThumb = try await BlockingIO.images.run {
-                            try permit.check()
-                            return RamJPEGThumbnailer.makeThumbnail(from: bytes, check: permit.check)
-                        }
-                        if let strictThumb {
-                            request.thumbnailPolicy = .provided(strictThumb)
-                        } else {
-                            let galleryThumb = try? await BlockingIO.images.run {
-                                try permit.check()
-                                return RamJPEGThumbnailer.makeGalleryFormatThumbnail(from: bytes, maxPixelSize: 320, check: permit.check)
-                            }
-                            request.thumbnailPolicy = galleryThumb.map(UploadThumbnailPolicy.provided) ?? .none
-                        }
-                    } else if request.thumbnailPolicy == .auto {
+                    if request.thumbnailPolicy == .auto {
                         await Self.populateAppleMediaUploadPreview(&request, pin: pin, source: source, check: permit.check)
                     }
                     let expected = try await expectedUploadName(request, permit: permit)
@@ -777,6 +762,7 @@ public final class TransferManager {
             } else if core?.state == .cancelled {
                 failDurable(at: i, SsyncClientError.notFound.message)
                 work[id] = nil
+                durableSources.remove(job: job)
             } else if let failure {
                 let error = failure as? SsyncClientError
                 switch error {
@@ -817,10 +803,13 @@ public final class TransferManager {
     }
 
     private func failDurable(at i: Int, _ message: String) {
-        pauseReasons[items[i].id] = nil
+        let id = items[i].id
+        pauseReasons[id] = nil
         items[i].status = .failed; items[i].errorMessage = message; lastError = message
         if message == SsyncClientError.readOnly.message {
-            work[items[i].id] = nil; vault?.markReadOnlySession()
+            work[id] = nil
+            if let job = durableJobs[id] { durableSources.remove(job: job) }
+            vault?.markReadOnlySession()
         }
     }
 
@@ -836,6 +825,9 @@ public final class TransferManager {
             })?.errorMessage
         }
         items[i].bytesDone = items[i].bytesTotal; work[id] = nil
+        if let job = durableJobs[id] {
+            durableSources.remove(job: job)
+        }
     }
 
     private func indexMayHaveChanged() {
@@ -1396,6 +1388,13 @@ public final class TransferManager {
             try? await self.removeDurableReceipt(job: job, lease: lease)
         }
     }
+    private nonisolated static func isStrictDecodeImage(name: String, mime: String) -> Bool {
+        let lowerMime = mime.lowercased()
+        if ["image/jpeg", "image/png", "image/webp"].contains(lowerMime) { return true }
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ["jpg", "jpeg", "png", "webp"].contains(ext)
+    }
+
     private nonisolated static func populateAppleMediaUploadPreview(
         _ request: inout UploadRequest,
         pin: PinnedUploadSource,
@@ -1404,21 +1403,27 @@ public final class TransferManager {
     ) async {
         let size = pin.size
         guard size > 0 else { return }
-        if InMemoryVideoPoster.isAppleRasterImage(name: pin.displayName, mime: pin.mime),
-           size <= 128 << 20 {
+        let isHEIF = InMemoryVideoPoster.isAppleHEIFImage(name: pin.displayName, mime: pin.mime)
+        let isStrict = isStrictDecodeImage(name: pin.displayName, mime: pin.mime)
+        if isHEIF || isStrict {
+            // Respect ViewerBudget.encodedCap before reading any image into a single Data buffer.
+            // Oversized files stay `.auto` (nil) without allocating unbounded RAM.
+            guard size <= UInt64(ViewerBudget.encodedCap) else { return }
             guard let bytes = try? await BlockingIO.transfer.run({
                 try check()
                 return try source.read(offset: 0, len: UInt32(size))
-            }),
-            let thumb = try? await BlockingIO.images.run({
+            }) else { return }
+            let thumb = try? await BlockingIO.images.run({ () -> Data? in
                 try check()
-                if size <= ViewerBudget.encodedCap,
-                   let strict = RamJPEGThumbnailer.makeThumbnail(from: bytes, check: check) {
+                if let strict = RamJPEGThumbnailer.makeThumbnail(from: bytes, check: check) {
                     return strict
                 }
-                return RamJPEGThumbnailer.makeGalleryFormatThumbnail(from: bytes, maxPixelSize: 320, check: check)
-            }) else { return }
-            request.thumbnailPolicy = .provided(thumb)
+                if isHEIF {
+                    return RamJPEGThumbnailer.makeGalleryFormatThumbnail(from: bytes, maxPixelSize: 320, check: check)
+                }
+                return nil
+            })
+            request.thumbnailPolicy = thumb.map(UploadThumbnailPolicy.provided) ?? .none
         } else if InMemoryVideoPoster.isAppleVideo(name: pin.displayName, mime: pin.mime) {
             guard let poster = await InMemoryVideoPoster.extractUploadPoster(
                 from: source,

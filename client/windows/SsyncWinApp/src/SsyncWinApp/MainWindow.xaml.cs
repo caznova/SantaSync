@@ -45,7 +45,13 @@ public partial class MainWindow : Window
     {
         var alternate = App.Current.Host != HostProfile.Default;
         CancelSetup.Visibility = alternate ? Visibility.Visible : Visibility.Collapsed;
-        if (Vm.Screen == AppScreen.Setup && !alternate && Vm.Status != null && HostProfile.HasAdditionalVault())
+        ErrorBanner.Visibility = string.IsNullOrEmpty(Vm.ErrorMessage) ? Visibility.Collapsed : Visibility.Visible;
+        InfoBanner.Visibility = string.IsNullOrEmpty(Vm.InfoMessage) ? Visibility.Collapsed : Visibility.Visible;
+
+        var s = Vm.Status;
+        UpdateHeaderBadge(s);
+
+        if (Vm.Screen == AppScreen.Setup && !alternate && s != null && HostProfile.HasAdditionalVault())
         {
             SetupPanel.Visibility = Visibility.Collapsed;
             LockedPanel.Visibility = Visibility.Visible;
@@ -56,14 +62,95 @@ public partial class MainWindow : Window
         RecoveryPanel.Visibility = Show(AppScreen.RecoveryKey);
         LockedPanel.Visibility = Show(AppScreen.Locked);
         DashPanel.Visibility = Show(AppScreen.Dashboard);
-        var s = Vm.Status;
-        MountBtn.Content = Vm.IsMounted ? "Unmount" : "Mount";
-        StatusText.Text = s == null ? "" :
-            $"{(s.Mounted ? $"Mounted at {s.MountPath}" : "Not mounted")}{(s.ReadOnly ? " (read-only)" : "")}\n" +
-            $"{(s.Syncing ? "Syncing…" : "Up to date")} · {s.PendingUploads} pending uploads" +
-            (s.FreeBytes is { } f ? $" · {VaultBrowserViewModel.FormatBytes(f)} free" : "");
+
+        MountBtn.Content = Vm.IsMounted ? "Unmount Drive" : "Mount Drive";
+        if (s != null)
+        {
+            MountMetricValue.Text = s.Mounted ? (s.MountPath ?? "Mounted") : "Not Mounted";
+            MountMetricSub.Text = s.Mounted
+                ? (s.MountMode == "folder" ? "Local folder mount" : "Virtual drive letter")
+                : "Ready to mount";
+
+            SyncMetricValue.Text = s.Syncing ? "Syncing…" : (s.ReadOnly ? "Read-Only" : "Up to Date");
+            SyncMetricSub.Text = $"Head #{s.HeadSeq} · {s.PendingUploads} pending";
+
+            var pins = s.PinCount ?? 0;
+            var trash = s.TrashCount ?? 0;
+            StorageMetricValue.Text = $"{pins} Pinned";
+            StorageMetricSub.Text = s.FreeBytes is { } free
+                ? $"{trash} Trash · {VaultBrowserViewModel.FormatBytes(free)} free"
+                : $"{trash} in Trash";
+
+            StatusText.Text = string.IsNullOrEmpty(s.DeviceName)
+                ? (s.ReadOnly ? "Connected with a read-only access token." : "End-to-end encrypted connection active.")
+                : $"Device: {s.DeviceName}{(s.ReadOnly ? " · Read-Only Token" : "")}";
+        }
+        else
+        {
+            StatusText.Text = "";
+        }
+
         var u = Vm.Upload;
-        UploadBar.Value = u is { BytesTotal: > 0 } ? (double)u.BytesDone / u.BytesTotal : 0;
+        if (u is { BytesTotal: > 0 } && u.Phase is not ("done" or "cancelled" or "failed"))
+        {
+            UploadBar.Visibility = Visibility.Visible;
+            UploadBar.Value = (double)u.BytesDone / u.BytesTotal;
+            UploadHintText.Text = $"{u.Phase}: {VaultBrowserViewModel.FormatBytes(u.BytesDone)} / {VaultBrowserViewModel.FormatBytes(u.BytesTotal)}";
+        }
+        else
+        {
+            UploadBar.Visibility = Visibility.Collapsed;
+            UploadBar.Value = 0;
+            UploadHintText.Text = "Or open Vault Browser for full file explorer, previews, Trash & Version History.";
+        }
+    }
+
+    private void UpdateHeaderBadge(DaemonStatus? s)
+    {
+        var res = Application.Current.Resources;
+        if (Vm.Screen == AppScreen.Dashboard && s != null)
+        {
+            BrandGlyph.Text = "\uE785"; // Unlocked shield/lock
+            HeaderSubtitle.Text = !string.IsNullOrEmpty(s.DeviceName)
+                ? $"{s.DeviceName}{(s.Mounted ? $" · {s.MountPath}" : "")}"
+                : (s.Mounted ? $"Mounted at {s.MountPath}" : "Unlocked encrypted vault");
+            if (s.ReadOnly)
+            {
+                HeaderStatusText.Text = "Read-Only";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)res["WarningBrush"];
+            }
+            else if (s.Syncing)
+            {
+                HeaderStatusText.Text = "Syncing…";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)res["AccentBrandBrush"];
+            }
+            else
+            {
+                HeaderStatusText.Text = s.Mounted ? "Mounted" : "Unlocked";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)res["SuccessBrush"];
+            }
+        }
+        else if (Vm.Screen == AppScreen.RecoveryKey)
+        {
+            BrandGlyph.Text = "\uE8D7";
+            HeaderSubtitle.Text = "One-time recovery key backup";
+            HeaderStatusText.Text = "Action Required";
+            HeaderStatusDot.Fill = (System.Windows.Media.Brush)res["WarningBrush"];
+        }
+        else if (Vm.Screen == AppScreen.Locked)
+        {
+            BrandGlyph.Text = "\uE72E";
+            HeaderSubtitle.Text = "Zero-knowledge encrypted vault";
+            HeaderStatusText.Text = "Locked";
+            HeaderStatusDot.Fill = (System.Windows.Media.Brush)res["TextMutedBrush"];
+        }
+        else
+        {
+            BrandGlyph.Text = "\uE753";
+            HeaderSubtitle.Text = "Zero-knowledge encrypted vault";
+            HeaderStatusText.Text = "Setup";
+            HeaderStatusDot.Fill = (System.Windows.Media.Brush)res["AccentBrandBrush"];
+        }
     }
 
     private Visibility Show(AppScreen s) => Vm.Screen == s ? Visibility.Visible : Visibility.Collapsed;
