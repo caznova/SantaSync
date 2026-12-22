@@ -59,7 +59,7 @@ fn gc_capabilities_answers_exactly_version_one() {
     let caps = c.call("gc_capabilities", json!({}));
     assert_eq!(
         caps,
-        json!({"version":1,"fresh_declare":true,"exact_discard":true,"cancellable_declare":true,"mismatch_recovery_version":1})
+        json!({"version":1,"fresh_declare":true,"exact_discard":true,"cancellable_declare":true,"mismatch_recovery_version":1,"physical_sweep":true,"local_compaction":true})
     );
     // An unknown method name is refused with no effect: the behaviour an app relies on when it
     // sends a versioned name to a helper that predates it.

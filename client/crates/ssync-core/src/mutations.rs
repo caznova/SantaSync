@@ -238,7 +238,7 @@ pub(super) fn writer_error(e: fmt::Error) -> SsyncError {
         _ => e.into(),
     }
 }
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()

@@ -537,6 +537,30 @@ impl Blobs {
         Ok(())
     }
 
+    /// Up to `limit` committed (loose or packed) entries after `after`, in ID
+    /// order, and whether more follow.
+    pub(crate) fn list(&self, after: Option<Id>, limit: usize) -> Result<(Vec<(Id, u64)>, bool)> {
+        let mut out = Vec::new();
+        for shard in &self.shards[after.map_or(0, |id| usize::from(id[0]))..] {
+            let from = out.len();
+            let index = shard.index.read().map_err(|_| Error::Internal)?;
+            out.extend(
+                index
+                    .lengths
+                    .iter()
+                    .filter(|(id, _)| after.is_none_or(|a| **id > a))
+                    .map(|(id, len)| (*id, *len)),
+            );
+            drop(index);
+            out[from..].sort_unstable();
+            if out.len() > limit {
+                out.truncate(limit);
+                return Ok((out, true));
+            }
+        }
+        Ok((out, false))
+    }
+
     pub fn stats(&self) -> Result<(usize, u64)> {
         let mut count = 0usize;
         let mut bytes = 0u64;
@@ -547,6 +571,21 @@ impl Blobs {
             bytes += guard.bytes;
         }
         Ok((count, bytes))
+    }
+
+    /// The bytes these uploads would add; stored blobs add nothing.
+    pub fn absent_bytes(&self, uploads: &[(Id, u64)]) -> Result<u64> {
+        let mut bytes = 0;
+        for (id, len) in uploads {
+            let index = self.shards[usize::from(id[0])]
+                .index
+                .read()
+                .map_err(|_| Error::Internal)?;
+            if !index.lengths.contains_key(id) {
+                bytes += len;
+            }
+        }
+        Ok(bytes)
     }
 
     /// Physically reclaim every unreferenced blob recorded in a sealed GC

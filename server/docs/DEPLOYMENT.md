@@ -31,8 +31,11 @@ companion.
 | `--audit-json` | `SSYNC_AUDIT_JSON` | JSON audit log |
 | `--ops-stats` | `SSYNC_OPS_STATS` | operational statistics endpoint |
 | `--ops-config` | `SSYNC_OPS_CONFIG` | ops configuration file |
+| `--enable-replication` | `SSYNC_ENABLE_REPLICATION` | serve the read-only `/v1/replication/*` routes |
+| `--s3-backup-config` | `SSYNC_S3_BACKUP_CONFIG` | private (0600/0400) JSON file; back up to S3 while serving |
+| `--s3-backup-interval-secs` | `SSYNC_S3_BACKUP_INTERVAL_SECS` | live backup interval, default `3600` |
 
-Note the last row deliberately: the ops configuration flag is `--ops-config`
+Note the `--ops-config` row deliberately: the ops configuration flag is `--ops-config`
 (`SSYNC_OPS_CONFIG`). Earlier plans and signals referred to a
 `--ops-config-file` spelling; that spelling does not exist in this binary and
 must not be treated as an acknowledged rotation. Subcommands:
@@ -41,7 +44,13 @@ absent path — writes only the versioned `format` marker `ssync-managed 1`; it
 never converts an existing directory, and a server opens it only with the
 separate opt-in `--enable-managed`, which serves protocol §11 and sweeps only
 on explicit seal + reclaim calls), `finish-restore --data-dir`, `compare-copy
-<source> <copy>`, `recover --data-dir`, `verify [--source-stopped] --data-dir`.
+<source> <copy>`, `recover --data-dir`, `verify [--source-stopped] --data-dir`,
+`replicate --from --token-file --data-dir [--tls-ca] [--follow] [--interval-secs]`,
+`backup-s3 --data-dir --s3-config [--source-stopped]`,
+`restore-s3 --data-dir --s3-config [--manifest]`.
+
+With named vaults, `--enable-replication` is inherited per vault (`enable_replication` in `--vaults-config` overrides it),
+and `--s3-backup-config` backs up the `--data-dir` vault only.
 
 ## macOS mount exclusions
 

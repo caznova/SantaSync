@@ -677,6 +677,80 @@ impl Journal {
         }
         Ok((etag, p[40..].to_vec()))
     }
+    /// Length of the committed prefix.
+    pub fn committed(&self) -> u64 {
+        self.good
+    }
+    pub fn read_committed(&self, offset: u64, max: u64) -> crate::error::Result<Vec<u8>> {
+        self.check_file()?;
+        let left = self
+            .good
+            .checked_sub(offset)
+            .ok_or(crate::error::Error::Range(self.good))?;
+        let mut out = vec![0; left.min(max) as usize];
+        self.file
+            .read_exact_at(&mut out, offset)
+            .map_err(|e| self.fence.read_error(offset, e.kind()))?;
+        Ok(out)
+    }
+    /// Append the whole frames at the start of `bytes`, copied from another
+    /// journal with this prefix. Every frame passes the checks of `scan` in
+    /// memory before the first byte is written. Returns the length consumed.
+    pub fn extend_verified(&mut self, bytes: &[u8]) -> crate::error::Result<usize> {
+        self.barrier()?;
+        self.check_file()?;
+        let mut state = PrefixState {
+            id: Some(self.id),
+            next_seq: self.index.head(),
+            versions: self.index.versions,
+            vault_seen: self.index.vault.is_some(),
+        };
+        let mut used = 0;
+        let mut frames = Vec::new();
+        let mut ids = std::collections::HashSet::new();
+        while let Some(pre) = bytes.get(used..used + PREFIX) {
+            let whole = frame_whole(pre).ok_or(crate::error::Error::Conflict)? as usize;
+            let Some(frame) = bytes.get(used..used + whole) else {
+                break;
+            };
+            check_prefix_frame(frame, self.good + used as u64, &mut state)
+                .map_err(|_| crate::error::Error::Conflict)?;
+            let len = layout(pre).ok_or(crate::error::Error::Internal)?.1;
+            let checked = checked(pre[8], &frame[PREFIX + guard(len)..])
+                .ok_or(crate::error::Error::Internal)?;
+            if checked.typ == LOG {
+                let (_, id, _) =
+                    record_fields(checked.fields).map_err(|_| crate::error::Error::Conflict)?;
+                if self.index.sequence(&id).is_some() || !ids.insert(id) {
+                    return Err(crate::error::Error::Conflict);
+                }
+            }
+            frames.push((checked, len));
+            used += whole;
+        }
+        if used == 0 {
+            return Ok(0);
+        }
+        self.dirty = true;
+        self.expected_len += used as u64;
+        if let Err(e) = self.file.write_all_at(&bytes[..used], self.good) {
+            // Resync the length a partial write left, so barrier() can cut it.
+            self.expected_len = self.file.metadata()?.len();
+            return Err(e.into());
+        }
+        sync(&self.file)?;
+        if !crate::readback::matches_bytes_at(&self.file, self.good, &bytes[..used])
+            .map_err(|e| self.fence.read_error(self.good, e.kind()))?
+        {
+            return Err(self.fence.read_error(self.good, io::ErrorKind::InvalidData));
+        }
+        for (frame, len) in &frames {
+            self.index.include(frame, *len).map_err(io::Error::other)?;
+        }
+        self.good += used as u64;
+        self.dirty = false;
+        Ok(used)
+    }
     pub fn check_lock(&self) -> crate::error::Result<()> {
         if let Some(dir) = &self.directory {
             dir.check_lock_name()

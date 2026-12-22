@@ -58,6 +58,15 @@ impl Daemon {
             "blob_count":s.blob_count,"blob_bytes":s.blob_bytes,"log_head":s.log_head,"log_bytes":s.log_bytes,
             "disk_free_bytes":s.disk_free_bytes,"disk_total_bytes":s.disk_total_bytes,"disk_warning":s.disk_warning,
             "last_scrub_ms":s.last_scrub_ms,"scrub_corrupt_count":s.scrub_corrupt_count});
+        if let Some(quota) = s.quota_bytes {
+            out["quota_bytes"] = json!(quota);
+        }
+        if let Some(used) = s.used_bytes {
+            out["used_bytes"] = json!(used);
+        }
+        if let Ok(Some(last_sync)) = self.state.vault.last_sync_at_ms() {
+            out["last_sync_at_ms"] = json!(last_sync);
+        }
         let agent: Agent = Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .max_redirects(0)

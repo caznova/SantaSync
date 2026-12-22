@@ -296,7 +296,7 @@ impl Writer<'_> {
             ..Default::default()
         };
         let mut history =
-            self.replay(&state, dest, &mut authenticated, &mut report.warnings)?;
+            self.replay(state, dest, &mut authenticated, &mut report.warnings)?;
         state.answer(history.head)?;
         state.authenticated = authenticated.into();
         preflight(&history.names, dest)?;

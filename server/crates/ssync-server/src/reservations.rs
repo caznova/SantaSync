@@ -3522,10 +3522,7 @@ mod tests {
         let err = Reservations::open_with_entries(
             root,
             clock,
-            vec![Err(io::Error::new(
-                io::ErrorKind::Other,
-                "injected readdir failure",
-            ))],
+            vec![Err(io::Error::other("injected readdir failure"))],
         )
         .err()
         .expect("readdir error must fail Reservations open closed");

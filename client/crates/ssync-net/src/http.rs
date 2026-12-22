@@ -45,6 +45,11 @@ enum Operation<'a> {
     GcStatus,
     GcCandidates,
     GcSweep,
+    // Device registry (wire contract): listing, pairing lifecycle and revocation.
+    DeviceList,
+    DevicePair,
+    DeviceClaim,
+    DeviceRevoke,
     // Managed store (wire contract §11): staging reservations, the explicit
     // abort, the history log's append and bounded replay, the verified
     // retained read and the sealed sweep. The client never releases a
@@ -164,6 +169,23 @@ impl HttpRemote {
     /// `server_url` is the server origin (optionally a deployment prefix or the /v1 base).
     pub fn new(server_url: &str, token: &str) -> RemoteResult<Self> {
         Self::with_timeouts(server_url, token, Duration::from_secs(10), READ_TIMEOUT)
+    }
+
+    /// `POST /v1/devices/pairings/claim`. The claim is unauthenticated: no
+    /// `Authorization` header is ever sent, whatever token this transport holds.
+    pub fn claim_device_pairing(
+        server_url: &str,
+        pairing_code: &str,
+        device_name: &str,
+    ) -> RemoteResult<ClaimedDeviceCredentials> {
+        let http = Self::new(server_url, "ssync-unauthenticated-pairing-claim")?;
+        let body = serde_json::json!({"pairing_code": pairing_code, "device_name": device_name})
+            .to_string();
+        let req = Request::post(http.base.endpoint("/devices/pairings/claim")?)
+            .header(header::CONTENT_TYPE, JSON);
+        http.run(Operation::DeviceClaim, req, body.as_bytes(), |resp| {
+            json_body(resp)
+        })
     }
     /// The read timeout also applies while waiting for long-poll response headers.
     pub fn with_timeouts(
@@ -383,10 +405,11 @@ impl HttpRemote {
         let classified = match (op, status) {
             (CreateVault(_), 201)
             | (PutBlob(_) | Append(_), 200 | 201)
-            | (BatchPut | BatchFetch, 200)
+            |             (BatchPut | BatchFetch, 200)
+            | (DeviceList | DeviceClaim | DeviceRevoke, 200)
             | (ReplaceVault(_) | Missing | GetBlob(_) | HeadBlob | Read, 200)
             | (Features | GetCheckpoint | GcStatus | GcCandidates | GcSeal | GcSweep, 200)
-            | (PutCheckpoint(_) | GcCreate | GcMarks, 200 | 201)
+            |             (PutCheckpoint(_) | GcCreate | GcMarks | DevicePair, 200 | 201)
             | (ManagedStatus | ManagedRenew | ManagedAbort | ManagedSweepSeal, 200)
             | (
                 ManagedReserve | ManagedStage | ManagedAdmit | ManagedAppend
@@ -986,9 +1009,7 @@ fn refusal(resp: &mut Reply, op: Operation) -> RemoteResult<RemoteError> {
             409,
             code @ ("page_conflict" | "request_conflict" | "busy" | "sweep_disabled"
             | "unsafe_coverage" | "stale" | "expired" | "incomplete" | "seal_conflict"),
-        ) => {
-            RemoteError::Conflict(code.to_string())
-        }
+        ) => RemoteError::Conflict(code.to_string()),
         // Typed §11 namespaces: a definite absence under an id (never the
         // legacy unknown-route signal) and the reservation/sweep conflicts.
         // The revised vault adds the history, retained and root namespaces:
@@ -1506,6 +1527,8 @@ struct Stats {
     disk_warning: Option<bool>,
     last_scrub_ms: Option<i64>,
     scrub_corrupt_count: Option<u64>,
+    quota_bytes: Option<u64>,
+    used_bytes: Option<u64>,
 }
 
 /// Conditional header writes are never safe to replay. After sending, only a validated
@@ -1619,10 +1642,65 @@ impl Remote for HttpRemote {
                 disk_warning: s.disk_warning,
                 last_scrub_ms: s.last_scrub_ms,
                 scrub_corrupt_count: s.scrub_corrupt_count,
+                quota_bytes: s.quota_bytes,
+                used_bytes: s.used_bytes,
             })
         })?;
         self.record_caps(&stats.capabilities);
         Ok(stats)
+    }
+    fn list_devices(&self) -> RemoteResult<Vec<RegisteredDevice>> {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            devices: Vec<RegisteredDevice>,
+        }
+        self.get(Operation::DeviceList, "/devices", |resp| {
+            Ok(json_body::<Reply>(resp)?.devices)
+        })
+    }
+    fn create_device_pairing(
+        &self,
+        name_hint: Option<&str>,
+        role: Option<&str>,
+        ttl_seconds: Option<u64>,
+    ) -> RemoteResult<DevicePairing> {
+        let body = serde_json::json!({
+            "name_hint": name_hint,
+            "role": role,
+            "ttl_seconds": ttl_seconds,
+        })
+        .to_string();
+        let req = self
+            .request(Method::POST, "/devices/pairings")?
+            .header(header::CONTENT_TYPE, JSON);
+        self.run(Operation::DevicePair, req, body.as_bytes(), |resp| {
+            json_body(resp)
+        })
+    }
+    fn revoke_device(&self, device_id: &str) -> RemoteResult<()> {
+        if device_id.is_empty()
+            || device_id.len() > 64
+            || !device_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+        {
+            return Err(RemoteError::BadRequest("invalid device id".into()));
+        }
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            revoked: bool,
+            #[allow(dead_code)]
+            device_id: String,
+        }
+        let req = self.request(Method::DELETE, &format!("/devices/{device_id}"))?;
+        self.run(Operation::DeviceRevoke, req, &[], |resp| {
+            let r: Reply = json_body(resp)?;
+            if r.revoked {
+                Ok(())
+            } else {
+                Err(protocol("invalid device revocation reply"))
+            }
+        })
     }
     fn put_blob(&self, id: &BlobId, b: &[u8]) -> RemoteResult<PutOutcome> {
         check_blob(id, b, self.max_blob())?;

@@ -159,10 +159,10 @@ pub(crate) struct ParsedRegistry {
 }
 
 const MAX_ROWS: usize = 256;
-const MAX_FILE: u64 = 128 * 1024;
+pub(crate) const MAX_FILE: u64 = 128 * 1024;
 const HEADER: &str = "ssync-named-tokens 1";
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
         Some(c) if c.is_ascii_digit() || c.is_ascii_lowercase() => (),
@@ -245,7 +245,7 @@ pub(crate) fn parse_named_registry(content: &str) -> anyhow::Result<ParsedRegist
 /// carries no `zeroize` dependency, and the crate forbids unsafe code, so
 /// the wipe is a fill behind [`std::hint::black_box`] optimization barriers
 /// instead of volatile writes.)
-struct Zeroizing<T: Wipe>(T);
+pub(crate) struct Zeroizing<T: Wipe>(T);
 
 impl<T: Wipe> Zeroizing<T> {
     fn new(inner: T) -> Self {
@@ -274,7 +274,7 @@ impl<T: Wipe> Drop for Zeroizing<T> {
 }
 
 /// The wipe primitive behind [`Zeroizing`].
-trait Wipe {
+pub(crate) trait Wipe {
     fn wipe(&mut self);
 }
 
@@ -293,6 +293,15 @@ impl Wipe for Vec<u8> {
 /// `what` names the file class in every refusal (legacy tokens file or named
 /// registry), so both surfaces describe the same checks in their own words.
 fn open_and_check(path: &Path, what: &str) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    open_private(path, what, MAX_FILE, true)
+}
+
+pub(crate) fn open_private(
+    path: &Path,
+    what: &str,
+    max: u64,
+    group_read: bool,
+) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     use rustix::{
         fs::{Mode, OFlags, open, openat},
         process::geteuid,
@@ -329,19 +338,22 @@ fn open_and_check(path: &Path, what: &str) -> anyhow::Result<Zeroizing<Vec<u8>>>
         bail!("{what} must be owned by the service account or root");
     }
     let mode = meta.st_mode & 0o777;
-    if !matches!(mode, 0o400 | 0o600 | 0o640) {
+    if !(matches!(mode, 0o400 | 0o600) || group_read && mode == 0o640) {
+        if !group_read {
+            bail!("{what} must be private (0600 or 0400)");
+        }
         bail!("{what} must be private (0600, or 0640 in a trusted group)");
     }
-    if meta.st_size < 0 || meta.st_size as u64 > MAX_FILE {
-        bail!("{what} is larger than {MAX_FILE} bytes");
+    if meta.st_size < 0 || meta.st_size as u64 > max {
+        bail!("{what} is larger than {max} bytes");
     }
     let file = File::from(file);
     let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1)
+    file.take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| anyhow::anyhow!("cannot read {what}: {e}"))?;
-    if bytes.len() as u64 > MAX_FILE {
-        bail!("{what} is larger than {MAX_FILE} bytes");
+    if bytes.len() as u64 > max {
+        bail!("{what} is larger than {max} bytes");
     }
     Ok(Zeroizing::new(bytes))
 }
@@ -392,7 +404,10 @@ pub enum ReloadRefusal {
     Busy,
 }
 
-fn credential_from(row: &(String, [u8; 32], Role), slot: u64) -> Arc<Credential> {
+/// Limiter slots of paired devices start here, clear of every static slot.
+pub(crate) const DEVICE_SLOTS: u64 = 1 << 32;
+
+pub(crate) fn credential_from(row: &(String, [u8; 32], Role), slot: u64) -> Arc<Credential> {
     Arc::new(Credential {
         name: row.0.clone(),
         digest: row.1,
@@ -604,6 +619,17 @@ impl Identity {
             Lease::Named(c) => c.slot,
         }
     }
+    pub(crate) fn is_device(&self) -> bool {
+        self.slot() >= DEVICE_SLOTS
+    }
+    /// Last-sync key: a device ID, `named:<alias>` or `legacy:<slot>`.
+    pub(crate) fn key(&self) -> String {
+        match &self.lease {
+            Lease::Legacy(slot) => format!("legacy:{slot}"),
+            Lease::Named(c) if self.is_device() => c.name.clone(),
+            Lease::Named(c) => format!("named:{}", c.name),
+        }
+    }
     /// Is this exact lease still granted by the live registry?
     #[allow(dead_code)]
     pub(crate) fn valid(&self) -> bool {
@@ -662,10 +688,34 @@ pub enum Policy {
 }
 
 impl Policy {
+    pub(crate) fn named(&self) -> Option<Arc<NamedPolicy>> {
+        match self {
+            Self::Named(n) => Some(n.clone()),
+            Self::Legacy(_) => None,
+        }
+    }
+
     pub(crate) fn authenticate(&self, token: &[u8]) -> Option<Identity> {
         match self {
             Self::Legacy(t) => t.slot(token).map(Identity::legacy),
             Self::Named(n) => n.authenticate(token).map(Identity::named),
+        }
+    }
+
+    /// The last-sync key and role of every configured credential.
+    pub(crate) fn static_grants(&self) -> Vec<(String, Role)> {
+        match self {
+            Self::Legacy(t) => (0..t.0.len())
+                .map(|slot| (format!("legacy:{slot}"), Role::Rw))
+                .collect(),
+            Self::Named(n) => {
+                let registry = n.current.read().unwrap().clone();
+                registry
+                    .creds
+                    .iter()
+                    .map(|c| (format!("named:{}", c.name), c.role))
+                    .collect()
+            }
         }
     }
 }

@@ -480,6 +480,26 @@ fun normalizeName(raw: String): String? {
     return n
 }
 
+/** Client-side mirror of the core's pairing-link parser: `ssync://pair?u=<server url>&c=<one-time code>`.
+ * Returns null when the text can never be a pairing link; the core makes the final decision. */
+fun parsePairingUri(raw: String): Pair<String, String>? {
+    val text = raw.trim()
+    if (!text.startsWith("ssync://pair?")) return null
+    val params = text.substringAfter('?').split('&').mapNotNull { part ->
+        val eq = part.indexOf('=')
+        if (eq <= 0) null else part.substring(0, eq) to percentDecode(part.substring(eq + 1))
+    }.toMap()
+    val url = params["u"]?.takeIf { it.startsWith("https://") || it.startsWith("http:") } ?: return null
+    return url to (params["c"]?.takeIf { it.isNotBlank() } ?: return null)
+}
+
+/** Strict percent-decoding: a literal '+' stays '+' (URLDecoder alone would turn it into a space). */
+private fun percentDecode(s: String): String =
+    runCatching { java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault("")
+
+/** `true` for the devices the user may revoke: never this device, whatever the server says. */
+fun RegisteredDevice.canRevoke(): Boolean = revocable && !is_current
+
 data class OfflineUi(val pins: List<PinInfo> = emptyList(), val offset: Int = 0, val count: Int = 0,
                      val paused: Boolean = false, val error: SsyncError? = null)
 
@@ -787,6 +807,48 @@ class StorageViewModel(
     private fun endSweep(): Unit = synchronized(sweepGate) { _ui.update { it.copy(managedSweeping = false) } }
 }
 
+/** Pairing links live 10 minutes: long enough to scan, short enough to expire unused. */
+const val PAIRING_TTL_SECONDS = 600u
+
+data class DevicesUi(
+    val devices: List<RegisteredDevice>? = null,
+    /** A live pairing QR; shown until dismissed or the window locks. */
+    val pairing: QrCodeData? = null,
+    val busy: Boolean = false,
+    val error: SsyncError? = null,
+)
+
+class DevicesViewModel(
+    private val vault: SsyncVault,
+    io: CoroutineDispatcher = Dispatchers.IO,
+    scope: CoroutineScope? = null,
+) : VaultViewModel(io, scope) {
+    private val _ui = MutableStateFlow(DevicesUi())
+    val ui: StateFlow<DevicesUi> = _ui
+
+    suspend fun load() {
+        try { _ui.update { it.copy(devices = vaultCall { vault.listDevices() }, error = null) } }
+        catch (e: SsyncError) { _ui.update { it.copy(error = e.forPage()) } }
+    }
+
+    /** The list is read back from the server: the row disappears only once the server agrees. */
+    suspend fun revoke(deviceId: String) {
+        try { _ui.update { it.copy(devices = vaultCall { vault.revokeDevice(deviceId); vault.listDevices() }, error = null) } }
+        catch (e: SsyncError) { _ui.update { it.copy(error = e.forPage()) } }
+    }
+
+    suspend fun createPairing(nameHint: String? = null, role: String = "rw") {
+        _ui.update { it.copy(busy = true) }
+        try {
+            val qr = vaultCall { vault.createDevicePairing(nameHint, role, PAIRING_TTL_SECONDS) }
+            _ui.update { it.copy(pairing = qr, busy = false, error = null) }
+        } catch (e: SsyncError) { _ui.update { it.copy(busy = false, error = e.forPage()) } }
+    }
+
+    /** Dropping the dialog forgets the code; the server expires it on its own. */
+    fun dismissPairing() = _ui.update { it.copy(pairing = null) }
+}
+
 // -- Data layer additions (default parameters keep existing constructors source-compatible) --
 
 /** How an upload resolves a name collision, mirroring the core's conflict policy. */
@@ -854,6 +916,9 @@ data class ServerStats(
     val disk_warning: Boolean? = null,
     val last_scrub_ms: Long? = null,
     val scrub_corrupt_count: ULong? = null,
+    /** Server-enforced vault quota; null on a server without quotas. */
+    val quota_bytes: ULong? = null,
+    val used_bytes: ULong? = null,
 )
 
 /** Upload/download caps; 0uL means unlimited. */

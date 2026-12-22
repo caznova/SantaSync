@@ -46,7 +46,7 @@ public partial class MainWindow : Window
 
     public void ClearInputs()
     {
-        foreach (var box in new[] { TokenBox, SetupPw, SetupPw2, UnlockPw, RecoveryInput }) box.Clear();
+        foreach (var box in new[] { TokenBox, SetupPw, SetupPw2, UnlockPw, RecoveryInput, PairingLink }) box.Clear();
     }
 
     private void Changed(object? sender, PropertyChangedEventArgs e) => Dispatcher.Invoke(Render);
@@ -61,6 +61,8 @@ public partial class MainWindow : Window
         var s = Vm.Status;
         UpdateHeaderBadge(s);
 
+        CancelPairing.Visibility = Vm.PairingAwaitingPassword ? Visibility.Visible : Visibility.Collapsed;
+        RecoveryUnlock.Visibility = Vm.PairingAwaitingPassword ? Visibility.Collapsed : Visibility.Visible;
         if (Vm.Screen == AppScreen.Setup && !alternate && s != null && HostProfile.HasAdditionalVault())
         {
             SetupPanel.Visibility = Visibility.Collapsed;
@@ -199,8 +201,10 @@ public partial class MainWindow : Window
             if (!await PasswordAvailableAsync(Vm, SetupPw.Password)) return;
             using var pending = SetupPw.SecurePassword;
             if (pending.Length == 0) return;
+            var pairing = create ? "" : Take(PairingLink);
             FillSetup();
             if (create) await Vm.CreateVaultAsync();
+            else if (!string.IsNullOrWhiteSpace(pairing)) await Vm.JoinWithPairingLinkAsync(pairing);
             else await Vm.JoinVaultAsync();
         }
         finally { IsEnabled = true; }
@@ -233,7 +237,32 @@ public partial class MainWindow : Window
         await Vm.FinishRecoveryKeyAsync();
     }
 
-    private async void Unlock_Click(object s, RoutedEventArgs e) => await App.Current.RouteAsync(Take(UnlockPw));
+    private void PairingLink_Changed(object s, RoutedEventArgs e)
+    {
+        if (JoinBtn != null)
+            JoinBtn.Content = string.IsNullOrWhiteSpace(PairingLink.Password) ? "Join Existing Vault" : "Join with Pairing Link";
+    }
+
+    private async void Unlock_Click(object s, RoutedEventArgs e)
+    {
+        if (!Vm.PairingAwaitingPassword) { await App.Current.RouteAsync(Take(UnlockPw)); return; }
+        if (Vm.IsBusy || App.Current.Switching) return;
+        IsEnabled = false;
+        try
+        {
+            if (!await PasswordAvailableAsync(Vm, UnlockPw.Password)) return;
+            Vm.Password = Take(UnlockPw);
+            await Vm.UnlockWithPasswordAsync();
+        }
+        finally { IsEnabled = true; }
+    }
+    private async void CancelPairing_Click(object s, RoutedEventArgs e)
+    {
+        if (Vm.IsBusy || !Vm.PairingAwaitingPassword) return;
+        UnlockPw.Clear();
+        await Vm.CancelPairingAsync();
+    }
+
     private async void UnlockKey_Click(object s, RoutedEventArgs e) => await App.Current.RouteAsync(Take(RecoveryInput), recovery: true);
     private async void Hello_Click(object s, RoutedEventArgs e) => await Vm.UnlockWithWindowsHelloAsync();
     private async void Mount_Click(object s, RoutedEventArgs e) => await Vm.ToggleMountAsync();

@@ -1245,10 +1245,7 @@ mod tests {
         let log_dir = ensure_child(&root, LOG_DIR).unwrap();
         let err = ManagedLog::open_from_entries(
             log_dir,
-            vec![Err(io::Error::new(
-                io::ErrorKind::Other,
-                "injected readdir failure",
-            ))],
+            vec![Err(io::Error::other("injected readdir failure"))],
         )
         .err()
         .expect("readdir error must fail ManagedLog open closed");

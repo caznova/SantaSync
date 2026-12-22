@@ -810,9 +810,12 @@ impl PackStore {
                     "segment holds damage waiting for repair",
                 ));
             }
-            let has_candidate = candidates
-                .iter()
-                .any(|id| state.locations.get(id).is_some_and(|l| l.segment == segment));
+            let has_candidate = candidates.iter().any(|id| {
+                state
+                    .locations
+                    .get(id)
+                    .is_some_and(|l| l.segment == segment)
+            });
             if !has_candidate {
                 return Ok((Vec::new(), 0));
             }
@@ -866,14 +869,8 @@ impl PackStore {
         };
         drop(gate);
 
-        let copy_res = self.copy_segment_for_sweep(
-            &source,
-            boundary,
-            segment,
-            &damaged,
-            candidates,
-            target,
-        );
+        let copy_res =
+            self.copy_segment_for_sweep(&source, boundary, segment, &damaged, candidates, target);
         let outcome = (|| -> io::Result<(Vec<(Id, u64)>, u64)> {
             let (plan, swept) = match copy_res {
                 Ok(v) => v,
@@ -903,9 +900,9 @@ impl PackStore {
                         .records
                         .iter()
                         .any(|r| state.locations.get(&r.id) != Some(&r.from))
-                    || swept.iter().any(|(id, from_loc)| {
-                        state.locations.get(id) != Some(from_loc)
-                    })
+                    || swept
+                        .iter()
+                        .any(|(id, from_loc)| state.locations.get(id) != Some(from_loc))
                 {
                     drop(state);
                     return Err(self.abandon(
@@ -956,10 +953,11 @@ impl PackStore {
                 state.damaged.retain(|(s, _), _| *s != segment);
                 state.index_rebuild = true;
             }
-            if {
+            let has_damage = {
                 let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
                 state.damaged_file.is_some() || !state.damaged.is_empty()
-            } {
+            };
+            if has_damage {
                 let (ledger, mut damaged_file) = {
                     let state = self.state.lock().map_err(|_| io::ErrorKind::Other)?;
                     (
@@ -972,7 +970,9 @@ impl PackStore {
                     )
                 };
                 let bytes = damaged_bytes(&ledger);
-                if let Ok(()) = self.namespace.publish(c"damaged", &mut damaged_file, &bytes)
+                if let Ok(()) = self
+                    .namespace
+                    .publish(c"damaged", &mut damaged_file, &bytes)
                     && let Ok(mut state) = self.state.lock()
                 {
                     state.damaged_file = damaged_file;

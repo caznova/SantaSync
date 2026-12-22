@@ -3,8 +3,10 @@
 mod types;
 pub use types::*;
 mod account;
-#[cfg(unix)]
 pub mod folder_sync;
+pub mod pairing;
+pub mod qr;
+pub use pairing::{ClaimedDeviceCredentials, DevicePairingQr, RegisteredDevice, parse_pairing_uri};
 mod mutations;
 mod transfer;
 mod upload;
@@ -534,7 +536,29 @@ fn open_store(
     {
         return Err(index::corrupt("incomplete or unsupported sSync store"));
     }
+    migrate_additive(&db)?;
     Ok(db)
+}
+
+/// Idempotent additive upgrades for pre-existing stores (see schema.sql).
+/// Only CREATE TABLE IF NOT EXISTS and column-presence-checked ALTER TABLE,
+/// so a legacy store.db opens with zero data loss.
+fn migrate_additive(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_folders(id TEXT PRIMARY KEY, local_path TEXT NOT NULL, remote_path TEXT NOT NULL,
+            two_way INTEGER NOT NULL DEFAULT 1, interval_secs INTEGER NOT NULL DEFAULT 10, enabled INTEGER NOT NULL DEFAULT 1,
+            last_sync_at_ms INTEGER, last_status TEXT, last_error TEXT);",
+    )?;
+    let has_column: bool = db
+        .prepare("PRAGMA table_info(config)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|c| c == "last_sync_at_ms");
+    if !has_column {
+        db.execute("ALTER TABLE config ADD COLUMN last_sync_at_ms INTEGER", [])?;
+    }
+    Ok(())
 }
 
 impl Shell {
@@ -647,9 +671,9 @@ impl Shell {
         let db = open_store(&path, &local, OpenFlags::SQLITE_OPEN_READ_WRITE, from_wrap)?;
         db.execute_batch(CONNECTION)?;
         db.set_prepared_statement_cache_capacity(96);
-        let (url, token): (String, Zeroizing<String>) =
-            db.query_row("SELECT url,token FROM config", [], |r| {
-                Ok((r.get(0)?, Zeroizing::new(r.get(1)?)))
+        let (url, token, device): (String, Zeroizing<String>, String) =
+            db.query_row("SELECT url,token,device FROM config", [], |r| {
+                Ok((r.get(0)?, Zeroizing::new(r.get(1)?), r.get(2)?))
             })?;
         header.verify_with_master_key(&key, header.vault_id())?;
         db.execute_batch(upload::writer::SCHEMA)?;
@@ -675,7 +699,29 @@ impl Shell {
         let stop = Arc::new(ssync_net::TransportInterrupt::new());
         let remote: Arc<dyn Remote> = match injected {
             Some(remote) => remote.clone(),
-            None => Arc::new(strict_http_remote(&url, &token, strict_h2c)?.0.with_interrupt(stop.clone())),
+            None => {
+                let mut http = strict_http_remote(&url, &token, strict_h2c)?
+                    .0
+                    .with_interrupt(stop.clone());
+                let sanitized: String = device
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                            c
+                        } else {
+                            '-'
+                        }
+                    })
+                    .take(64)
+                    .collect();
+                let sanitized = sanitized.trim_matches('-');
+                if !sanitized.is_empty()
+                    && let Ok(tagged) = http.clone().with_device(sanitized)
+                {
+                    http = tagged;
+                }
+                Arc::new(http)
+            }
         };
         let inner = Inner {
             session_id: Arc::new(()),

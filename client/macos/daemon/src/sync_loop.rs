@@ -8,6 +8,7 @@ use crate::{
 use serde_json::json;
 use ssync_core::SsyncError;
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,25 +18,106 @@ use std::{
     time::Duration,
 };
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A configured sync folder is due when `interval_secs` elapsed since its last
+/// sync (or, failing that, the last attempt recorded by the worker).
+fn folder_due(
+    last_sync_at_ms: Option<i64>,
+    last_attempt_ms: Option<i64>,
+    interval_secs: u64,
+    now: i64,
+) -> bool {
+    let last = last_sync_at_ms
+        .unwrap_or(0)
+        .max(last_attempt_ms.unwrap_or(0));
+    now.saturating_sub(last) >= (interval_secs as i64).saturating_mul(1000)
+}
+
+/// Periodic runner for the configured sync-folder registry (`sync_folders`).
+/// While the session is active it runs each enabled, due folder on this worker
+/// thread (never the RPC thread, so UI RPCs stay responsive) and stops cleanly
+/// on lock: `Events::is_locking` gates every new run and Core refuses vault
+/// access once locked, so an in-flight run fails out and the thread joins.
+fn configured_folder_worker(events: Events, state: State, rx: mpsc::Receiver<()>) {
+    let mut attempts: HashMap<String, i64> = HashMap::new();
+    let mut next_check = std::time::Instant::now();
+    while rx.recv_timeout(Duration::from_millis(500)) == Err(mpsc::RecvTimeoutError::Timeout) {
+        if events.read_only() || events.is_locking() {
+            continue;
+        }
+        if std::time::Instant::now() < next_check {
+            continue;
+        }
+        next_check = std::time::Instant::now() + Duration::from_secs(5);
+        let Ok(folders) = state.vault.list_sync_folders() else {
+            continue;
+        };
+        let now = now_ms();
+        for f in folders.into_iter().filter(|f| f.enabled) {
+            if rx.recv_timeout(Duration::ZERO) != Err(mpsc::RecvTimeoutError::Timeout)
+                || events.is_locking()
+            {
+                return;
+            }
+            if !folder_due(
+                f.last_sync_at_ms,
+                attempts.get(&f.id).copied(),
+                f.interval_secs,
+                now,
+            ) {
+                continue;
+            }
+            attempts.insert(f.id.clone(), now);
+            match state.vault.run_configured_sync_folder(f.id.clone()) {
+                Ok(_) => {
+                    if !events.is_locking() {
+                        let epoch = events.credential_epoch();
+                        events.update_for_epoch(
+                            epoch,
+                            json!({"last_sync_at_ms": state.vault.last_sync_at_ms().ok().flatten()}),
+                        );
+                    }
+                }
+                Err(e)
+                    if !events.is_locking()
+                        && !matches!(e, SsyncError::Locked | SsyncError::Cancelled) =>
+                {
+                    event("error", safe(&e.into()));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
 // wait_for_changes is a blocking long poll. Revoke its permission to publish or start
 // another sync on lock without waiting for the remote long-poll timeout.
 pub struct Workers {
     active: Arc<AtomicBool>,
     poller_stop: mpsc::Sender<()>,
     stop: mpsc::Sender<()>,
+    configured_stop: mpsc::Sender<()>,
     uploader: thread::JoinHandle<()>,
+    configured_sync: thread::JoinHandle<()>,
     folder_worker: Option<FolderSyncWorker>,
 }
 
 /// Detached worker join handles, joined outside daemon/session locks.
 pub struct WorkersJoin {
     uploader: thread::JoinHandle<()>,
+    configured_sync: thread::JoinHandle<()>,
     folder_worker: Option<FolderSyncWorkerJoin>,
 }
 
 impl WorkersJoin {
     pub fn join(self) {
         let _ = self.uploader.join();
+        let _ = self.configured_sync.join();
         if let Some(fw) = self.folder_worker {
             fw.join();
         }
@@ -62,6 +144,8 @@ impl Workers {
         let active = Arc::new(AtomicBool::new(true));
         let epoch = events.credential_epoch();
         let upload_events = events.clone();
+        let configured_events = events.clone();
+        let configured_state = state.clone();
         let guard = active.clone();
         let reader = state.clone();
         let (poller_stop, poller_rx) = mpsc::channel();
@@ -168,11 +252,17 @@ impl Workers {
                 }
             }
         });
+        let (configured_stop, configured_rx) = mpsc::channel();
+        let configured_sync = thread::spawn(move || {
+            configured_folder_worker(configured_events, configured_state, configured_rx);
+        });
         Self {
             active,
             poller_stop,
             stop,
+            configured_stop,
             uploader,
+            configured_sync,
             folder_worker: None,
         }
     }
@@ -197,10 +287,34 @@ impl Workers {
         self.active.store(false, Ordering::Release);
         drop(self.poller_stop);
         drop(self.stop);
+        drop(self.configured_stop);
         let folder_worker = self.folder_worker.map(FolderSyncWorker::begin_stop);
         WorkersJoin {
             uploader: self.uploader,
+            configured_sync: self.configured_sync,
             folder_worker,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_due;
+
+    #[test]
+    fn folder_due_respects_interval_since_sync_or_attempt() {
+        let now = 1_700_000_600_000;
+        assert!(folder_due(None, None, 60, now), "never synced is due");
+        assert!(!folder_due(Some(now - 59_999), None, 60, now));
+        assert!(folder_due(Some(now - 60_000), None, 60, now));
+        assert!(
+            !folder_due(Some(now - 60_000), Some(now - 1_000), 60, now),
+            "a recent failed attempt defers the next run"
+        );
+        assert!(folder_due(Some(now - 60_000), Some(now - 60_000), 60, now));
+        assert!(
+            !folder_due(Some(i64::MAX), None, 60, now),
+            "never due in the future"
+        );
     }
 }

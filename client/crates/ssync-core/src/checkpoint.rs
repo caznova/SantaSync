@@ -781,7 +781,7 @@ impl Vault {
                 after = at;
                 if after == head {
                     let lens = encoded_lens(db)?;
-                    let enc = encoding(lens, max).and_then(|c| lens.map(|l| (c, l)));
+                    let enc = encoding(lens, max).zip(lens);
                     return Ok(Some((head, chain, enc)));
                 }
             }

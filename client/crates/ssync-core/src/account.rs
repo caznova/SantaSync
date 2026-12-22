@@ -19,6 +19,8 @@ impl TryFrom<ssync_net::ServerStats> for ServerInfo {
             disk_warning: s.disk_warning,
             last_scrub_ms: s.last_scrub_ms,
             scrub_corrupt_count: s.scrub_corrupt_count,
+            quota_bytes: s.quota_bytes,
+            used_bytes: s.used_bytes,
         })
     }
 }

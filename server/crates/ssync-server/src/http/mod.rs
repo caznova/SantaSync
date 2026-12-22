@@ -1,6 +1,7 @@
 mod batch;
 mod blob;
 mod checkpoint;
+mod devices;
 mod gc;
 mod log;
 mod managed;
@@ -22,7 +23,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde_json::{Value, json};
 
@@ -41,8 +42,27 @@ use http_body::Body as _;
 /// when the request's mutation decision has finished.
 pub(crate) type UploadPermit = Option<Extension<std::sync::Arc<limits::Permit>>>;
 
+/// The route as spelled at the root: strips the `/vaults/{id}` mount prefix.
+pub(crate) fn vault_route(matched: &str) -> &str {
+    matched
+        .strip_prefix("/vaults/")
+        .and_then(|rest| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or(matched)
+}
+
 pub(super) fn router(app: App) -> Router {
+    // Unregistered when off, so the paths stay ordinary unknown routes.
+    let devices = if app.devices.is_some() {
+        Router::new()
+            .route("/v1/devices", get(devices::list))
+            .route("/v1/devices/pairings", post(devices::pair))
+            .route("/v1/devices/pairings/claim", post(devices::claim))
+            .route("/v1/devices/{id}", delete(devices::revoke))
+    } else {
+        Router::new()
+    };
     Router::new()
+        .merge(devices)
         .route("/v1/health", get(health))
         .route("/v1/stats", get(stats))
         .route("/v1/blobs/{id}", get(blob::get).put(blob::put))
@@ -58,6 +78,11 @@ pub(super) fn router(app: App) -> Router {
         .route("/v1/log/wait", get(log::wait))
         .route("/v1/storage/features", get(storage_features))
         .route("/v1/checkpoint", get(checkpoint::get).put(checkpoint::put))
+        .route(
+            "/v1/replication/manifest",
+            get(crate::replication::manifest),
+        )
+        .route("/v1/replication/journal", get(crate::replication::journal))
         .route("/v2/gc/plans", post(gc::create_plan))
         .route("/v2/gc/plans/{p}/marks/{i}", put(gc::put_marks))
         .route("/v2/gc/plans/{p}/seal", post(gc::seal_plan))
@@ -153,7 +178,7 @@ async fn log_fault(req: Request, next: Next) -> Response {
     res
 }
 
-async fn not_found() -> Error {
+pub(super) async fn not_found() -> Error {
     Error::NotFound
 }
 
@@ -494,13 +519,39 @@ async fn emission_is_deferred_only_for_data_carrying_success_bodies() {
     assert_eq!(joined.matches("\"outcome\":\"aborted\"").count(), 2);
 }
 
+/// Charge a failed credential to the denial budget: 401 within it, a generic
+/// 429 with connection close beyond it.
+fn denial(app: &App) -> Error {
+    let refused = app.ops.limiter.as_ref().is_some_and(|l| {
+        matches!(
+            l.admit(0, limits::Class::Denial),
+            limits::Admission::Refused { .. }
+        )
+    });
+    let (err, reason) = if refused {
+        (
+            Error::RateLimited {
+                retry_after: 1,
+                close: true,
+            },
+            crate::audit::Reason::RateLimited,
+        )
+    } else {
+        (Error::Unauthorized, crate::audit::Reason::Unauthorized)
+    };
+    if let Some(a) = &app.ops.audit {
+        a.denied(reason);
+    }
+    err
+}
+
 async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Result<Response> {
     let started = std::time::Instant::now();
     let method = req.method().clone();
     let matched: Option<String> = req
         .extensions()
         .get::<MatchedPath>()
-        .map(|m| m.as_str().to_owned());
+        .map(|m| vault_route(m.as_str()).to_owned());
     let route = crate::audit::route_of(&method, matched.as_deref());
     let request_id = app
         .ops
@@ -511,8 +562,12 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resu
     // Handlers (e.g. an aborted blob read) refine the request outcome.
     req.extensions_mut().insert(request_id);
     let method = req.method().clone();
-    let health = method == Method::GET && req.uri().path() == "/v1/health";
-    if !health {
+    let health = method == Method::GET
+        && (req.uri().path() == "/v1/health" || matched.as_deref() == Some("/v1/health"));
+    let claim = app.devices.is_some()
+        && method == Method::POST
+        && matched.as_deref() == Some("/v1/devices/pairings/claim");
+    if !health && !claim {
         let value = single(req.headers(), "authorization")
             .ok()
             .flatten()
@@ -520,35 +575,12 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resu
         let token = value
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
             .map(|(_, token)| token);
-        let authenticated = token.and_then(|t| app.policy.authenticate(t.as_bytes()));
+        let authenticated = token.and_then(|t| app.authenticate(t.as_bytes()));
         // Failed bearer validation: within the denial budget a plain 401;
         // exhausted, a generic 429 with connection close and no per-caller
         // detail. Both aggregate into the audit denial buckets.
-        let mut denial: Option<Error> = None;
-        if authenticated.is_none() {
-            let mut overloaded = false;
-            if let Some(limiter) = &app.ops.limiter
-                && let limits::Admission::Refused { .. } = limiter.admit(0, limits::Class::Denial)
-            {
-                overloaded = true;
-            }
-            denial = Some(if overloaded {
-                Error::RateLimited {
-                    retry_after: 1,
-                    close: true,
-                }
-            } else {
-                Error::Unauthorized
-            });
-        }
-        if let Some(err) = denial {
-            if let Some(a) = &app.ops.audit {
-                a.denied(if matches!(err, Error::RateLimited { .. }) {
-                    crate::audit::Reason::RateLimited
-                } else {
-                    crate::audit::Reason::Unauthorized
-                });
-            }
+        let Some(identity) = authenticated else {
+            let err = denial(&app);
             audited(
                 &app,
                 request_id,
@@ -560,8 +592,7 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resu
                 crate::audit::Outcome::PreEntryDenied,
             );
             return Err(err);
-        }
-        let identity = authenticated.ok_or(Error::Unauthorized)?;
+        };
         // A lease retired by a reload between authentication and use is
         // already invalid: the caller sees 401 before any role decision.
         if !identity.valid() {
@@ -673,6 +704,21 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resu
         obligation.hand_over();
         let alias = identity.alias();
         let role = audit_role(&identity);
+        if let Some(devices) = &app.devices
+            && matches!(
+                matched.as_deref(),
+                Some(
+                    "/v1/log"
+                        | "/v1/log/head"
+                        | "/v1/log/wait"
+                        | "/v1/stats"
+                        | "/v1/vault"
+                        | "/v1/checkpoint"
+                )
+            )
+        {
+            devices.touch(&identity, single(req.headers(), "x-ssync-device")?);
+        }
         req.extensions_mut().insert(identity);
         let response = next.run(req).await;
         let status = response.status();
@@ -697,10 +743,18 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resu
         );
         return Ok(emission_tracked(response, &method, report, outcome));
     }
-    // Health is unauthenticated; avoid emitting anonymous 200 OK request items.
+    // Health and pairing claims are unauthenticated; avoid emitting anonymous
+    // 200 OK request items for health.
     header_checks(&req)?;
     let response = next.run(req).await;
-    if response.status() != StatusCode::OK {
+    if claim || response.status() != StatusCode::OK {
+        let outcome = if response.status().is_success() {
+            crate::audit::Outcome::Completed
+        } else if claim && response.status().is_server_error() {
+            crate::audit::Outcome::Indeterminate
+        } else {
+            crate::audit::Outcome::PreEntryDenied
+        };
         audited(
             &app,
             request_id,
@@ -709,7 +763,7 @@ async fn authorize(State(app): State<App>, mut req: Request, next: Next) -> Resu
             crate::audit::Principal::Anonymous,
             "",
             Some(response.status().as_u16()),
-            crate::audit::Outcome::PreEntryDenied,
+            outcome,
         );
     }
     Ok(response)
@@ -755,14 +809,17 @@ fn header_checks(req: &Request) -> Result<()> {
         return Err(Error::Bad("Unsupported content encoding"));
     }
     if let Some(v) = single(req.headers(), "x-ssync-device")?
-        && (!(1..=64).contains(&v.len())
-            || !v
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-')))
+        && !valid_label(v)
     {
         return Err(Error::Bad("Invalid device label"));
     }
     Ok(())
+}
+
+fn valid_label(v: &str) -> bool {
+    (1..=64).contains(&v.len())
+        && v.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
 pub(super) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -783,6 +840,8 @@ fn requires_write(method: &Method, route: &str) -> bool {
             *method == Method::PUT
         }
         "/v1/log" | "/v1/blobs/batch" => *method == Method::POST,
+        "/v1/devices/pairings" => *method == Method::POST,
+        "/v1/devices/{id}" => *method == Method::DELETE,
         "/v2/gc/plans" => *method == Method::POST,
         "/v2/gc/plans/{p}/marks/{i}" => *method == Method::PUT,
         "/v2/gc/plans/{p}/seal" | "/v2/gc/plans/{p}/sweep" => *method == Method::POST,
@@ -854,6 +913,18 @@ fn capabilities(app: &App) -> Vec<&'static str> {
         if app.gc.sweep_capable() {
             caps.push("gc_sweep");
         }
+    }
+    if app.quota.limit().is_some() {
+        caps.push("quota");
+    }
+    if app.devices.is_some() {
+        caps.push("devices");
+    }
+    if app.multivault {
+        caps.push("multivault");
+    }
+    if app.config.enable_replication {
+        caps.push("replication");
     }
     caps
 }
@@ -929,6 +1000,10 @@ async fn stats(State(app): State<App>) -> Result<Response> {
     let mut body = json!({"protocol":1,"server_version":env!("CARGO_PKG_VERSION"),"vault_initialized":initialized,"blob_count":count,"blob_bytes":blob_bytes,"log_head":head,"log_bytes":log_bytes,"waiting_polls":app.db.waiting_polls()});
     body["protocol_revision"] = json!(3);
     body["capabilities"] = json!(capabilities(&app));
+    if let Some(quota) = app.quota.limit() {
+        body["quota_bytes"] = json!(quota);
+        body["used_bytes"] = json!(blob_bytes + log_bytes);
+    }
     // Extended stats are strictly additive: with --ops-stats the original
     // fields keep units and meaning and one `ops` snapshot object is added
     // (same status and auth for RO/RW/legacy); without it the body is exact.
@@ -1010,6 +1085,7 @@ async fn put_vault(
     app.db.admit_write().await?;
     // Track this body as active staging from admission through publication.
     let _active = app.active.enter();
+    let _hold = app.quota.reserve(&app, length).await?;
     let _reservation = dir.reserve_write(length).await?;
     // Reject a stale precondition before receiving a large upload. The
     // transaction still checks it again to linearize concurrent writers.

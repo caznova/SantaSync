@@ -120,6 +120,14 @@ pub struct ServerInfo {
     pub disk_warning: Option<bool>,
     pub last_scrub_ms: Option<i64>,
     pub scrub_corrupt_count: Option<u64>,
+    pub quota_bytes: Option<u64>,
+    pub used_bytes: Option<u64>,
+}
+
+/// Local vault status (as shown by `ssync status`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultStatus {
+    pub last_sync_at_ms: Option<i64>,
 }
 
 pub enum PasswordAuth {

@@ -44,12 +44,18 @@ pub(crate) enum Route {
     LogWait,
     CheckpointGet,
     CheckpointPut,
+    ReplicationManifest,
+    ReplicationJournal,
     GcPlan,
     GcMark,
     GcSeal,
     GcStatus,
     GcCandidates,
     GcSweep,
+    DeviceList,
+    DevicePair,
+    DeviceClaim,
+    DeviceRevoke,
     ManagedReserve,
     ManagedStatus,
     ManagedStage,
@@ -88,6 +94,8 @@ impl Route {
             LogAppend => "log_append",
             LogPage => "log_page",
             LogHead => "log_head",
+            ReplicationManifest => "replication_manifest",
+            ReplicationJournal => "replication_journal",
             LogWait => "log_wait",
             CheckpointGet => "checkpoint_get",
             CheckpointPut => "checkpoint_put",
@@ -97,6 +105,10 @@ impl Route {
             GcStatus => "gc_status",
             GcCandidates => "gc_candidates",
             GcSweep => "gc_sweep",
+            DeviceList => "device_list",
+            DevicePair => "device_pair",
+            DeviceClaim => "device_claim",
+            DeviceRevoke => "device_revoke",
             ManagedReserve => "managed_reserve",
             ManagedStatus => "managed_status",
             ManagedStage => "managed_stage",
@@ -460,7 +472,7 @@ impl Write for StderrSink {
 /// `Unmatched`; never a raw path or URL.
 pub(crate) fn route_of(method: &axum::http::Method, matched: Option<&str>) -> Route {
     use axum::http::Method;
-    match matched {
+    match matched.map(crate::http::vault_route) {
         Some("/v1/health") => Route::Health,
         Some("/v1/stats") => Route::Stats,
         Some("/v1/blobs/{id}") => {
@@ -488,6 +500,8 @@ pub(crate) fn route_of(method: &axum::http::Method, matched: Option<&str>) -> Ro
             }
         }
         Some("/v1/log/head") => Route::LogHead,
+        Some("/v1/replication/manifest") => Route::ReplicationManifest,
+        Some("/v1/replication/journal") => Route::ReplicationJournal,
         Some("/v1/log/wait") => Route::LogWait,
         Some("/v1/checkpoint") => {
             if *method == Method::PUT {
@@ -502,6 +516,10 @@ pub(crate) fn route_of(method: &axum::http::Method, matched: Option<&str>) -> Ro
         Some("/v2/gc/plans/{p}") => Route::GcStatus,
         Some("/v2/gc/plans/{p}/candidates") => Route::GcCandidates,
         Some("/v2/gc/plans/{p}/sweep") => Route::GcSweep,
+        Some("/v1/devices") => Route::DeviceList,
+        Some("/v1/devices/pairings") => Route::DevicePair,
+        Some("/v1/devices/pairings/claim") => Route::DeviceClaim,
+        Some("/v1/devices/{id}") => Route::DeviceRevoke,
         Some("/v2/managed/reservations") => Route::ManagedReserve,
         Some("/v2/managed/reservations/{id}") => Route::ManagedStatus,
         Some("/v2/managed/reservations/{id}/stage") => Route::ManagedStage,

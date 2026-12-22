@@ -109,8 +109,24 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
     internal fun markPendingSharesSeenUnlocked() = shareBuffer.markSeenUnlocked()
     internal fun clearPendingShares() = shareBuffer.clear()
 
+    /** A pairing link from a QR scan or `ssync://pair` deep link. RAM only, never claimed without the user. */
+    private val pairingLink = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val pendingPairingUri: kotlinx.coroutines.flow.StateFlow<String?> get() = pairingLink
+    internal fun enqueuePairingUri(uri: String) { pairingLink.value = uri.trim() }
+    internal fun clearPendingPairingUri() { pairingLink.value = null }
+
     /** A delayed read uses the owner it was issued to, including reads dispatched by Coil or Media3. */
     private val calls = CallFence()
+    internal val documentStreams = SafStreams()
+
+    internal fun notifyDocuments() {
+        runCatching { contentResolver.notifyChange(SsyncDocumentsProvider.rootsUri(this), null, 0) }
+    }
+
+    private fun retireWindow() {
+        installation.retire()
+        documentStreams.revokeAll()
+    }
     // Each window gets a distinct owner even when it uses the same underlying vault.
     internal inner class Readers(private val customVault: SsyncVault? = null) : WindowReaders {
         override val owner = Installation(calls)
@@ -165,6 +181,7 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
             transfers.issue.value = null
             settings.pausedForSpace = false
             clearEphemeralSecrets(clearAllShares = true)
+            pairingLink.value = null
             settings.biometricEnabled = false
             biometricStore.clear()
             try {
@@ -201,11 +218,32 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
             override fun unlock_with_session_key(key: ByteArray) { ready(); v.unlock_with_session_key(key) }
             override fun unlock_with_password(password: String) { ready(); v.unlock_with_password(password) }
             override fun unlock_with_recovery_key(recovery_key: String) { ready(); v.unlock_with_recovery_key(recovery_key) }
+            override fun joinWithPairingUri(pairingUri: String, deviceName: String): ClaimedDeviceCredentials {
+                ready(); return v.joinWithPairingUri(pairingUri, deviceName)
+            }
         }
     }
     private fun guard(owner: Installation) =
         ScopedVault(lazy { DownloadGuard(core, settings, owner, ::freeSpace) { currentNetworkClass(this) } }, owner)
     val vault: SsyncVault get() = readers.index
+
+    internal fun safState(): VaultState = synchronized(slotLock) {
+        when {
+            !installation.current || autoLock.locking.value || forgetJournal.pending() -> VaultState.Locked
+            else -> core.state().let {
+                if (it == VaultState.Unlocked && gate.state.value != VaultState.Unlocked) VaultState.Locked else it
+            }
+        }
+    }
+
+    internal fun safSession(): SafSession = synchronized(slotLock) {
+        val activeGate = gate
+        val window = readers
+        if (safState() != VaultState.Unlocked) throw SsyncError.Locked()
+        SafSession(window.index, window.owner) {
+            activeGate.state.value == VaultState.Unlocked && !autoLock.locking.value
+        }
+    }
     internal fun deviceVault(owner: Installation): SsyncVault = guard(owner)
 
     internal fun pinRunner(admitted: Installation) = PinDownloadRunner(
@@ -230,7 +268,8 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
         val slotJournal = forgetJournal
         // The process-wide gate uses the reserve-aware unlock path, not any window's readers.
         SessionGate(ScopedVault(lazy { DownloadGuard(slotCore, settings, networkClass = { currentNetworkClass(this) }) }, Installation()), KeystoreSessionKeyStore(this, slot),
-            retire = { installation.retire() }, drain = calls::awaitDrain,
+            retire = ::retireWindow, drain = calls::awaitDrain,
+            onStateChanged = ::notifyDocuments,
             renew = { activeWindow.value = Window(activeWindow.value.epoch + 1, Readers()) },
             onLock = { tickets.clear(); transfers.issue.value = null; clearEphemeralSecrets() },
             onUnlock = {
@@ -261,7 +300,7 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
 
     private fun rebindSlotLocked(targetSlotId: String) {
         check(HostInstanceSlot.isValidSlotId(targetSlotId)) { "Invalid slot id" }
-        installation.retire()
+        retireWindow()
         transferOwner.retire()
         calls.awaitDrain()
         runCatching { Jobs.cancelTransfers(this) }
@@ -273,6 +312,7 @@ class VaultApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
         clearEphemeralSecrets()
         transfers.issue.value = null
         activeWindow.value = Window(activeWindow.value.epoch + 1, Readers())
+        notifyDocuments()
     }
 
     internal fun switchHostInstance(targetSlotId: String): Unit = synchronized(slotLock) {

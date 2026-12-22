@@ -453,4 +453,30 @@
     <string name="version_limit_decrease">ลดจำนวนเวอร์ชัน</string>
     <string name="version_limit_increase">เพิ่มจำนวนเวอร์ชัน</string>
     <string name="storage_open_trash">เปิดถังขยะและประวัติที่ลบ (%1$d ในถังขยะ)</string>
+
+    <!-- Device pairing, connected devices, last sync, server quota -->
+    <string name="setup_mode_pair">จับคู่ด้วยลิงก์ / QR</string>
+    <string name="setup_pair_help">วางลิงก์ ssync://pair ที่อุปกรณ์อื่นของห้องนิรภัยนี้แสดงให้ จากนั้นคุณต้องใช้เพียงรหัสผ่านของห้องนิรภัย</string>
+    <string name="setup_pair_link">ลิงก์จับคู่</string>
+    <string name="setup_pair_link_bad">นี่ไม่ใช่ลิงก์จับคู่ของ sSync</string>
+    <string name="setup_pair_server">เชื่อมต่อกับ: %1$s</string>
+    <string name="setup_pair_continue">ดำเนินการต่อ</string>
+    <string name="setup_pair_scan">สแกนคิวอาร์โค้ด</string>
+    <string name="setup_pair_paste">วางลิงก์</string>
+    <string name="setup_pair_clipboard_empty">ไม่มีลิงก์จับคู่ในคลิปบอร์ด</string>
+    <string name="devices_title">อุปกรณ์ที่เชื่อมต่อ</string>
+    <string name="devices_note">อุปกรณ์แต่ละเครื่องมีโทเคนของตัวเอง การเพิกถอนจะทำให้เครื่องนั้นออกจากระบบ</string>
+    <string name="device_this">เครื่องนี้</string>
+    <string name="device_revoke">เพิกถอน</string>
+    <string name="device_revoke_title">เพิกถอน %1$s หรือไม่</string>
+    <string name="device_revoke_message">อุปกรณ์นี้จะสูญเสียการเข้าถึงห้องนิรภัย หากต้องการใช้อีกครั้งต้องจับคู่ใหม่</string>
+    <string name="device_pair_new">จับคู่อุปกรณ์ใหม่</string>
+    <string name="device_pair_title">จับคู่อุปกรณ์ใหม่</string>
+    <string name="device_pair_expires">รหัสนี้หมดอายุ %1$s</string>
+    <string name="device_pair_copy">คัดลอกลิงก์จับคู่</string>
+    <string name="device_pair_copied">คัดลอกลิงก์จับคู่แล้ว</string>
+    <string name="device_pair_qr_description">คิวอาร์โค้ดจับคู่ หากต้องการแชร์เป็นข้อความ ให้ใช้ “คัดลอกลิงก์จับคู่”</string>
+    <string name="last_sync">ซิงค์ครั้งล่าสุด</string>
+    <string name="server_quota">ใช้ไป %1$s จาก %2$s</string>
+    <string name="storage_saf_note">ขณะที่ห้องนิรภัยปลดล็อกอยู่ sSync จะปรากฏในแอปไฟล์ของ Android ด้วย</string>
 </resources>

@@ -351,6 +351,32 @@ public final class RealVaultClient: VaultClient, @unchecked Sendable {
         }
     }
 
+    // MARK: Device pairing
+
+    public func createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt32) async throws -> VaultPairingCode {
+        try await run(on: .stats, retirement: .discardReply) {
+            VaultPairingCode(try $0.createDevicePairing(nameHint: nameHint, role: role, ttlSeconds: ttlSeconds))
+        }
+    }
+
+    // Claims without attaching: native lock() drops an attached-but-never-unlocked endpoint, which
+    // would lose the token of an already spent code. The caller keeps it and configures at unlock.
+    public func joinWithPairingURI(pairingURI: String, deviceName: String) async throws -> VaultPairedConnection {
+        guard PairingLink.serverURL(pairingURI) != nil else { throw SsyncClientError.invalidArgument }
+        return try await control(on: .probe) { vault in
+            guard VaultState(vault.state()) == .notConfigured else { throw SsyncClientError.alreadyInitialized }
+            return VaultPairedConnection(try vault.claimDevicePairing(pairingUri: pairingURI, deviceName: deviceName))
+        }
+    }
+
+    public func listDevices() async throws -> [VaultDevice] {
+        try await run(on: .stats, retirement: .discardReply) { try $0.listDevices().map(VaultDevice.init) }
+    }
+
+    public func revokeDevice(deviceId: String) async throws {
+        try await run(on: .stats, retirement: .discardReply) { try $0.revokeDevice(deviceId: deviceId) }
+    }
+
     // MARK: Session
 
     public func state() async -> VaultState {
@@ -444,6 +470,10 @@ public final class RealVaultClient: VaultClient, @unchecked Sendable {
 
     public func syncNow() async throws -> SyncResult {
         try await run { SyncResult(try $0.syncNow()) }
+    }
+
+    public func lastSyncAtMs() async throws -> Int64? {
+        try await run(on: .query) { try $0.lastSyncAtMs() }
     }
 
     public func waitForChanges(timeoutS: UInt32) async throws -> Bool {

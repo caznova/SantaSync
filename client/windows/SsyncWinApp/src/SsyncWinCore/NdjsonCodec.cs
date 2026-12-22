@@ -39,6 +39,8 @@ public sealed class DaemonRequest
         "version_history_limit", "set_version_history_limit", "trash_nodes", "list_trash",
         "restore_trash_nodes", "purge_trash_nodes", "empty_trash", "list_node_versions",
         "list_deleted_nodes", "restore_node_version", "read_node_version_preview", "export_node_version",
+        "create_device_pairing", "join_with_pairing_uri", "list_devices", "revoke_device",
+        "list_sync_folders", "upsert_sync_folder", "remove_sync_folder", "set_sync_folder_enabled", "run_sync_folder",
     };
 }
 

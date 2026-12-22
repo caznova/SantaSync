@@ -292,4 +292,38 @@ impl Vault {
     pub fn gc_declare_and_sweep(&self) -> Result<GcSweepOutcome> {
         self.0.gc_declare_and_sweep()
     }
+    pub fn vault_status(&self) -> Result<VaultStatus> {
+        self.0.vault_status()
+    }
+    pub fn last_sync_at_ms(&self) -> Result<Option<i64>> {
+        self.0.last_sync_at_ms()
+    }
+    pub fn create_device_pairing(
+        &self,
+        name_hint: Option<String>,
+        role: String,
+        ttl_seconds: u32,
+    ) -> Result<QrCodeData> {
+        self.0.create_device_pairing(name_hint, role, ttl_seconds)
+    }
+    pub fn claim_device_pairing(
+        &self,
+        pairing_uri: String,
+        device_name: String,
+    ) -> Result<ClaimedDeviceCredentials> {
+        self.0.claim_device_pairing(pairing_uri, device_name)
+    }
+    pub fn join_with_pairing_uri(
+        &self,
+        pairing_uri: String,
+        device_name: String,
+    ) -> Result<ClaimedDeviceCredentials> {
+        self.0.join_with_pairing_uri(pairing_uri, device_name)
+    }
+    pub fn list_devices(&self) -> Result<Vec<RegisteredDevice>> {
+        self.0.list_devices()
+    }
+    pub fn revoke_device(&self, device_id: String) -> Result<()> {
+        self.0.revoke_device(device_id)
+    }
 }

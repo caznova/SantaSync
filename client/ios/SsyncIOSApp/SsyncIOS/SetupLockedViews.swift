@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import SsyncIOSCore
 import UniformTypeIdentifiers
@@ -28,13 +29,16 @@ struct SetupView: View {
     @State private var deviceName = "iPhone"
     @State private var password = ""
     @State private var passwordAgain = ""
-    private enum SetupMode { case create, join }
+    private enum SetupMode { case create, join, pair }
     @State private var mode = SetupMode.create
     @State private var trustCheckpoint = false
     @State private var confirmForget = false
     @State private var confirmForgetFinal = false
     private var hasUnsupportedMetadata: Bool { container.vault.hasUnsupportedMetadata || container.paths.hasUnsupportedMetadata }
-    private enum Operation { case create, join, probe }
+    private var isPairing: Bool { mode == .pair || container.vault.pendingPairing != nil }
+    @State private var showScanner = false
+    @State private var useRecoveryKey = false
+    private enum Operation { case create, join, probe, pair, unlockPaired }
     @State private var pending: Operation?
     @State private var warnHTTP = false
     @State private var info: ServerInfo?
@@ -47,7 +51,7 @@ struct SetupView: View {
     private func scrub() {
         confirmForget = false; confirmForgetFinal = false
         invalidateProbe(); importRevision = UUID(); importToken = false
-        submission?.cancel(); submission = nil; pending = nil; warnHTTP = false
+        submission?.cancel(); submission = nil; pending = nil; warnHTTP = false; showScanner = false
         token = ""; password = ""; passwordAgain = ""; trustCheckpoint = false; focus = nil
     }
     @State private var probeRevision: UInt64 = 0
@@ -65,7 +69,8 @@ struct SetupView: View {
 
     private func request(_ operation: Operation) {
         invalidateProbe()
-        if VaultViewModel.isPlainHTTP(url) { pending = operation; warnHTTP = true }
+        let address = operation == .pair ? PairingLink.serverURL(container.vault.pairingLink ?? "") ?? "" : url
+        if VaultViewModel.isPlainHTTP(address) { pending = operation; warnHTTP = true }
         else { perform(operation) }
     }
 
@@ -84,6 +89,18 @@ struct SetupView: View {
                     let result = try await container.client.probeServer(url: ServerAddress.normalize(address), token: credential)
                     if current() { info = result }
                 } catch { if current() { probeErrorKey = VaultMessage.key(for: error) } }
+            }
+            return
+        }
+        if operation == .pair || operation == .unlockPaired {
+            let link = container.vault.pairingLink ?? "", device = deviceName, secret = password, recovery = useRecoveryKey
+            let generation = container.privacy.wipeGeneration
+            scrub()
+            submission = Task {
+                guard !Task.isCancelled, generation == container.privacy.wipeGeneration,
+                      scenePhase == .active, container.vault.screen == .setup else { return }
+                if operation == .pair { _ = await container.vault.joinWithPairingURI(link, deviceName: device) }
+                else { _ = await container.vault.unlockPairedVault(secret: secret, useRecoveryKey: recovery) }
             }
             return
         }
@@ -129,55 +146,61 @@ struct SetupView: View {
                         Text("setup.unsupportedMetadata.footer")
                     }
                 }
-                Section {
+                if container.vault.pendingPairing == nil { Section {
                     Picker("setup.mode", selection: $mode) {
                         Text("Create Vault").tag(SetupMode.create).accessibilityIdentifier("setup.mode.create")
                         Text("Join Existing Vault").tag(SetupMode.join).accessibilityIdentifier("setup.mode.join")
                     }.pickerStyle(.segmented).accessibilityIdentifier("setup.mode")
                         .disabled(container.vault.isBusy)
                         .onChange(of: mode) { _, _ in trustCheckpoint = false }
-                }
-                Section("Server") {
-                    TextField("Server URL", text: editing($url))
-                        .focused($focus, equals: .address).textContentType(.URL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("setup.server")
-                    SecureField("Bearer token", text: editing($token)).focused($focus, equals: .token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("setup.token")
-                    Button("Import Token") { importRevision = UUID(); importToken = true }
-                    TextField("Device name", text: $deviceName)
-                        .focused($focus, equals: .device).accessibilityIdentifier("setup.device")
-                }
-                Section("Vault password") {
-                    SecureField("Password", text: $password)
-                        .textContentType(.newPassword)
-                        .focused($focus, equals: .password).accessibilityIdentifier("setup.password")
-                    SecureField("Repeat password", text: $passwordAgain)
-                        .textContentType(.newPassword)
-                        .focused($focus, equals: .confirmation).accessibilityIdentifier("setup.passwordAgain")
-                }.keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
-                if mode == .join {
-                    Section {
-                        Toggle("setup.checkpoint.trust", isOn: $trustCheckpoint)
-                            .disabled(container.vault.isBusy).accessibilityIdentifier("setup.checkpoint.trust")
-                    } footer: {
-                        Text("setup.checkpoint.trustNote")
+                    Button { mode = .pair } label: { Label("Pair via QR / Link", systemImage: "qrcode") }
+                        .disabled(container.vault.isBusy).accessibilityAddTraits(isPairing ? .isSelected : [])
+                        .accessibilityIdentifier("setup.mode.pair")
+                } }
+                if isPairing { pairingSections } else {
+                    Section("Server") {
+                        TextField("Server URL", text: editing($url))
+                            .focused($focus, equals: .address).textContentType(.URL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("setup.server")
+                        SecureField("Bearer token", text: editing($token)).focused($focus, equals: .token)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("setup.token")
+                        Button("Import Token") { importRevision = UUID(); importToken = true }
+                        TextField("Device name", text: $deviceName)
+                            .focused($focus, equals: .device).accessibilityIdentifier("setup.device")
                     }
-                }
-                Section {
-                    switch mode {
-                    case .create:
-                        Button("Create Vault") { request(.create) }
-                            .disabled(url.isEmpty || token.isEmpty || container.vault.isBusy || info?.vaultInitialized == true)
-                            .accessibilityIdentifier("setup.create")
-                    case .join:
-                        Button("Join Existing Vault") { request(.join) }
-                            .disabled(url.isEmpty || token.isEmpty || container.vault.isBusy || info?.vaultInitialized == false)
-                            .accessibilityIdentifier("setup.join")
+                    Section("Vault password") {
+                        SecureField("Password", text: $password)
+                            .textContentType(.newPassword)
+                            .focused($focus, equals: .password).accessibilityIdentifier("setup.password")
+                        SecureField("Repeat password", text: $passwordAgain)
+                            .textContentType(.newPassword)
+                            .focused($focus, equals: .confirmation).accessibilityIdentifier("setup.passwordAgain")
+                    }.keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if mode == .join {
+                        Section {
+                            Toggle("setup.checkpoint.trust", isOn: $trustCheckpoint)
+                                .disabled(container.vault.isBusy).accessibilityIdentifier("setup.checkpoint.trust")
+                        } footer: {
+                            Text("setup.checkpoint.trustNote")
+                        }
+                    }
+                    Section {
+                        switch mode {
+                        case .create:
+                            Button("Create Vault") { request(.create) }
+                                .disabled(url.isEmpty || token.isEmpty || container.vault.isBusy || info?.vaultInitialized == true)
+                                .accessibilityIdentifier("setup.create")
+                        case .join:
+                            Button("Join Existing Vault") { request(.join) }
+                                .disabled(url.isEmpty || token.isEmpty || container.vault.isBusy || info?.vaultInitialized == false)
+                                .accessibilityIdentifier("setup.join")
+                        case .pair: EmptyView()
+                        }
                     }
                 }
                 if let probeErrorKey {
@@ -199,16 +222,22 @@ struct SetupView: View {
                 Button("Forget Local Vault", role: .destructive) { Task { await container.forgetActiveHostInstance() } }.accessibilityIdentifier("setup.forgetVault.confirm")
                 Button("Cancel", role: .cancel) {}
             }
+            .onChange(of: container.vault.pairingLink, initial: true) { _, link in if link != nil { mode = .pair } }
+            .sheet(isPresented: $showScanner) {
+                PairingScannerSheet { container.vault.pairingLink = $0; showScanner = false }
+            }
             .navigationTitle("Set up sSync")
             .background(tokenPicker.id(importRevision))
             .modifier(PublicCredentialLifecycle(container: container, route: .setup, scrub: scrub))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Test Connection") {
-                        request(.probe)
+                    if !isPairing {
+                        Button("Test Connection") {
+                            request(.probe)
+                        }
+                        .disabled(url.isEmpty || token.isEmpty)
+                        .accessibilityIdentifier("setup.probe")
                     }
-                    .disabled(url.isEmpty || token.isEmpty)
-                    .accessibilityIdentifier("setup.probe")
                 }
             }
             .bannerMessages(container: container)
@@ -221,6 +250,38 @@ struct SetupView: View {
 }
 
 private extension SetupView {
+    @ViewBuilder var pairingSections: some View {
+        if let paired = container.vault.pendingPairing {
+            Section {
+                LabeledContent("Server") { Text(verbatim: paired.serverURL) }
+                SecureField(useRecoveryKey ? "Recovery key" : "Password", text: $password)
+                    .textContentType(useRecoveryKey ? nil : .password)
+                    .keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focus, equals: .password).accessibilityIdentifier("setup.pair.secret")
+                Button(useRecoveryKey ? "Unlock with Recovery Key" : "Unlock") { perform(.unlockPaired) }
+                    .disabled(password.isEmpty || container.vault.isBusy).accessibilityIdentifier("setup.pair.unlock")
+                Button(useRecoveryKey ? "Use Password" : "Use Recovery Key") { password = ""; useRecoveryKey.toggle() }
+                    .accessibilityIdentifier("setup.pair.useRecovery")
+                Button("Discard Pairing", role: .destructive) { password = ""; container.vault.abandonPairing() }
+                    .disabled(container.vault.isBusy)
+            } header: { Text("Device Paired") } footer: { Text("setup.pair.unlockNote") }
+        } else {
+            Section {
+                Button { focus = nil; showScanner = true } label: { Label("Scan QR Code", systemImage: "qrcode.viewfinder") }
+                    .accessibilityIdentifier("setup.pair.scan")
+                TextField("Pairing link", text: Binding(get: { container.vault.pairingLink ?? "" }, set: { container.vault.pairingLink = $0 }))
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .privacySensitive().accessibilityIdentifier("setup.pair.link")
+                PairingPasteButton { container.vault.pairingLink = $0 }
+                TextField("Device name", text: $deviceName).focused($focus, equals: .device)
+                Button("Connect") { request(.pair) }
+                    .disabled(PairingLink.serverURL(container.vault.pairingLink ?? "") == nil || deviceName.isEmpty
+                              || deviceName.utf8.count > 64 || container.vault.isBusy)
+                    .accessibilityIdentifier("setup.pair.connect")
+            } header: { Text("Pair via QR / Link") } footer: { Text("setup.pair.note") }
+        }
+    }
+
     var tokenPicker: some View {
         let revision = importRevision, lock = container.vault.lockGeneration, wipe = container.privacy.wipeGeneration
         func current() -> Bool {
@@ -238,6 +299,101 @@ private extension SetupView {
                     container.vault.showError(VaultMessage.key(for: error))
                 } catch { }
             }
+        }
+    }
+}
+
+private struct PairingPasteButton: View {
+    let onLink: (String) -> Void
+    var body: some View {
+        PasteButton(payloadType: String.self) { values in
+            Task { @MainActor in if let link = values.first { onLink(link) } }
+        }
+    }
+}
+
+private struct PairingScannerSheet: View {
+    let onLink: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var cameraReady: Bool?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch cameraReady {
+                case true?:
+                    QRScanner(onLink: onLink) { cameraReady = false }.ignoresSafeArea(edges: .bottom)
+                        .accessibilityElement().accessibilityLabel("Scan QR Code")
+                case false?:
+                    ContentUnavailableView {
+                        Label("Camera Unavailable", systemImage: "camera")
+                    } description: { Text("setup.pair.cameraUnavailable") } actions: { PairingPasteButton(onLink: onLink) }
+                case nil: ProgressView()
+                }
+            }
+            .navigationTitle("Scan QR Code").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Cancel") { dismiss() } }
+        }
+        .task {
+            guard AVCaptureDevice.default(for: .video) != nil else { cameraReady = false; return }
+            cameraReady = await AVCaptureDevice.requestAccess(for: .video)
+        }
+    }
+}
+
+private struct QRScanner: UIViewControllerRepresentable {
+    let onLink: (String) -> Void
+    let onFailure: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.onLink = onLink; controller.onFailure = onFailure
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+        var onLink: ((String) -> Void)?
+        var onFailure: (() -> Void)?
+        private let session = AVCaptureSession()
+        private let queue = DispatchQueue(label: "ssync.qr-scanner")
+        private lazy var preview = AVCaptureVideoPreviewLayer(session: session)
+        private var rotation: AVCaptureDevice.RotationCoordinator?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            let output = AVCaptureMetadataOutput()
+            guard let device = AVCaptureDevice.default(for: .video), let input = try? AVCaptureDeviceInput(device: device),
+                  session.canAddInput(input), session.canAddOutput(output) else { return fail() }
+            session.addInput(input); session.addOutput(output)
+            guard output.availableMetadataObjectTypes.contains(.qr) else { return fail() }
+            output.setMetadataObjectsDelegate(self, queue: .main)
+            output.metadataObjectTypes = [.qr]
+            preview.videoGravity = .resizeAspectFill
+            view.layer.addSublayer(preview)
+            rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
+        }
+        private func fail() { DispatchQueue.main.async { [weak self] in self?.onFailure?() } }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            preview.frame = view.bounds
+            if let angle = rotation?.videoRotationAngleForHorizonLevelPreview, let connection = preview.connection,
+               connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            queue.async { [session] in session.startRunning() }
+        }
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            queue.async { [session] in session.stopRunning() }
+        }
+        func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
+            let values = objects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
+            guard let link = values.first(where: { PairingLink.serverURL($0) != nil }), let onLink else { return }
+            self.onLink = nil // One result per presentation.
+            onLink(link)
         }
     }
 }
@@ -565,6 +721,8 @@ enum VaultMessage {
             "Pinned downloads require Wi-Fi.": "pins.wifiRequired",
             "Some pins could not be downloaded. Retry when ready.": "pins.partialFailure",
             "Passwords do not match.": "setup.passwordMismatch",
+            VaultViewModel.pairingRefusedMessage: "pairing.refused",
+            VaultViewModel.pairingAlreadyConfiguredMessage: "pairing.alreadyConfigured",
             "import.splitSelection": "import.splitSelection",
             "search.resultMissing": "search.resultMissing"
         ]

@@ -28,6 +28,7 @@ public sealed record DaemonStatus
     public string? ServerUrl { get; init; }
     public string? DeviceName { get; init; }
     public ulong HeadSeq { get; init; }
+    public long? LastSyncAtMs { get; init; }
     public ulong PendingUploads { get; init; }
     public bool Syncing { get; init; }
     public StorageStats? Storage { get; init; }
@@ -37,6 +38,52 @@ public sealed record DaemonStatus
     public ulong? TrashCount { get; init; }
     public string? MountMode { get; init; }
     public bool ReadOnly { get; init; }
+}
+
+public sealed record DevicePairing(string Uri, string PairingId, string PairingCode, long ExpiresAtMs, string Role, int Width, bool[] Modules)
+{
+    public override string ToString() => "DevicePairing(<redacted>)";
+}
+
+public sealed record RegisteredDevice(string DeviceId, string Name, string Role, ulong? CreatedAtMs,
+    ulong? LastSyncAtMs, bool IsCurrent, bool Revocable)
+{
+    public string DisplayName => IsCurrent ? $"{Name} (This PC)" : Name;
+    public string LastSyncTime => SyncTime.Format(LastSyncAtMs is <= long.MaxValue ? (long?)LastSyncAtMs : null);
+    public bool CanRevoke => Revocable && !IsCurrent;
+}
+
+public sealed record DeviceList(List<RegisteredDevice> Devices);
+
+public sealed record SyncFolder(string Id, string LocalPath, string RemotePath, bool TwoWay = true,
+    ulong IntervalSecs = 10, bool Enabled = true, long? LastSyncAtMs = null, string? LastStatus = null, string? LastError = null)
+{
+    public string Pair => $"{LocalPath} ↔ {RemotePath}";
+    public string LastSyncTime => SyncTime.Format(LastSyncAtMs);
+    public string ToggleLabel => Enabled ? "Disable" : "Enable";
+}
+
+public sealed record SyncFolderList(List<SyncFolder> Folders);
+
+public sealed record ServerQuota(ulong? QuotaBytes = null, ulong? UsedBytes = null)
+{
+    public bool IsAvailable => QuotaBytes.HasValue;
+    public bool UsageUnknown => !UsedBytes.HasValue;
+    public string? Summary => QuotaBytes is { } quota
+        ? $"{(UsedBytes is { } used ? VaultBrowserViewModel.FormatBytes(used) : "Unknown")} of {VaultBrowserViewModel.FormatBytes(quota)} used"
+        : null;
+    public double Fraction => (QuotaBytes, UsedBytes) switch
+    {
+        (> 0, { } used) => Math.Min(1, (double)used / QuotaBytes.Value),
+        (0, > 0) => 1,
+        _ => 0,
+    };
+}
+
+internal static class SyncTime
+{
+    internal static string Format(long? ms) => ms is >= 0 and <= 253402300799999
+        ? DateTimeOffset.FromUnixTimeMilliseconds(ms.Value).ToLocalTime().ToString("g") : "Never";
 }
 
 public sealed record ProbeResult(string? ServerVersion = null, bool VaultInitialized = false);

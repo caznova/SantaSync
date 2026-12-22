@@ -28,7 +28,7 @@ private func forbiddenDetail(_ detail: String) -> SsyncBindings.SsyncError {
 
     @Test func serverInfoCarriesDiskAndScrubFields() {
         let ffi = SsyncBindings.ServerInfo(protocol: 1, serverVersion: "v", vaultInitialized: true, blobCount: 1, blobBytes: 2, logHead: 3, logBytes: 4,
-                                           diskFreeBytes: 5, diskTotalBytes: 6, diskWarning: true, lastScrubMs: 7, scrubCorruptCount: 8)
+                                           diskFreeBytes: 5, diskTotalBytes: 6, diskWarning: true, lastScrubMs: 7, scrubCorruptCount: 8, quotaBytes: nil, usedBytes: nil)
         let info = ServerInfo(ffi)
         #expect(info.diskFreeBytes == 5); #expect(info.diskTotalBytes == 6); #expect(info.diskWarning == true)
         #expect(info.lastScrubMs == 7); #expect(info.scrubCorruptCount == 8)

@@ -412,3 +412,45 @@ public final class DaemonClient: DaemonTransport, @unchecked Sendable {
         }
     }
 }
+
+// MARK: - Device pairing, registry & configured sync folders
+
+extension DaemonTransport {
+    /// Renders a pairing QR from the server's pairing (never carries vault secrets).
+    public func createDevicePairing(
+        nameHint: String?, role: String = "rw", ttlSeconds: UInt32 = 300
+    ) async throws -> DevicePairingQr {
+        try await call(.createDevicePairing(nameHint: nameHint, role: role, ttlSeconds: ttlSeconds))
+    }
+
+    /// Claims the per-device token from an `ssync://pair?…` link and configures the vault endpoint.
+    public func joinWithPairingUri(pairingUri: String, deviceName: String) async throws -> JoinPairingResult {
+        try await call(.joinWithPairingUri(pairingUri: pairingUri, deviceName: deviceName))
+    }
+
+    public func listDevices() async throws -> DeviceListResult { try await call(.listDevices) }
+
+    public func revokeDevice(deviceID: String) async throws -> OkResult {
+        try await call(.revokeDevice(deviceID: deviceID))
+    }
+
+    public func listSyncFolders() async throws -> SyncFolderListResult { try await call(.listSyncFolders) }
+
+    public func upsertSyncFolder(_ folder: SyncFolderInfo) async throws -> OkResult {
+        try await call(.upsertSyncFolder(
+            id: folder.id, localPath: folder.localPath, remotePath: folder.remotePath,
+            twoWay: folder.twoWay, intervalSecs: folder.intervalSecs, enabled: folder.enabled))
+    }
+
+    public func removeSyncFolder(id: String) async throws -> OkResult {
+        try await call(.removeSyncFolder(id: id))
+    }
+
+    public func setSyncFolderEnabled(id: String, enabled: Bool) async throws -> OkResult {
+        try await call(.setSyncFolderEnabled(id: id, enabled: enabled))
+    }
+
+    public func runSyncFolder(id: String) async throws -> SyncFolderRunResult {
+        try await call(.runSyncFolder(id: id))
+    }
+}

@@ -1,4 +1,4 @@
-use crate::Shared;
+use crate::{ClaimError, Shared};
 use axum::{
     Json,
     body::{Body, to_bytes},
@@ -202,7 +202,10 @@ struct Candidates {
 async fn serve(state: &Arc<Shared>, req: Request) -> Result<Response> {
     let path = req.uri().path();
     let health = req.method() == Method::GET && path == "/v1/health";
-    if !health {
+    // The pairing claim is deliberately unauthenticated.
+    let anon = health || (req.method() == Method::POST && path == "/v1/devices/pairings/claim");
+    let mut authed_device: Option<String> = None;
+    if !anon {
         let credential = optional(req.headers(), "authorization")
             .ok()
             .flatten()
@@ -212,19 +215,26 @@ async fn serve(state: &Arc<Shared>, req: Request) -> Result<Response> {
             return Err(RemoteError::Unauthorized.into());
         }
         let digest = blake3::hash(token.as_bytes());
-        if !bool::from(digest.as_bytes().ct_eq(state.token_hash.as_bytes())) {
-            if !state
-                .read_only_token_hash
-                .is_some_and(|hash| bool::from(digest.as_bytes().ct_eq(hash.as_bytes())))
-            {
-                return Err(RemoteError::Unauthorized.into());
-            }
-            if !matches!(*req.method(), Method::GET | Method::HEAD)
-                && !(req.method() == Method::POST
-                    && matches!(path, "/v1/blobs/fetch-batch" | "/v1/blobs/missing"))
-            {
+        let master = bool::from(digest.as_bytes().ct_eq(state.token_hash.as_bytes()));
+        let read_only = state
+            .read_only_token_hash
+            .is_some_and(|hash| bool::from(digest.as_bytes().ct_eq(hash.as_bytes())));
+        let device = state.devices.lock().unwrap().device_of(digest.as_bytes());
+        if !master && !read_only && device.is_none() {
+            return Err(RemoteError::Unauthorized.into());
+        }
+        let write = matches!(*req.method(), Method::GET | Method::HEAD)
+            || (req.method() == Method::POST
+                && matches!(path, "/v1/blobs/fetch-batch" | "/v1/blobs/missing"));
+        if read_only && !write {
+            return Err(RemoteError::Forbidden.into());
+        }
+        if let Some((id, role)) = device {
+            if role != "rw" && !write {
                 return Err(RemoteError::Forbidden.into());
             }
+            state.devices.lock().unwrap().touch(&id);
+            authed_device = Some(id);
         }
     }
     if req.headers().contains_key(header::TRANSFER_ENCODING) {
@@ -264,11 +274,94 @@ async fn serve(state: &Arc<Shared>, req: Request) -> Result<Response> {
         }
     }
     let m = &state.memory;
+    if let Some(id) = path.strip_prefix("/v1/devices/") && req.method() == Method::DELETE {
+        return if state.devices.lock().unwrap().revoke(id) {
+            Ok(Json(json!({"revoked": true, "device_id": id})).into_response())
+        } else {
+            Err(absent())
+        };
+    }
     match (req.method(), path) {
         (&Method::GET | &Method::HEAD, "/v1/stats") => {
             let mut s = m.stats()?;
             s.capabilities.push("h2".into());
-            Ok(Json(json!({"protocol":s.protocol,"capabilities":s.capabilities,"protocol_revision":3,"waiting_polls":0,"server_version":s.server_version,"vault_initialized":s.vault_initialized,"blob_count":s.blob_count,"blob_bytes":s.blob_bytes,"log_head":s.log_head,"log_bytes":s.log_bytes})).into_response())
+            let mut obj = json!({"protocol":s.protocol,"capabilities":s.capabilities,"protocol_revision":3,"waiting_polls":0,"server_version":s.server_version,"vault_initialized":s.vault_initialized,"blob_count":s.blob_count,"blob_bytes":s.blob_bytes,"log_head":s.log_head,"log_bytes":s.log_bytes});
+            if let Some((quota, used)) = *state.quota.lock().unwrap() {
+                obj["quota_bytes"] = json!(quota);
+                obj["used_bytes"] = json!(used);
+            }
+            Ok(Json(obj).into_response())
+        }
+        (&Method::GET | &Method::HEAD, "/v1/devices") => {
+            let registry = state.devices.lock().unwrap();
+            let devices: Vec<_> = registry
+                .list()
+                .into_iter()
+                .map(|(id, name, role, created_at_ms, last_sync_at_ms)| {
+                    let is_current = authed_device.as_deref() == Some(id.as_str());
+                    json!({"device_id": id, "name": name, "role": role,
+                        "created_at_ms": created_at_ms, "last_sync_at_ms": last_sync_at_ms,
+                        "is_current": is_current, "revocable": !is_current})
+                })
+                .collect();
+            Ok(Json(json!({"devices": devices})).into_response())
+        }
+        (&Method::POST, "/v1/devices/pairings") => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Pair {
+                name_hint: Option<String>,
+                role: Option<String>,
+                ttl_seconds: Option<u64>,
+            }
+            let len = declared_length(req.headers())?;
+            if optional(req.headers(), "content-type")? != Some("application/json") {
+                return Err(bad());
+            }
+            let b = body(req, len, 4096).await?;
+            let p: Pair = serde_json::from_slice(&b).map_err(|_| bad())?;
+            let _ = p.name_hint;
+            let role = p.role.unwrap_or_else(|| "rw".into());
+            if !matches!(role.as_str(), "rw" | "ro") {
+                return Err(bad());
+            }
+            let (pairing_id, pairing_code, expires_at_ms, role) = state
+                .devices
+                .lock()
+                .unwrap()
+                .create_pairing(role, p.ttl_seconds.unwrap_or(300).clamp(60, 900));
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({"pairing_id": pairing_id, "pairing_code": pairing_code,
+                    "expires_at_ms": expires_at_ms, "role": role})),
+            )
+                .into_response())
+        }
+        (&Method::POST, "/v1/devices/pairings/claim") => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Claim {
+                pairing_code: String,
+                device_name: String,
+            }
+            let len = declared_length(req.headers())?;
+            if optional(req.headers(), "content-type")? != Some("application/json") {
+                return Err(bad());
+            }
+            let b = body(req, len, 4096).await?;
+            let c: Claim = serde_json::from_slice(&b).map_err(|_| bad())?;
+            if c.device_name.is_empty() || c.device_name.len() > 64 {
+                return Err(bad());
+            }
+            match state.devices.lock().unwrap().claim(&c.pairing_code, &c.device_name) {
+                Ok((device_id, device_name, role, token, created_at_ms)) => Ok(Json(json!(
+                    {"device_id": device_id, "device_name": device_name, "role": role,
+                     "token": token, "created_at_ms": created_at_ms}
+                ))
+                .into_response()),
+                Err(ClaimError::Unknown) => Err(WireError::Simple(404, "unknown_pairing")),
+                Err(ClaimError::Expired) => Err(WireError::Simple(410, "pairing_expired")),
+            }
         }
         (&Method::POST, "/v1/blobs/batch") => {
             use futures_util::TryStreamExt;

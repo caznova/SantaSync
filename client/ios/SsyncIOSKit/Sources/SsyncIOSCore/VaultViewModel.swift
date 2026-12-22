@@ -80,6 +80,14 @@ public final class VaultViewModel {
     public private(set) var serverStats: ServerInfo?
     public private(set) var isOffline = false
     public private(set) var lastSync: SyncResult?
+    public private(set) var lastSyncAtMs: Int64?
+    /// nil until loaded for this session.
+    public private(set) var devices: [VaultDevice]?
+    public private(set) var devicesError: String?
+    /// Pairing link waiting in Setup (deep link, scan or paste).
+    public var pairingLink: String?
+    /// Claimed but not yet unlocked. The code is single-use, so this survives lock() (memory only).
+    public private(set) var pendingPairing: VaultPairedConnection?
     public private(set) var hasSavedSession = false
     public private(set) var sessionRevocationStatus: SessionRevocationStatus = .idle
     public private(set) var requiresPassword = false
@@ -107,6 +115,8 @@ public final class VaultViewModel {
     public let client: any VaultClient
     public let preferences: AppPreferences
     public static let maxErrorBanners = 5
+    public nonisolated static let pairingRefusedMessage = "This pairing code was not accepted. Create a new one on a connected device."
+    public nonisolated static let pairingAlreadyConfiguredMessage = "This device already has a vault. Add a new host instance before pairing."
     private static let revocationWarning = "Saved session revocation failed. Retry Lock & Require Password before leaving the app."
     public var onOpen: (() -> Void)?
     public var onLockWipe: (() -> Void)?
@@ -306,6 +316,42 @@ public final class VaultViewModel {
             return nil
         }
     }
+    public func joinWithPairingURI(_ uri: String, deviceName: String) async -> Bool {
+        guard gate.lease == nil, screen == .setup, pendingPairing == nil, !isBusy, !isResetting, !eraseIncomplete,
+              !preferences.pendingErase, !closeUnconfirmed else { return false }
+        let gen = lockGeneration
+        isBusy = true
+        defer { if gen == lockGeneration { isBusy = false } }
+        // Unstructured: cancelling the view must not drop the reply to an already spent code.
+        let claim = Task { [client] in try await client.joinWithPairingURI(pairingURI: uri, deviceName: deviceName) }
+        do {
+            let paired = try await claim.value
+            guard !isResetting, !preferences.pendingErase else { return false }
+            pendingPairing = paired; pairingLink = nil
+            return true
+        } catch {
+            guard gen == lockGeneration else { return false }
+            switch error as? SsyncClientError {
+            case .notFound, .protocolError, .invalidArgument, .conflict: showError(Self.pairingRefusedMessage)
+            default: report(error)
+            }
+            return false
+        }
+    }
+    public func unlockPairedVault(secret: String, useRecoveryKey: Bool) async -> Bool {
+        guard let paired = pendingPairing else { return false }
+        guard useRecoveryKey else {
+            return await joinVault(url: paired.serverURL, token: paired.token, deviceName: paired.deviceName, password: secret)
+        }
+        let scope = Self.rateLimitScope(kind: "setupAuthentication", endpoint: paired.serverURL, credential: paired.token)
+        return await authenticate(rateLimitScope: scope) { [client] in
+            try await client.configure(url: paired.serverURL, token: paired.token, deviceName: paired.deviceName)
+            try await client.unlockWithRecoveryKey(recoveryKey: secret)
+            return nil
+        }
+    }
+    public func abandonPairing() { pendingPairing = nil; pairingLink = nil }
+
     public func unlockWithPassword(_ password: String, suppressWrongPasswordWipe: Bool = false) async -> Bool {
         let scope = Self.rateLimitScope(kind: "unlockPassword", credential: password)
         return await authenticate(suppressWrongPasswordWipe: suppressWrongPasswordWipe, rateLimitScope: scope) { [client] in try await client.unlockWithPassword(password: password); return nil }
@@ -368,7 +414,7 @@ public final class VaultViewModel {
                 }
                 guard lifecycleAllowsOpen() else { lock(); return false }
                 guard !eraseIncomplete, !preferences.pendingErase else { markEraseIncomplete(); lock(); return false }
-                gate.open(); requiresPassword = false; recoverySecret = recovery; adopted = true
+                gate.open(); requiresPassword = false; abandonPairing(); recoverySecret = recovery; adopted = true
                 let sticky: Set<String> = [
                     enrollment?.revocationFailed == true ? Self.revocationWarning : nil,
                     cleanupStatus == .failed ? Self.cleanupWarning : nil,
@@ -416,6 +462,7 @@ public final class VaultViewModel {
         Task { @MainActor [weak self] in
             guard lease.isValid else { return }
             // Maintenance first: published stats then imply the non-fatal feature probe has settled.
+            await self?.refreshLastSyncAt()
             await self?.refreshMaintenance()
             guard lease.isValid else { return }
             await self?.refreshServerStats()
@@ -580,7 +627,7 @@ public final class VaultViewModel {
         gate.close(); policyRevision &+= 1; scheduleRefresh?.cancel(); scheduleRefresh = nil
         biometricRead?.cancel(); biometricRead = nil; opening?.cancel(); setState(.locked)
         endpointUpdate = nil // Retired completion cannot change a successor's state.
-        wipeSecrets(); serverStats = nil; lastSync = nil; isOffline = false; isBusy = false
+        wipeSecrets(); serverStats = nil; lastSync = nil; lastSyncAtMs = nil; isOffline = false; isBusy = false
         resetMaintenanceState()
         errorMessages.removeAll(); infoMessage = nil
         // A later lifecycle wipe must not hide an unresolved durable-revocation failure.
@@ -783,6 +830,7 @@ public final class VaultViewModel {
                 endpointRevision += 1; isOffline = false; serverStats = nil; lastSync = nil
                 resetMaintenanceState()
                 onIndexMayHaveChanged?()
+                await refreshLastSyncAt()
                 await refreshMaintenance()
                 return true
             case .failure(let error):
@@ -800,7 +848,7 @@ public final class VaultViewModel {
     public func resetVault() async {
         if isResetting { await waitForClose(); return }
         let prior = closing, auth = opening, retiring = gate.lease
-        isResetting = true; wipe(); opening = nil
+        isResetting = true; wipe(); abandonPairing(); opening = nil
         // This task belongs to the coordinator, not the confirmation sheet/caller. Later
         // lifecycle locks coalesce into it and cannot skip the destructive command.
         let task = SessionLease.$performing.withValue(nil) { Task {
@@ -872,12 +920,50 @@ public final class VaultViewModel {
             guard lease.isValid, endpointUpdate == nil, endpoint == endpointRevision else { return }
             if result.changed { gate.invalidateContent() }
             if request == syncSeq { lastSync = result }; if reach == reachabilitySeq { isOffline = false }
+            await refreshLastSyncAt()
         } catch {
             if lease.isValid { gate.invalidateContent() }
             guard lease.isValid, endpointUpdate == nil, endpoint == endpointRevision, request == syncSeq else { return }
             if reach == reachabilitySeq { networkFailure(error) }; report(error)
         }
     }
+    private func refreshLastSyncAt() async {
+        guard let lease = gate.lease else { return }
+        if let at = try? await lease.call({ try await client.lastSyncAtMs() }), lease.isValid { lastSyncAtMs = at }
+    }
+
+    // MARK: Connected devices
+
+    public func refreshDevices() async {
+        guard let fence = maintenanceFence() else { return }
+        if let list = await manageDevices(fence, { [client] in try await client.listDevices() }) { devices = list }
+    }
+    public func revokeDevice(_ device: VaultDevice) async {
+        guard device.canRevoke, let fence = maintenanceFence() else { return }
+        guard await manageDevices(fence, { [client] in try await client.revokeDevice(deviceId: device.id) }) != nil else { return }
+        devices?.removeAll { $0.id == device.id }
+        await refreshDevices()
+    }
+    public func createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt32 = 300) async -> VaultPairingCode? {
+        guard let fence = maintenanceFence() else { return nil }
+        return await manageDevices(fence) { [client] in
+            try await client.createDevicePairing(nameHint: nameHint, role: role, ttlSeconds: ttlSeconds)
+        }
+    }
+    private func manageDevices<T: Sendable>(_ fence: MaintenanceFence, _ operation: @escaping @MainActor () async throws -> T) async -> T? {
+        do {
+            let value = try await fence.lease.call { try await operation() }
+            guard isCurrent(fence) else { return nil }
+            devicesError = nil
+            return value
+        } catch {
+            guard isCurrent(fence) else { return nil }
+            if error as? SsyncClientError == .readOnly { markReadOnlySession() }
+            devicesError = SsyncClientError.safeMessage(error)
+            return nil
+        }
+    }
+
     public func refreshServerStats() async {
         guard let lease = gate.lease, endpointUpdate == nil else { return }
         reachabilitySeq += 1; statsSeq += 1
@@ -901,6 +987,7 @@ public final class VaultViewModel {
         gcPreview = nil; gcInspection = nil; gcBusy = false
         managedPending = []; managedPreview = nil; managedUnsupported = false
         sweepOutcome = nil; isSweeping = false; maintenanceError = nil
+        devices = nil; devicesError = nil
     }
 
     /// A `403 forbidden` was observed for this session's bearer. No-op without a live session.

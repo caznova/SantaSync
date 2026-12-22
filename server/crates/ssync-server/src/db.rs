@@ -12,6 +12,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 type Job = Box<dyn FnOnce(&mut Journal) + Send>;
 pub(crate) type Closed = oneshot::Receiver<()>;
+pub(crate) struct Committed {
+    pub bytes: u64,
+    pub head: u64,
+    pub vault: Option<([u8; 32], Vec<u8>)>,
+}
 #[derive(Clone)]
 pub(crate) struct Db {
     jobs: mpsc::Sender<Job>,
@@ -106,10 +111,44 @@ impl Db {
         self.run(|j| Ok((j.index.vault.is_some(), j.index.head(), j.index.log_bytes)))
             .await
     }
+    pub async fn has_record(&self, id: RecordId) -> Result<bool> {
+        self.run(move |j| Ok(j.index.sequence(&id).is_some())).await
+    }
     pub async fn get_vault(&self) -> Result<(String, Vec<u8>)> {
         self.run(|j| {
             let (etag, body) = j.read_vault()?;
             Ok((hex::encode(etag), body))
+        })
+        .await
+    }
+    /// Committed journal length, log head and vault header of one worker turn.
+    pub async fn committed(&self) -> Result<Committed> {
+        self.run(|j| {
+            j.check_file()?;
+            Ok(Committed {
+                bytes: j.committed(),
+                head: j.index.head(),
+                vault: match j.index.vault {
+                    Some(_) => Some(j.read_vault()?),
+                    None => None,
+                },
+            })
+        })
+        .await
+    }
+    /// `(committed length, bytes)` from `offset`, at most `max` bytes.
+    pub async fn journal_range(&self, offset: u64, max: u64) -> Result<(u64, Vec<u8>)> {
+        self.run(move |j| Ok((j.committed(), j.read_committed(offset, max)?)))
+            .await
+    }
+    /// Verify and append replicated frames; returns the unconsumed remainder.
+    pub async fn extend_verified(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
+        let head = self.head.clone();
+        self.run(move |j| {
+            let used = j.extend_verified(&bytes)?;
+            head.send_replace(j.index.head());
+            bytes.drain(..used);
+            Ok(bytes)
         })
         .await
     }

@@ -84,6 +84,7 @@ public partial class BrowserWindow : Window
 
     private void UpdateSidebarTelemetry()
     {
+        SidebarLastSync.Text = $"Last sync time: {VaultVm.LastSyncTime}";
         var st = VaultVm.Status;
         if (st != null)
         {

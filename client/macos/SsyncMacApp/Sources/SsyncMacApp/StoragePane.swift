@@ -55,6 +55,18 @@ struct StoragePane: View {
 
             Section("On Server") {
                 ServerStatsRows()
+                if let stats = vm.serverStats, let quota = stats.quotaBytes {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView(value: stats.quotaUsedFraction ?? 0)
+                            .tint((stats.quotaUsedFraction ?? 0) > 0.9 ? .red : .blue)
+                        Text("\(UserMessages.bytes(stats.usedBytes ?? 0)) of \(UserMessages.bytes(quota)) used")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+                LabeledContent("Last Sync") {
+                    Text(lastSyncText).monospacedDigit()
+                }
             }
 
             if vm.isReadOnly {
@@ -230,6 +242,11 @@ struct StoragePane: View {
             return base + " The helper currently enforces \(UserMessages.bytes(enforced))."
         }
         return base
+    }
+
+    private var lastSyncText: String {
+        guard let date = vm.status?.lastSync else { return "Never" }
+        return date.formatted(date: .abbreviated, time: .shortened)
     }
 
     private func row(_ title: String, _ bytes: UInt64) -> some View {

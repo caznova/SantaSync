@@ -195,6 +195,7 @@ async fn named_credentials_drive_checkpoint_and_gc_authorization() {
         enable_gc_sweep: false,
         managed_store: false,
         gc_operators: Some(Tokens::load(Some(operators.as_path()), None).unwrap()),
+        ..Default::default()
     };
     let policy = as_named(
         dir.path(),

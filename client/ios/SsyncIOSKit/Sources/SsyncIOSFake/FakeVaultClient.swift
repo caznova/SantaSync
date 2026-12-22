@@ -83,6 +83,7 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
     private var sessionKey: Data?
     private var configured: (url: String, token: String, deviceName: String)?
     private var sequence: UInt64 = 1
+    private var lastSyncMs: Int64?
     private var nextID: Int = 1
     private var transferLimits: (upload: UInt64, download: UInt64) = (0, 0)
     private var cacheBytes: UInt64 = 0
@@ -152,6 +153,13 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
         public var diskWarning: Bool? = false
         public var lastScrubMs: Int64? = 1_700_000_000_000
         public var scrubCorruptCount: UInt64? = 0
+        public var quotaBytes: UInt64?
+        public var usedBytes: UInt64?
+        public var devices = [
+            VaultDevice(id: "device-current", name: "iPhone", isCurrent: true),
+            VaultDevice(id: "device-laptop", name: "Laptop", role: "ro", lastSyncAtMs: 1_700_000_000_000),
+        ]
+        public var pairingCode: String? = "FAKE-CODE"
         public var checkpointTrust = false
         public var firstSyncCheckpointTrust: Bool?
         public var joinablePassword: String?
@@ -180,6 +188,11 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
     public var diskWarning: Bool? { get { knob(\.diskWarning) } set { setKnob(\.diskWarning, newValue) } }
     public var lastScrubMs: Int64? { get { knob(\.lastScrubMs) } set { setKnob(\.lastScrubMs, newValue) } }
     public var scrubCorruptCount: UInt64? { get { knob(\.scrubCorruptCount) } set { setKnob(\.scrubCorruptCount, newValue) } }
+    public var quotaBytes: UInt64? { get { knob(\.quotaBytes) } set { setKnob(\.quotaBytes, newValue) } }
+    public var usedBytes: UInt64? { get { knob(\.usedBytes) } set { setKnob(\.usedBytes, newValue) } }
+    public var registeredDevices: [VaultDevice] { get { knob(\.devices) } set { setKnob(\.devices, newValue) } }
+    /// The one code `joinWithPairingURI` accepts; spent by a successful claim.
+    public var pairingCode: String? { get { knob(\.pairingCode) } set { setKnob(\.pairingCode, newValue) } }
     /// Session-only checkpoint trust (reset by lock/reset; never persisted).
     public var checkpointTrustValue: Bool { get { knob(\.checkpointTrust) } set { setKnob(\.checkpointTrust, newValue) } }
     /// Checkpoint consent observed by the first successful sync (end-to-end UI test inspection).
@@ -345,7 +358,8 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
         try await withSession { ServerInfo(protocolVersion: 1, serverVersion: "fake-1.0", vaultInitialized: true,
             blobCount: UInt64(contents.count), blobBytes: contents.values.reduce(0) { $0 + UInt64($1.count) }, logHead: sequence, logBytes: sequence * 128,
             diskFreeBytes: knobs.diskFreeBytes, diskTotalBytes: knobs.diskTotalBytes, diskWarning: knobs.diskWarning,
-            lastScrubMs: knobs.lastScrubMs, scrubCorruptCount: knobs.scrubCorruptCount) }
+            lastScrubMs: knobs.lastScrubMs, scrubCorruptCount: knobs.scrubCorruptCount,
+            quotaBytes: knobs.quotaBytes, usedBytes: knobs.usedBytes) }
     }
 
     public func createVault(url: String, token: String, deviceName: String, password: String) async throws -> SecretBytes {
@@ -388,6 +402,48 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
         // Mirrors RealVaultClient: consent never survives an attempted endpoint change.
         defer { lock.withLock { knobs.checkpointTrust = false } }
         try await withSession { configured = (url, token, deviceName) }
+    }
+
+    // MARK: Device pairing
+
+    public func createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt32) async throws -> VaultPairingCode {
+        try requireWritable()
+        return try await withSession {
+            guard ["rw", "ro"].contains(role), (60...900).contains(ttlSeconds) else { throw SsyncClientError.invalidArgument }
+            knobs.pairingCode = "FAKE-CODE"
+            // Finder-like pattern, not a scannable symbol.
+            return VaultPairingCode(uri: "ssync://pair?u=https%3A%2F%2Fdemo.ssync.test&c=FAKE-CODE", role: role,
+                                    expiresAtMs: Int64(Date().timeIntervalSince1970 * 1000) + Int64(ttlSeconds) * 1000,
+                                    width: 21, modules: (0..<441).map { ($0 / 21 + $0 % 21) % 2 == 0 })
+        }
+    }
+
+    public func joinWithPairingURI(pairingURI: String, deviceName: String) async throws -> VaultPairedConnection {
+        lock.withLock { authRequests.append("pair") }
+        await pause()
+        if let error = takeError() { throw error }
+        guard let server = PairingLink.serverURL(pairingURI) else { throw SsyncClientError.invalidArgument }
+        return try lock.withLock {
+            guard vaultState == .notConfigured else { throw SsyncClientError.alreadyInitialized }
+            guard let code = knobs.pairingCode, pairingURI.hasSuffix("c=" + code) else { throw SsyncClientError.notFound }
+            knobs.pairingCode = nil
+            if password == nil { password = knobs.joinablePassword }
+            if recoveryKey == nil { recoveryKey = "FAKE-RECOVERY-KEY-0000-1111-2222-3333" }
+            return VaultPairedConnection(serverURL: server, deviceName: deviceName, role: "rw", token: "fake-device-token")
+        }
+    }
+
+    public func listDevices() async throws -> [VaultDevice] {
+        try await withSession { knobs.devices }
+    }
+
+    public func revokeDevice(deviceId: String) async throws {
+        try requireWritable()
+        try await withSession {
+            guard let index = knobs.devices.firstIndex(where: { $0.id == deviceId }) else { throw SsyncClientError.notFound }
+            guard knobs.devices[index].canRevoke else { throw SsyncClientError.conflict }
+            knobs.devices.remove(at: index)
+        }
     }
 
     // MARK: Session
@@ -465,7 +521,7 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
             password = nil
             recoveryKey = nil
             sessionKey = nil
-            configured = nil
+            configured = nil; lastSyncMs = nil
             transferJobs.removeAll(); nextJobID = 1
             activeFolderID = nil; transferPolicy = .unrestricted; networkClass = .unknown
         }
@@ -498,8 +554,13 @@ public class FakeVaultClient: VaultClient, @unchecked Sendable {
     public func syncNow() async throws -> SyncResult {
         return try await withSession {
             if knobs.firstSyncCheckpointTrust == nil { knobs.firstSyncCheckpointTrust = knobs.checkpointTrust }
+            lastSyncMs = Int64(Date().timeIntervalSince1970 * 1000)
             return SyncResult(headSeq: sequence, appliedRecords: 0, rejectedRecords: 0, changed: false)
         }
+    }
+
+    public func lastSyncAtMs() async throws -> Int64? {
+        try await withSession { lastSyncMs }
     }
 
     public func waitForChanges(timeoutS: UInt32) async throws -> Bool {

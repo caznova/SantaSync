@@ -39,6 +39,13 @@ The storage backend lives in the sibling [`../server/`](../server/) workspace. T
 - **Shared Encrypted Trash (`/.ssync-trash`):** Soft-delete moves files and directory trees into a synchronized vault Trash across CLI, macOS, Windows, iOS, and Android, preserving original parent metadata for one-click restore alongside selective purge and `Empty Trash`.
 - **Configurable Version History (`1–50`, default `5`):** Browse historical revisions of any file, preview or export an older snapshot without changing the live version, or promote any historical revision back to live **Head** — including browsing and restoring permanently deleted / Empty-Trashed files from append-only journal history prior to server GC sweeps.
 
+### 7. Folder Sync, Devices, Quota & Android Files Integration
+- **Two-Way Folder Sync (macOS, Windows, CLI):** Three-way reconciliation between a local folder and a vault folder, with gitignore-like exclusions in `<folder>/.ssyncignore`. Desktop apps run it on demand or on a schedule.
+- **QR Device Pairing (macOS, Windows, iOS, Android):** Enroll a new device with a single-use pairing code (QR code or pasted link) and then unlock with the vault password or recovery key. The server issues a per-device token; the pairing code carries no vault key.
+- **Connected Devices & Revocation:** List paired devices with their **Last Sync Time** and revoke any device's token (requires a read-write credential). Revocation blocks server access; it does not erase data already on that device.
+- **Per-Vault Quota:** Apps show used space against the server-enforced vault quota; uploads over quota are refused with `507`.
+- **Android SAF `DocumentsProvider`:** While unlocked, the vault appears in the system Files app and document pickers, with browse, search, thumbnails, read, create, write, rename, move and delete (to Trash).
+
 ---
 
 ## Native Client Platforms

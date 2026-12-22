@@ -164,6 +164,19 @@ final class MockTransport: DaemonTransport, @unchecked Sendable {
         case .restoreNodeVersion(let id, _): node(id)
         case .readNodeVersionPreview:
             #"{"data_b64":"\#(Data("v1".utf8).base64EncodedString())","size":2,"mime":"text/plain","truncated":false}"#
+        case .createDevicePairing:
+            #"{"uri":"ssync://pair?u=https%3A%2F%2Fs.example&c=AB12","pairing_id":"p1","pairing_code":"AB12","expires_at_ms":1700000060000,"role":"rw","width":2,"modules":[true,false,false,true]}"#
+        case .joinWithPairingUri:
+            #"{"server_url":"https://s.example","device_id":"d1","device_name":"Mac","role":"rw","created_at_ms":1700000000000}"#
+        case .listDevices:
+            #"{"devices":[{"device_id":"d1","name":"Mac","role":"rw","created_at_ms":1700000000000,"last_sync_at_ms":1700000001000,"is_current":true,"revocable":false},{"device_id":"d2","name":"Phone","role":"ro","created_at_ms":null,"last_sync_at_ms":null,"is_current":false,"revocable":true}]}"#
+        case .revokeDevice: #"{"ok":true}"#
+        case .listSyncFolders:
+            #"{"folders":[{"id":"f1","local_path":"/Users/me/Docs","remote_path":"/Docs","two_way":true,"interval_secs":900,"enabled":true,"last_sync_at_ms":1700000002000,"last_status":"ok","last_error":null}]}"#
+        case .upsertSyncFolder(let id, _, _, _, _, _): #"{"ok":true,"id":"\#(id)"}"#
+        case .removeSyncFolder, .setSyncFolderEnabled: #"{"ok":true}"#
+        case .runSyncFolder:
+            #"{"uploaded_added":1,"uploaded_edited":2,"downloaded_added":3,"downloaded_edited":4,"local_deleted":0,"remote_trashed":1,"conflicts_preserved":0,"unchanged":9}"#
         case .exportNodeVersion: #"{"ok":true}"#
         }
     }

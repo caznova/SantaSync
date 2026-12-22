@@ -445,4 +445,30 @@
     <string name="version_limit_decrease">Decrease version limit</string>
     <string name="version_limit_increase">Increase version limit</string>
     <string name="storage_open_trash">Open Trash &amp; Deleted History (%1$d in Trash)</string>
+
+    <!-- Device pairing, connected devices, last sync, server quota -->
+    <string name="setup_mode_pair">Pair with Link / QR</string>
+    <string name="setup_pair_help">Paste the ssync://pair link another device of this vault shows. You will only need the vault password.</string>
+    <string name="setup_pair_link">Pairing link</string>
+    <string name="setup_pair_link_bad">This is not an sSync pairing link</string>
+    <string name="setup_pair_server">Connects to: %1$s</string>
+    <string name="setup_pair_continue">Continue</string>
+    <string name="setup_pair_scan">Scan QR code</string>
+    <string name="setup_pair_paste">Paste link</string>
+    <string name="setup_pair_clipboard_empty">No pairing link on the clipboard</string>
+    <string name="devices_title">Connected devices</string>
+    <string name="devices_note">Every device has its own token. Revoking a device signs it out.</string>
+    <string name="device_this">This device</string>
+    <string name="device_revoke">Revoke</string>
+    <string name="device_revoke_title">Revoke %1$s?</string>
+    <string name="device_revoke_message">The device will lose access to this vault. To use it again, pair it again.</string>
+    <string name="device_pair_new">Pair new device</string>
+    <string name="device_pair_title">Pair a new device</string>
+    <string name="device_pair_expires">This code expires %1$s</string>
+    <string name="device_pair_copy">Copy pairing link</string>
+    <string name="device_pair_copied">Pairing link copied</string>
+    <string name="device_pair_qr_description">Pairing QR code. To share it as text, use Copy pairing link.</string>
+    <string name="last_sync">Last sync</string>
+    <string name="server_quota">%1$s of %2$s used</string>
+    <string name="storage_saf_note">While the vault is unlocked, sSync also appears in the Android Files app.</string>
 </resources>

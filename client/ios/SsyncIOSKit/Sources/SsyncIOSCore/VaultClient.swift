@@ -116,6 +116,14 @@ public protocol VaultClient: Sendable {
     func configure(url: String, token: String, deviceName: String) async throws
     func updateConnection(url: String, token: String, deviceName: String) async throws
 
+    // Device pairing. Everything except the claim requires an unlocked session.
+    func createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt32) async throws -> VaultPairingCode
+    /// Spends the single-use code for this device's own token. Only allowed while no vault is
+    /// configured; pass the result to `configure`, then unlock with the password or recovery key.
+    func joinWithPairingURI(pairingURI: String, deviceName: String) async throws -> VaultPairedConnection
+    func listDevices() async throws -> [VaultDevice]
+    func revokeDevice(deviceId: String) async throws
+
     // Session
     func state() async -> VaultState
     func unlockWithPassword(password: String) async throws
@@ -130,6 +138,8 @@ public protocol VaultClient: Sendable {
 
     // Sync
     func syncNow() async throws -> SyncResult
+    /// Last successful sync of this device; nil before the first one.
+    func lastSyncAtMs() async throws -> Int64?
     func waitForChanges(timeoutS: UInt32) async throws -> Bool
 
     // Browsing

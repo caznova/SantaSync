@@ -35,6 +35,8 @@ pub(crate) enum Error {
     },
     /// In-flight mutation-body budget exhausted.
     UploadBusy,
+    /// The vault's logical quota would be exceeded.
+    InsufficientStorage,
     /// Mutation-body receive wall clock exceeded (limits enabled).
     RequestTimeout,
     HashMismatch,
@@ -74,6 +76,7 @@ impl IntoResponse for Error {
             Self::JournalFenced(offset) => Some(format!(
                 "journal at offset {offset} is damaged; stop and check the service"
             )),
+            Self::InsufficientStorage => Some("quota".to_owned()),
             Self::Internal => Some("internal worker or storage invariant failure".to_owned()),
             _ => None,
         };
@@ -140,6 +143,11 @@ impl IntoResponse for Error {
                 S::INSUFFICIENT_STORAGE,
                 "insufficient_storage",
                 "Storage full",
+            ),
+            Self::InsufficientStorage => (
+                S::INSUFFICIENT_STORAGE,
+                "insufficient_storage",
+                "Vault quota exceeded",
             ),
             Self::Envelope(status, code, msg) => (status, code, msg),
             Self::BlobMark(_)

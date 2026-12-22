@@ -22,6 +22,8 @@ internal class FakeVault(
         const val SERVER_TOKEN = "demo-token"
         const val CHUNK = 65536
         const val BIG_FOLDER = "Big folder"
+        const val CURRENT_DEVICE_ID = "this-device"
+        private const val FAKE_QR_WIDTH = 25
         val SESSION_KEY = ByteArray(32) { (it * 7 + 3).toByte() }
         private const val BASE_TIME = 1_700_000_000_000L
         private const val DAY = 86_400_000L
@@ -94,6 +96,12 @@ internal class FakeVault(
     private val pinned = LinkedHashSet<String>()
     private val chunks = HashMap<String, HashMap<Int, Long>>()
     private val thumbsFetched = HashSet<String>()
+    private val devices = LinkedHashMap<String, RegisteredDevice>()
+    private val deviceTokens = HashSet<String>()
+    private var serverUrl = ""
+    private var nextPairing = 1
+    private var nextDevice = 1
+    private var lastSyncAt: Long? = null
     private var tick = 0L
     private var generation = 0L
     private var syncs = 0L
@@ -227,9 +235,12 @@ internal class FakeVault(
     override fun configure(url: String, token: String, device_name: String) = synchronized(lock) {
         enter("configure", false)
         if (device_name.isBlank()) throw SsyncError.InvalidArgument("device name")
-        if (token != SERVER_TOKEN) throw SsyncError.Unauthorized()
+        if (token != SERVER_TOKEN && token !in deviceTokens) throw SsyncError.Unauthorized()
         dataDir.mkdirs()
         File(dataDir, "fake-configured").writeText(url)
+        serverUrl = url
+        devices.clear()
+        devices[CURRENT_DEVICE_ID] = RegisteredDevice(CURRENT_DEVICE_ID, device_name, "rw", is_current = true, revocable = true)
         if (state == VaultState.NotConfigured) state = VaultState.Locked
     }
 
@@ -271,11 +282,15 @@ internal class FakeVault(
         fakeVersionHistory.clear()
         activeRecoveryKey = RECOVERY_KEY
         rotatedRecoveryCount = 0
+        devices.clear()
+        deviceTokens.clear()
+        lastSyncAt = null
     }
 
     override fun sync_now(): SyncResult = synchronized(lock) {
         enter("sync_now")
         syncs++
+        lastSyncAt = System.currentTimeMillis()
         SyncResult(100u + syncs.toULong(), 0u, 0u, false)
     }
 
@@ -668,6 +683,9 @@ internal class FakeVault(
         activeRecoveryKey
     }
 
+    @Volatile var server_quota_bytes: ULong? = null
+    @Volatile var server_used_bytes: ULong? = null
+
     override fun serverStats(): ServerStats = synchronized(lock) {
         enter("server_stats", unlocked = false)
         if (state == VaultState.NotConfigured) throw SsyncError.NotConfigured()
@@ -679,7 +697,60 @@ internal class FakeVault(
             blobs.toULong(), blobBytes.toULong(), syncs.toULong(), (blobBytes / 4).toULong(),
             disk_free_bytes = freeBytes().toULong(), disk_total_bytes = 64uL * GIB.toULong(),
             disk_warning = false, last_scrub_ms = BASE_TIME, scrub_corrupt_count = 0uL,
+            quota_bytes = server_quota_bytes, used_bytes = server_used_bytes,
         )
+    }
+
+    // ---- devices & pairing: `ssync://pair?u=<server url>&c=<one-time code>` ----
+    /** A second device for tests and the demo; `last_sync_at_ms` of the current device tracks [lastSyncAt]. */
+    fun addDevice(name: String, role: String = "ro", revocable: Boolean = true, lastSyncAtMs: Long? = null): RegisteredDevice {
+        val d = RegisteredDevice("device-${nextDevice++}", name, role, last_sync_at_ms = lastSyncAtMs?.toULong(), revocable = revocable)
+        synchronized(lock) { devices[d.device_id] = d }
+        return d
+    }
+
+    override fun lastSyncAtMs(): Long? = synchronized(lock) { enter("last_sync_at_ms"); lastSyncAt }
+
+    override fun createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt): QrCodeData = synchronized(lock) {
+        enter("create_device_pairing")
+        if (role != "rw" && role != "ro") throw SsyncError.InvalidArgument("pairing role must be rw or ro")
+        if (ttlSeconds !in 60u..900u) throw SsyncError.InvalidArgument("pairing ttl must be within 60..=900 seconds")
+        val code = "FAKE-PAIR-${nextPairing++}"
+        QrCodeData(
+            "ssync://pair?u=${java.net.URLEncoder.encode(serverUrl, "UTF-8")}&c=$code",
+            "pairing-$code", code, System.currentTimeMillis() + ttlSeconds.toLong() * 1000L, role, FAKE_QR_WIDTH.toUInt(),
+            // ponytail: finder patterns plus code-derived noise, not a scannable code. The real encoder is native.
+            List(FAKE_QR_WIDTH * FAKE_QR_WIDTH) { i ->
+                val x = i % FAKE_QR_WIDTH
+                val y = i / FAKE_QR_WIDTH
+                fun finder(fx: Int, fy: Int) = x in fx..fx + 6 && y in fy..fy + 6 &&
+                    (x == fx || x == fx + 6 || y == fy || y == fy + 6 || x in fx + 2..fx + 4 && y in fy + 2..fy + 4)
+                finder(0, 0) || finder(FAKE_QR_WIDTH - 7, 0) || finder(0, FAKE_QR_WIDTH - 7) ||
+                    (((code.hashCode() * (i + 1)) * 2654435761L) and 4L) == 4L
+            },
+        )
+    }
+
+    override fun joinWithPairingUri(pairingUri: String, deviceName: String): ClaimedDeviceCredentials = synchronized(lock) {
+        enter("join_with_pairing_uri", unlocked = false)
+        val (url, code) = parsePairingUri(pairingUri) ?: throw SsyncError.InvalidArgument("invalid pairing uri")
+        if (deviceName.isBlank() || deviceName.length > 64) throw SsyncError.InvalidArgument("device name must be 1..=64 characters")
+        val deviceId = "device-${nextDevice++}"
+        val token = "device-token-$deviceId"
+        deviceTokens += token
+        configure(url, token, deviceName)
+        ClaimedDeviceCredentials(url, deviceId, deviceName, "rw", token, System.currentTimeMillis())
+    }
+
+    override fun listDevices(): List<RegisteredDevice> = synchronized(lock) {
+        enter("list_devices")
+        devices.values.map { if (it.is_current) it.copy(last_sync_at_ms = lastSyncAt?.toULong()) else it }
+    }
+
+    override fun revokeDevice(deviceId: String) = synchronized(lock) {
+        enter("revoke_device")
+        if (devices.remove(deviceId) == null) throw SsyncError.NotFound()
+        Unit
     }
 
     private fun freeBytes(): Long {

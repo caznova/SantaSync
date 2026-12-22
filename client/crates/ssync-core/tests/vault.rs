@@ -181,6 +181,8 @@ mod content;
 mod core24;
 #[path = "cases/core26.rs"]
 mod core26;
+#[path = "cases/devices.rs"]
+mod devices;
 #[path = "cases/equivalence.rs"]
 mod equivalence;
 #[path = "cases/export_queue.rs"]
@@ -195,6 +197,8 @@ mod http;
 mod index;
 #[path = "cases/inventory_scale.rs"]
 mod inventory_scale;
+#[path = "cases/legacy_store.rs"]
+mod legacy_store;
 #[path = "cases/managed.rs"]
 mod managed;
 #[path = "cases/parity.rs"]
@@ -237,6 +241,8 @@ mod scale;
 mod tap;
 #[path = "cases/transfer_queue.rs"]
 mod transfer_queue;
+#[path = "cases/two_way.rs"]
+mod two_way;
 #[path = "cases/v2_move.rs"]
 mod v2_move;
 #[path = "cases/wave10.rs"]

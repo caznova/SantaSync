@@ -943,10 +943,7 @@ mod tests {
         let pins_dir = ensure_child(&root, PINS_DIR).unwrap();
         let err = ManagedPins::open_from_entries(
             pins_dir,
-            vec![Err(io::Error::new(
-                io::ErrorKind::Other,
-                "injected readdir failure",
-            ))],
+            vec![Err(io::Error::other("injected readdir failure"))],
         )
         .err()
         .expect("readdir error must fail ManagedPins open closed");
@@ -955,10 +952,7 @@ mod tests {
         let restores_dir = ensure_child(&root, RESTORES_DIR).unwrap();
         let err = ManagedRestores::open_from_entries(
             restores_dir,
-            vec![Err(io::Error::new(
-                io::ErrorKind::Other,
-                "injected readdir failure",
-            ))],
+            vec![Err(io::Error::other("injected readdir failure"))],
         )
         .err()
         .expect("readdir error must fail ManagedRestores open closed");

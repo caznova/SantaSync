@@ -1,5 +1,6 @@
 import SwiftUI
 import SsyncIOSCore
+import UniformTypeIdentifiers
 
 struct StorageSettingsView: View {
     let container: AppContainer
@@ -7,6 +8,8 @@ struct StorageSettingsView: View {
     @State private var showRotateRecoveryKey = false
     @State private var showConnection = false
     @State private var showForget = false
+    @State private var showPairing = false
+    @State private var revoking: VaultDevice?
     private var vault: VaultViewModel { container.vault }
     @State private var reserve: UInt64
     @State private var upload: UInt64
@@ -45,6 +48,7 @@ struct StorageSettingsView: View {
                 hostInstances
                 versionHistorySection
                 device
+                connectedDevices
                 serverStats
                 if let features = vault.maintenanceFeatures {
                     StorageMaintenance(vault: vault, features: features)
@@ -60,9 +64,11 @@ struct StorageSettingsView: View {
                 await container.browser.refreshVersionHistoryLimit()
                 await container.browser.refreshStorageStats()
                 if !Task.isCancelled { await container.vault.refreshServerStats() }
+                if !Task.isCancelled { await vault.refreshDevices() }
             }
             .sheet(isPresented: $showChangePassword) { ChangePasswordSheet(container: container) }
             .sheet(isPresented: $showRotateRecoveryKey) { RotateRecoveryKeySheet(container: container) }
+            .sheet(isPresented: $showPairing) { PairDeviceSheet(container: container) }
             .sheet(isPresented: $showConnection) { UpdateConnectionSheet(container: container) }
             .confirmationDialog("Forget Local Vault?", isPresented: $showForget, titleVisibility: .visible) {
                 Button("Forget Local Vault", role: .destructive) { Task { await container.forgetActiveHostInstance() } }.accessibilityIdentifier("dialog.reset.confirm")
@@ -70,9 +76,48 @@ struct StorageSettingsView: View {
             } message: { Text("This removes the encrypted index, cached files, and saved session from this device. The server vault is not deleted.") }
         }
     }
+    private var connectedDevices: some View {
+        Section("Connected Devices") {
+            if let error = vault.devicesError {
+                if vault.devices == nil, error == SsyncClientError.notFound.message {
+                    Text("devices.unsupported").foregroundStyle(.secondary) // Server without device routes.
+                } else { Text(verbatim: VaultMessage.localized(error)).foregroundStyle(.red) }
+            }
+            ForEach(vault.devices ?? []) { device in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: device.name)
+                        if device.isCurrent { Text("This Device").font(.caption.bold()).foregroundStyle(.tint) }
+                        Text(device.isReadOnly ? "Read Only" : "Read & Write").font(.caption).foregroundStyle(.secondary)
+                        Text("Last sync: \(device.lastSyncAtMs.map(dateLabel) ?? String(localized: "Never"))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.accessibilityElement(children: .combine)
+                    Spacer()
+                    if device.canRevoke {
+                        Button("Revoke", role: .destructive) { revoking = device }.buttonStyle(.borderless)
+                            .disabled(vault.isReadOnlySession)
+                            .accessibilityLabel(Text("Revoke \(device.name)")).accessibilityIdentifier("settings.device.revoke")
+                    }
+                }
+            }
+            Button("Pair New Device…") { showPairing = true }
+                .disabled(vault.isReadOnlySession).accessibilityIdentifier("settings.pairDevice")
+        }
+        .alert("Revoke this device?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }), presenting: revoking) { device in
+            Button("Revoke", role: .destructive) { Task { await vault.revokeDevice(device) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { device in Text("devices.revoke.message \(device.name)") }
+        .onChange(of: vault.lockGeneration) { _, _ in revoking = nil }
+    }
     private var serverStats: some View {
         Section("On Server") {
             if let s = container.vault.serverStats {
+                if let quota = s.quota {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView(value: quota.fraction).tint(quota.fraction >= 1 ? .red : nil).accessibilityHidden(true)
+                        Text("\(byteLabel(quota.used)) of \(byteLabel(quota.limit)) used").font(.footnote)
+                    }.accessibilityElement(children: .combine).accessibilityIdentifier("settings.quota")
+                }
                 LabeledContent("Vault bytes", value: byteLabel(s.blobBytes))
                 LabeledContent("Blobs", value: s.blobCount.formatted())
                 LabeledContent("Log head", value: s.logHead.formatted())
@@ -100,6 +145,8 @@ struct StorageSettingsView: View {
     private var device: some View {
         let s = container.browser.storageStats ?? StorageStats()
         return Section("On This Device") {
+            LabeledContent("Last Sync", value: vault.lastSyncAtMs.map(dateLabel) ?? String(localized: "Never"))
+                .accessibilityIdentifier("settings.lastSync")
             HStack {
                 Text("Total").accessibilityIdentifier("settings.storageStats.files"); Spacer()
                 Text(byteLabel(s.totalBytes)).accessibilityIdentifier("settings.storageStats.bytes")
@@ -765,6 +812,97 @@ struct RotateRecoveryKeySheet: View {
                 dismiss()
             }
         }
+    }
+}
+
+struct PairDeviceSheet: View {
+    let container: AppContainer
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var name = ""
+    @State private var role = "rw"
+    @State private var code: VaultPairingCode?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let code { pairing(code) } else {
+                    Section {
+                        TextField("Device name (optional)", text: $name)
+                        Picker("Access", selection: $role) {
+                            Text("Read & Write").tag("rw"); Text("Read Only").tag("ro")
+                        }
+                        Button("Create Pairing Code", action: create).disabled(busy)
+                            .accessibilityIdentifier("pairDevice.create")
+                    } footer: { Text("devices.pair.note") }
+                }
+                if let error = container.vault.devicesError { Text(verbatim: VaultMessage.localized(error)).foregroundStyle(.red) }
+            }
+            .navigationTitle("Pair New Device").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { code = nil; dismiss() } }
+        .onReceive(NotificationCenter.default.publisher(for: AppContainer.didWipe, object: container)) { _ in code = nil; dismiss() }
+        .onDisappear { code = nil; Task { await container.vault.refreshDevices() } }
+    }
+
+    private func pairing(_ code: VaultPairingCode) -> some View {
+        let expiry = Date(timeIntervalSince1970: Double(code.expiresAtMs) / 1000)
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            VStack(spacing: 16) {
+                if context.date < expiry {
+                    QRCodeView(width: code.width, modules: code.modules)
+                        .frame(maxWidth: 280).privacySensitive().accessibilityIdentifier("pairDevice.qr")
+                    HStack(spacing: 4) {
+                        Text("Expires in")
+                        Text(timerInterval: context.date...expiry, countsDown: true).monospacedDigit()
+                    }.font(.footnote).foregroundStyle(.secondary)
+                    Button("Copy Pairing Link") {
+                        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: code.uri]], options: [.expirationDate: expiry])
+                    }.accessibilityIdentifier("pairDevice.copy")
+                } else {
+                    Text("This pairing code has expired.")
+                    Button("Create Pairing Code", action: create).disabled(busy)
+                }
+            }.frame(maxWidth: .infinity).buttonStyle(.borderless)
+        }
+    }
+
+    private func create() {
+        let hint = name.trimmingCharacters(in: .whitespacesAndNewlines), generation = container.vault.lockGeneration
+        busy = true
+        Task {
+            defer { busy = false }
+            let result = await container.vault.createDevicePairing(nameHint: hint.isEmpty ? nil : hint, role: role)
+            if generation == container.vault.lockGeneration, scenePhase != .background { code = result }
+        }
+    }
+}
+
+/// Draws the QR modules on whole device pixels inside the mandatory 4-module white quiet zone.
+private struct QRCodeView: View {
+    let width: Int
+    let modules: [Bool]
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+            guard width > 0, modules.count == width * width else { return }
+            let side = min(size.width, size.height) * displayScale
+            let module = (side / CGFloat(width + 8)).rounded(.down)
+            let origin = ((side - module * CGFloat(width)) / 2).rounded(.down)
+            var path = Path()
+            for (index, dark) in modules.enumerated() where dark {
+                path.addRect(CGRect(x: (origin + CGFloat(index % width) * module) / displayScale,
+                                    y: (origin + CGFloat(index / width) * module) / displayScale,
+                                    width: module / displayScale, height: module / displayScale))
+            }
+            context.fill(path, with: .color(.black), style: FillStyle(antialiased: false))
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityElement().accessibilityLabel("Pairing QR code").accessibilityAddTraits(.isImage)
     }
 }
 

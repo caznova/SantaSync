@@ -111,7 +111,8 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
                   private val passwordOnly: () -> Unit = {}, private val beforeReset: (abandonUnresolved: Boolean) -> Unit = {},
                   private val resetFinished: () -> Unit = {},
                   private val pendingForget: () -> (() -> Unit)? = { null },
-                  private val cleanupVault: SsyncVault = vault) {
+                  private val cleanupVault: SsyncVault = vault,
+                  private val onStateChanged: () -> Unit = {}) {
     // Same lifetime as the application's gate. An accepted command outlives its window;
     // its captured epoch/readers still decide whether it may act on the installation.
     internal val commands = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
@@ -144,9 +145,9 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
                 if (it == VaultState.Unlocked && state.value != VaultState.Unlocked) {
                     onUnlock()
                     publishUnlocked()
-                } else state.value = it
+                } else publishState(it)
             }
-        } catch (e: SsyncError) { state.value = VaultState.Locked; failure.value = e; throw e }
+        } catch (e: SsyncError) { publishState(VaultState.Locked); failure.value = e; throw e }
     }
 
     @Synchronized internal fun retryApproved(window: Long) = fromWindow(window) {
@@ -286,6 +287,9 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
     /** Session key for biometric enrollment; the caller must erase it. */
     @Synchronized fun exportSessionKey(): ByteArray = vault.export_session_key()
 
+    @Synchronized internal fun canReturnToDocuments(owner: Installation): Boolean =
+        owner.current && state.value == VaultState.Unlocked && !suppressRestore
+
     /** After a successful password or recovery key unlock. */
     @Synchronized fun remember() {
         val key = vault.export_session_key()
@@ -309,7 +313,7 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
             throw SsyncError.SessionEraseFailed()
         } finally {
             try { vault.lock() } finally {
-                state.value = VaultState.Locked
+                publishState(VaultState.Locked)
                 onLock()
             }
         }
@@ -323,7 +327,13 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
 
     private fun publishUnlocked() {
         idleDeadline.reset(SystemClock.elapsedRealtime())
-        state.value = VaultState.Unlocked
+        publishState(VaultState.Unlocked)
+    }
+
+    private fun publishState(next: VaultState) {
+        val changed = state.value != next
+        state.value = next
+        if (changed) onStateChanged()
     }
 
     @Synchronized internal fun lockIfIdle(ticket: Long) {
@@ -341,7 +351,7 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
         try { resetApproved(cleanup) } catch (_: SsyncError) {
             // The journal, not whatever notifications are visible now, is the approval.
             retryForget.value = try { pendingForget() != null } catch (_: SsyncError) { true }
-            if (retryForget.value) state.value = VaultState.Locked
+            if (retryForget.value) publishState(VaultState.Locked)
         }
         return true
     }
@@ -354,7 +364,7 @@ class SessionGate(private val vault: SsyncVault, private val keys: SessionKeySto
         try {
             try { onReset() } finally { cleanup() }
             resetFinished()
-        } finally { state.value = VaultState.NotConfigured }
+        } finally { publishState(VaultState.NotConfigured) }
         retryForget.value = false
         failure.value = null
     }

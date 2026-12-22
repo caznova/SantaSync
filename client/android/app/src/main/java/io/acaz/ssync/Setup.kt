@@ -74,15 +74,30 @@ class SetupViewModel(
                 _ui.update { it.copy(busy = false, notInitialized = local) }
                 return
             }
-            vaultCall {
-                vault.configure(url.trim(), token.trim(), deviceName.trim())
-                gate.fromWindow(window) { gate.resolve() }
-            }
-            _ui.update { it.copy(busy = false, step = SetupStep.Unlock) }
+            attached { vault.configure(url.trim(), token.trim(), deviceName) }
         } catch (e: SsyncError) {
             val error = e.forPage()
             _ui.update { it.copy(busy = false, error = error) }
         }
+    }
+
+    /** Pair with link: claim the one-time code for this device's own token, then only the password is asked. */
+    suspend fun joinWithPairingUri(pairingUri: String, deviceName: String) {
+        _ui.update { it.copy(busy = true, error = null, notInitialized = false) }
+        try { attached { vault.joinWithPairingUri(pairingUri.trim(), deviceName.trim()) } }
+        catch (e: SsyncError) {
+            val error = e.forPage()
+            _ui.update { it.copy(busy = false, error = error) }
+        }
+    }
+
+    /** The vault is attached to a server: resolve the session and move on to the password. */
+    private suspend fun attached(attach: () -> Unit) {
+        vaultCall {
+            attach()
+            gate.fromWindow(window) { gate.resolve() }
+        }
+        _ui.update { it.copy(busy = false, step = SetupStep.Unlock) }
     }
 
     suspend fun unlock(secret: String, recovery: Boolean, autoRoute: Boolean = true) {

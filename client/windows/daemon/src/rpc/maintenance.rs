@@ -254,7 +254,8 @@ impl Daemon {
         let mut out = json!({"protocol":s.protocol,"server_version":s.server_version,"vault_initialized":s.vault_initialized,
             "blob_count":s.blob_count,"blob_bytes":s.blob_bytes,"log_head":s.log_head,"log_bytes":s.log_bytes,
             "disk_free_bytes":s.disk_free_bytes,"disk_total_bytes":s.disk_total_bytes,"disk_warning":s.disk_warning,
-            "last_scrub_ms":s.last_scrub_ms,"scrub_corrupt_count":s.scrub_corrupt_count});
+            "last_scrub_ms":s.last_scrub_ms,"scrub_corrupt_count":s.scrub_corrupt_count,
+             "quota_bytes":s.quota_bytes,"used_bytes":s.used_bytes});
         if let Some(waiting) = s.waiting_polls {
             out["waiting_polls"] = json!(waiting);
         }

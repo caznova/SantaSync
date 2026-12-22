@@ -6,7 +6,7 @@ use ssync_net::{HttpRemote, RateLimitRetry, RetryRemote, TransportInterrupt};
 use std::io::Write;
 use std::{
     env, fs, io,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -188,6 +188,22 @@ impl Settings {
         let remote = self.build_remote(stop.clone())?;
         Ok((remote, stop))
     }
+}
+
+/// Write a claimed device token into the private state directory (0600, nofollow).
+pub fn write_token(dir: &Path, token: &str) -> Result<PathBuf> {
+    let path = dir.join("token");
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .mode(0o600)
+        .open(&path)?;
+    f.write_all(token.as_bytes())?;
+    f.sync_all()?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(path)
 }
 
 pub fn token(path: &Path) -> Result<Zeroizing<String>> {

@@ -154,4 +154,12 @@ internal class ScopedVault(load: Lazy<SsyncVault>, private val owner: Installati
         call { nodeVersionThumbnail(id, version_seq) }
     override fun exportNodeVersion(id: String, version_seq: ULong, dest_path: String) =
         call { exportNodeVersion(id, version_seq, dest_path) }
+
+    override fun lastSyncAtMs(): Long? = call { lastSyncAtMs() }
+    override fun createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt): QrCodeData =
+        call { createDevicePairing(nameHint, role, ttlSeconds) }
+    override fun joinWithPairingUri(pairingUri: String, deviceName: String): ClaimedDeviceCredentials =
+        call { joinWithPairingUri(pairingUri, deviceName) }
+    override fun listDevices(): List<RegisteredDevice> = call { listDevices() }
+    override fun revokeDevice(deviceId: String) = call { revokeDevice(deviceId) }
 }

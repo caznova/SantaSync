@@ -5,6 +5,9 @@
         MinWidth="500" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource SurfaceWindowBrush}">
+  <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolToVis" />
+  </Window.Resources>
   <DockPanel>
     <!-- Top Glass Header -->
     <Border DockPanel.Dock="Top"
@@ -60,6 +63,88 @@
             <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" Text="&#xE73E;" Foreground="{DynamicResource SuccessBrush}" FontSize="15" VerticalAlignment="Center" Margin="0,0,10,0" />
             <TextBlock Text="{Binding InfoMessage}" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
           </DockPanel>
+        </Border>
+
+        <TextBlock Text="{Binding LastSyncTime, StringFormat='Last sync time: {0}'}" Style="{StaticResource MutedCaptionStyle}" Margin="0,0,0,10" />
+
+        <Border x:Name="ConnectionsCard" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,8">
+              <Button DockPanel.Dock="Right" Content="Refresh" Style="{StaticResource SecondaryPillButtonStyle}" Click="ConnectionsRefresh_Click" />
+              <TextBlock Text="Connected Devices" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+            </DockPanel>
+            <ItemsControl ItemsSource="{Binding Devices}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,6">
+                    <DockPanel>
+                      <Button DockPanel.Dock="Right" Content="Revoke" Style="{StaticResource DangerPillButtonStyle}" Click="Revoke_Click"
+                              IsEnabled="{Binding CanRevoke}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                      <StackPanel>
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Role, StringFormat='Role: {0}'}" Style="{StaticResource MutedCaptionStyle}" />
+                        <TextBlock Text="{Binding LastSyncTime, StringFormat='Last sync time: {0}'}" Style="{StaticResource MutedCaptionStyle}" />
+                      </StackPanel>
+                    </DockPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Expander x:Name="PairPanel" Header="Pair New Device" Collapsed="PairPanel_Collapsed" Margin="0,8,0,0">
+              <StackPanel Margin="0,8,0,0">
+                <WrapPanel>
+                  <ComboBox x:Name="PairRole" SelectedIndex="0" MinWidth="120" AutomationProperties.Name="New device role" Margin="0,0,8,0">
+                    <ComboBoxItem Content="Read and write" Tag="rw" />
+                    <ComboBoxItem Content="Read only" Tag="ro" />
+                  </ComboBox>
+                  <Button Content="Generate Pairing Link" Style="{StaticResource PrimaryPillButtonStyle}" Click="Pair_Click" />
+                </WrapPanel>
+                <StackPanel x:Name="PairResult" Visibility="Collapsed" Margin="0,8,0,0">
+                  <TextBlock x:Name="PairExpiry" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                  <Image x:Name="PairQr" HorizontalAlignment="Left" Stretch="None" SnapsToDevicePixels="True" UseLayoutRounding="True"
+                         RenderOptions.EdgeMode="Aliased" AutomationProperties.Name="Device pairing QR code" Margin="0,0,0,8" />
+                  <Button Content="Copy Pairing Link" Style="{StaticResource SecondaryPillButtonStyle}" Click="CopyPair_Click" HorizontalAlignment="Left" />
+                </StackPanel>
+              </StackPanel>
+            </Expander>
+            <StackPanel Visibility="{Binding ServerQuota.IsAvailable, Converter={StaticResource BoolToVis}}" Margin="0,12,0,0">
+              <TextBlock Text="Server Quota" FontWeight="SemiBold" />
+              <ProgressBar Height="6" Maximum="1" Value="{Binding ServerQuota.Fraction, Mode=OneWay}" IsIndeterminate="{Binding ServerQuota.UsageUnknown, Mode=OneWay}"
+                           AutomationProperties.Name="Server quota usage" Margin="0,6,0,4" />
+              <TextBlock Text="{Binding ServerQuota.Summary}" Style="{StaticResource MutedCaptionStyle}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <Border x:Name="FoldersCard" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,6">
+              <Button DockPanel.Dock="Right" Content="Add Folder…" Style="{StaticResource PrimaryPillButtonStyle}" Click="AddFolder_Click" />
+              <TextBlock Text="Two-Way Folder Sync" Style="{StaticResource SectionTitleStyle}" VerticalAlignment="Center" />
+            </DockPanel>
+            <TextBlock Text="Sync runs while this vault is unlocked. Edits and deletions can flow both ways. Add a .ssyncignore file to the local folder to exclude paths."
+                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding SyncFolders}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,0,0,6">
+                    <StackPanel>
+                      <TextBlock Text="{Binding Pair}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding IntervalSecs, StringFormat='Interval: {0} s'}" Style="{StaticResource MutedCaptionStyle}" />
+                      <TextBlock Text="{Binding LastSyncTime, StringFormat='Last sync time: {0}'}" Style="{StaticResource MutedCaptionStyle}" />
+                      <TextBlock Text="{Binding LastStatus}" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                      <TextBlock Text="{Binding LastError}" Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap" />
+                      <WrapPanel Margin="0,6,0,0">
+                        <Button Content="Sync Now" Style="{StaticResource SecondaryPillButtonStyle}" Click="RunFolder_Click" IsEnabled="{Binding Enabled}" Margin="0,0,8,0" />
+                        <Button Content="{Binding ToggleLabel}" Style="{StaticResource SecondaryPillButtonStyle}" Click="ToggleFolder_Click" Margin="0,0,8,0" />
+                        <Button Content="Remove" Style="{StaticResource DangerPillButtonStyle}" Click="RemoveFolder_Click" />
+                      </WrapPanel>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
         </Border>
 
         <!-- 1. Drive & Folder Mount Card -->

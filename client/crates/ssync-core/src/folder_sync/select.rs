@@ -2,16 +2,17 @@ use crate::{Result, SsyncError};
 
 /// Root-relative rules; `*` and `?` match within one component and `**`
 /// matches zero or more components. A matched directory includes its subtree.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Selection {
     include: Vec<Pattern>,
     exclude: Vec<Pattern>,
 }
 
-struct Pattern(Vec<Vec<char>>);
+#[derive(Clone)]
+pub(super) struct Pattern(Vec<Vec<char>>);
 
 impl Pattern {
-    fn new(text: &str) -> Result<Self> {
+    pub(super) fn new(text: &str) -> Result<Self> {
         let parts: Vec<_> = text.split('/').collect();
         if text.len() > 1024
             || parts.len() > 128
@@ -29,7 +30,7 @@ impl Pattern {
     }
 
     // NFA over path components: a completed pattern admits all descendants.
-    fn matches(&self, path: &str, prefix: bool) -> bool {
+    pub(super) fn matches(&self, path: &str, prefix: bool) -> bool {
         let mut states = vec![false; self.0.len() + 1];
         states[0] = true;
         for part in path.split('/') {

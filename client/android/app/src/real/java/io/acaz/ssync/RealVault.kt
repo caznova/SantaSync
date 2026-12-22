@@ -53,7 +53,7 @@ internal class RealVault(private val dataDir: String, cacheDir: String) : SsyncV
             call {
                 t.withNative(FfiSecretHandle.withCapacity(t.count)) { s ->
                     uniffi.ssync_android.probeServerSecret(this, url, s.native)
-                }.let { ServerInfo(it.protocol, it.serverVersion, it.vaultInitialized) }
+                }.let { ServerInfo(it.protocol, it.serverVersion, it.vaultInitialized, it.quotaBytes, it.usedBytes) }
             }
         }
     override fun unlock_with_password(password: String) =
@@ -159,7 +159,7 @@ internal class RealVault(private val dataDir: String, cacheDir: String) : SsyncV
             ServerStats(
                 it.protocol, it.serverVersion, it.vaultInitialized, it.blobCount, it.blobBytes,
                 it.logHead, it.logBytes, it.diskFreeBytes, it.diskTotalBytes, it.diskWarning,
-                it.lastScrubMs, it.scrubCorruptCount,
+                it.lastScrubMs, it.scrubCorruptCount, it.quotaBytes, it.usedBytes,
             )
         }
     }
@@ -319,6 +319,25 @@ internal class RealVault(private val dataDir: String, cacheDir: String) : SsyncV
 
     private fun <T> managedCall(block: uniffi.ssync_ffi.ManagedVault.() -> T): T =
         managedSession.use { session -> nativeCall { session.block() } }
+
+    // -- Devices & pairing. join reconfigures the endpoint, so it retires the managed handle like configure. --
+    override fun lastSyncAtMs(): Long? = call { lastSyncAtMs() }
+    override fun createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt): QrCodeData = call {
+        createDevicePairing(nameHint, role, ttlSeconds).let {
+            QrCodeData(it.uri, it.pairingId, it.pairingCode, it.expiresAtMs, it.role, it.width, it.modules)
+        }
+    }
+    override fun joinWithPairingUri(pairingUri: String, deviceName: String): ClaimedDeviceCredentials = managedSession.reconfigure {
+        call {
+            joinWithPairingUri(pairingUri, deviceName).let {
+                ClaimedDeviceCredentials(it.serverUrl, it.deviceId, it.deviceName, it.role, it.token, it.createdAtMs)
+            }
+        }
+    }
+    override fun listDevices(): List<RegisteredDevice> = call {
+        listDevices().map { RegisteredDevice(it.deviceId, it.name, it.role, it.createdAtMs, it.lastSyncAtMs, it.isCurrent, it.revocable) }
+    }
+    override fun revokeDevice(deviceId: String) = call { revokeDevice(deviceId) }
 
     override fun managedPreview(): ManagedPreview = managedCall {
         when (val p = preview()) {

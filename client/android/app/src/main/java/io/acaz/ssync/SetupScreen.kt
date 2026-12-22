@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Visibility
@@ -69,7 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class SetupAction { Join, Create }
+private enum class SetupAction { Join, Create, Pair }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,6 +113,19 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
     }
     var recovery by remember { mutableStateOf(false) }
     var createMode by remember { mutableStateOf(false) }
+    var pairMode by remember { mutableStateOf(false) }
+    var pairingUri by remember { mutableStateOf("") }
+    var pasteMiss by remember { mutableStateOf(false) }
+    val pendingPairing by app.pendingPairingUri.collectAsState()
+    // A scanned link only pre-fills this form: the user still sees the server and confirms the claim.
+    // On a configured vault it waits in RAM until an unconfigured Setup appears (e.g. after Add vault).
+    LaunchedEffect(pendingPairing, ui.step) {
+        val link = pendingPairing ?: return@LaunchedEffect
+        if (!editing && ui.step == SetupStep.Server) {
+            pairingUri = link; pairMode = true; createMode = false
+            app.clearPendingPairingUri()
+        }
+    }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var active by remember { mutableStateOf(true) }
@@ -119,6 +133,7 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
     LaunchedEffect(ui.step) {
         if (ui.step != SetupStep.Server) {
             token = ""; newPassword = ""; confirmPassword = ""; confirmHttp = null; showToken = false
+            pairingUri = ""; pairMode = false
         }
     }
     DisposableEffect(Unit) {
@@ -128,13 +143,15 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
         }
     }
     fun submit(action: SetupAction, address: String) {
-        if (!active || ui.busy || token.isBlank() || device.isBlank()) return
+        if (!active || ui.busy || device.isBlank()) return
+        if (action != SetupAction.Pair && token.isBlank()) return
         if (action == SetupAction.Create && (newPassword.length < MIN_PASSWORD || newPassword != confirmPassword)) return
         val bearer = token; val name = device; val pw = newPassword
         token = ""; newPassword = ""; confirmPassword = ""
         app.command(admitted, WindowAction.Connect) {
             when (action) {
                 SetupAction.Join -> vm.connect(address, bearer, name)
+                SetupAction.Pair -> vm.joinWithPairingUri(address, name)
                 SetupAction.Create -> vm.create(address, bearer, name, pw) { key ->
                     admitted.publish { app.recoveryKey.value = key }
                 }
@@ -159,6 +176,21 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
         )
     }
     val context = androidx.compose.ui.platform.LocalContext.current
+    // ZXing Barcode Scanner shares its result as SCAN_RESULT; without it the paste field is the fallback.
+    val scanIntent = remember { android.content.Intent("com.google.zxing.client.android.SCAN").putExtra("SCAN_FORMATS", "QR_CODE") }
+    val scanner = remember { scanIntent.resolveActivity(context.packageManager) }
+    val scan = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            result.data?.getStringExtra("SCAN_RESULT")?.trim()?.let { pairingUri = it; pasteMiss = false }
+        }
+    }
+    fun pastePairingLink() {
+        val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+            ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        if (parsePairingUri(clip) != null) { pairingUri = clip; pasteMiss = false } else pasteMiss = true
+    }
     val hostInstances by app.settings.hostInstances.collectAsState()
     val stealthMode = remember(ui.step, session.epoch) { app.settings.stealthLockScreen }
     var explicitSlotId by remember(session.epoch, stealthMode) {
@@ -264,50 +296,92 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
                                     }
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
-                                    selected = !createMode,
-                                    onClick = { createMode = false; newPassword = ""; confirmPassword = "" },
+                                    selected = !createMode && !pairMode,
+                                    onClick = { createMode = false; pairMode = false; newPassword = ""; confirmPassword = "" },
                                     leadingIcon = { Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                     label = { Text(stringResource(R.string.setup_mode_join)) },
                                 )
                                 FilterChip(
                                     selected = createMode,
-                                    onClick = { createMode = true },
+                                    onClick = { createMode = true; pairMode = false },
                                     leadingIcon = { Icon(Icons.Rounded.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                     label = { Text(stringResource(R.string.setup_mode_create)) },
                                 )
+                                FilterChip(
+                                    selected = pairMode,
+                                    onClick = { pairMode = true; createMode = false; token = "" },
+                                    leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    label = { Text(stringResource(R.string.setup_mode_pair)) },
+                                )
                             }
                         }
-                        OutlinedTextField(
-                            url,
-                            { url = it },
-                            Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            leadingIcon = { Icon(Icons.Rounded.Dns, contentDescription = null) },
-                            label = { Text(stringResource(R.string.setup_server)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        )
-                        OutlinedTextField(
-                            token,
-                            { token = it },
-                            Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                            trailingIcon = {
-                                IconButton(onClick = { showToken = !showToken }) {
-                                    Icon(
-                                        if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = null,
-                                    )
+                        if (pairMode) {
+                            Text(stringResource(R.string.setup_pair_help), style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(
+                                pairingUri,
+                                { pairingUri = it; pasteMiss = false },
+                                Modifier.fillMaxWidth(),
+                                minLines = 2,
+                                maxLines = 4,
+                                shape = RoundedCornerShape(12.dp),
+                                leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, contentDescription = null) },
+                                label = { Text(stringResource(R.string.setup_pair_link)) },
+                                isError = pairingUri.isNotEmpty() && parsePairingUri(pairingUri) == null,
+                                supportingText = {
+                                    // The server the link points at is on screen before it can be claimed.
+                                    val target = parsePairingUri(pairingUri)
+                                    if (pairingUri.isNotEmpty()) {
+                                        if (target == null) Text(stringResource(R.string.setup_pair_link_bad))
+                                        else Text(stringResource(R.string.setup_pair_server, target.first))
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (scanner != null) {
+                                    OutlinedButton(
+                                        onClick = { app.autoLock.launchExternalActivity { scan.launch(scanIntent) } },
+                                        enabled = !ui.busy,
+                                    ) { Text(stringResource(R.string.setup_pair_scan)) }
                                 }
-                            },
-                            label = { Text(stringResource(R.string.setup_token)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        )
+                                OutlinedButton(onClick = { pastePairingLink() }, enabled = !ui.busy) {
+                                    Text(stringResource(R.string.setup_pair_paste))
+                                }
+                            }
+                            if (pasteMiss) Text(stringResource(R.string.setup_pair_clipboard_empty), style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            OutlinedTextField(
+                                url,
+                                { url = it },
+                                Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                leadingIcon = { Icon(Icons.Rounded.Dns, contentDescription = null) },
+                                label = { Text(stringResource(R.string.setup_server)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            )
+                            OutlinedTextField(
+                                token,
+                                { token = it },
+                                Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                                trailingIcon = {
+                                    IconButton(onClick = { showToken = !showToken }) {
+                                        Icon(
+                                            if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = null,
+                                        )
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.setup_token)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                            )
+                        }
                         OutlinedTextField(
                             device,
                             { device = it },
@@ -317,7 +391,14 @@ fun SetupScreen(app: VaultApp, editing: Boolean = false, appError: SsyncError? =
                             leadingIcon = { Icon(Icons.Rounded.Smartphone, contentDescription = null) },
                             label = { Text(stringResource(R.string.setup_device)) },
                         )
-                        if (createMode && !editing) {
+                        if (pairMode) {
+                            Button(
+                                onClick = { submit(SetupAction.Pair, pairingUri) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                enabled = !ui.busy && device.isNotBlank() && parsePairingUri(pairingUri) != null,
+                            ) { Text(stringResource(R.string.setup_pair_continue)) }
+                        } else if (createMode && !editing) {
                             OutlinedTextField(
                                 newPassword,
                                 { newPassword = it },

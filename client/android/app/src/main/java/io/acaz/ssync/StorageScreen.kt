@@ -24,6 +24,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -75,11 +76,16 @@ fun StorageScreen(app: VaultApp, nav: NavHostController) {
     var confirmReset by remember { mutableStateOf(false) }
     var confirmGc by remember { mutableStateOf(false) }
     var confirmSweep by remember { mutableStateOf(false) }
+    var lastSync by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(vm) { readers.index.invalidations.collect { vm.load() } }
     LaunchedEffect(serverAttempt) {
         serverError = null
         try { server = withContext(Dispatchers.IO) { readers.index.serverStats() } }
         catch (e: SsyncError) { serverError = e }
+    }
+    // The local last-sync time moves with every finished sync, not only with a server refresh.
+    LaunchedEffect(vm, readers.index.invalidations.value) {
+        lastSync = withContext(Dispatchers.IO) { runCatching { readers.index.lastSyncAtMs() }.getOrNull() }
     }
     if (confirmReset) ForgetDialog(app, onDismiss = { confirmReset = false }) { approval ->
         confirmReset = false
@@ -139,6 +145,15 @@ fun StorageScreen(app: VaultApp, nav: NavHostController) {
                     }
                     s == null -> Text(stringResource(R.string.loading), style = MaterialTheme.typography.bodySmall)
                     else -> {
+                        Labeled(R.string.last_sync, lastSync?.let(::formatDateTime) ?: stringResource(R.string.server_never))
+                        s.quota_bytes?.let { quota ->
+                            val used = (s.used_bytes ?: (s.blob_bytes + s.log_bytes)).toLong()
+                            LinearProgressIndicator(
+                                progress = { percent(used, quota.toLong()) / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(stringResource(R.string.server_quota, formatBytes(used), formatBytes(quota.toLong())))
+                        }
                         Labeled(R.string.server_vault_bytes, formatBytes(s.blob_bytes.toLong() + s.log_bytes.toLong()))
                         Labeled(R.string.server_blob_count, s.blob_count.toString())
                         Labeled(R.string.server_log_head, s.log_head.toString())
@@ -186,6 +201,7 @@ fun StorageScreen(app: VaultApp, nav: NavHostController) {
                     }
                 }
                 Text(stringResource(R.string.storage_min_free_note), style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.storage_saf_note), style = MaterialTheme.typography.bodySmall)
             }
 
             ui.features?.let { features -> MaintenanceCard(app, admitted, vm, features, ui) { confirmGc = true } }

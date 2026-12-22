@@ -100,6 +100,9 @@
           <Label Content="Access _token" Target="{Binding ElementName=TokenBox}" Foreground="{DynamicResource TextSecondaryBrush}" FontWeight="Medium" Padding="0,2" />
           <PasswordBox x:Name="TokenBox" Margin="0,0,0,10" Padding="8,6" />
 
+          <Label Content="_Pairing link (instead of server address and token)" Target="{Binding ElementName=PairingLink}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="0,2" />
+          <PasswordBox x:Name="PairingLink" Padding="8,6" Margin="0,0,0,10" PasswordChanged="PairingLink_Changed" />
+
           <Label Content="_Device name" Target="{Binding ElementName=Dev}" Foreground="{DynamicResource TextSecondaryBrush}" FontWeight="Medium" Padding="0,2" />
           <TextBox x:Name="Dev" Text="{Binding DeviceName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" Padding="8,6" />
 
@@ -129,7 +132,7 @@
             <Button Content="Test Connection" Style="{StaticResource SecondaryPillButtonStyle}" Click="Test_Click" HorizontalAlignment="Left" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Content="Create New Vault" Style="{StaticResource SecondaryPillButtonStyle}" Click="Create_Click" Margin="0,0,8,0" />
-              <Button Content="Join Existing Vault" Style="{StaticResource PrimaryPillButtonStyle}" Click="Join_Click" IsDefault="True" />
+              <Button x:Name="JoinBtn" Content="Join Existing Vault" Style="{StaticResource PrimaryPillButtonStyle}" Click="Join_Click" IsDefault="True" />
             </StackPanel>
           </DockPanel>
         </StackPanel>
@@ -221,7 +224,9 @@
             </Button>
           </WrapPanel>
 
-          <Expander Header="Unlock using 52-character Recovery Key" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0">
+          <Button x:Name="CancelPairing" Content="Use a Different Pairing Link" Style="{StaticResource SecondaryPillButtonStyle}"
+                  Click="CancelPairing_Click" HorizontalAlignment="Left" Margin="0,8,0,0" />
+          <Expander x:Name="RecoveryUnlock" Header="Unlock using 52-character Recovery Key" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0">
             <Border Style="{StaticResource SubtleCardBorderStyle}" Margin="0,8,0,0">
               <StackPanel>
                 <PasswordBox x:Name="RecoveryInput" Padding="8,6" Margin="0,0,0,10" AutomationProperties.Name="Recovery key" />
@@ -281,7 +286,8 @@
         <!-- Primary Explorer + Quick Drop Card -->
         <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
           <StackPanel>
-            <TextBlock x:Name="StatusText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+            <TextBlock x:Name="StatusText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding LastSyncTime, StringFormat='Last sync time: {0}'}" Style="{StaticResource MutedCaptionStyle}" Margin="0,2,0,10" />
 
             <!-- Drop Upload Zone -->
             <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="14,12" Margin="0,0,0,14">

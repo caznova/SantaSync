@@ -792,6 +792,8 @@ impl Remote for MemoryRemote {
             disk_warning: None,
             last_scrub_ms: None,
             scrub_corrupt_count: None,
+            quota_bytes: None,
+            used_bytes: None,
         })
     }
     fn put_blob(&self, id: &BlobId, bytes: &[u8]) -> RemoteResult<PutOutcome> {

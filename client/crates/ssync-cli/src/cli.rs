@@ -45,6 +45,25 @@ impl Endpoint {
     }
 }
 
+#[derive(Args)]
+pub struct JoinEndpoint {
+    #[arg(
+        long,
+        value_name = "URL",
+        required_unless_present = "pair",
+        default_value_if(
+            "token_file",
+            clap::builder::ArgPredicate::IsPresent,
+            ssync_core::private_mtls_default_url()
+        )
+    )]
+    pub server: Option<String>,
+    #[arg(long, value_name = "FILE", required_unless_present = "pair")]
+    pub token_file: Option<PathBuf>,
+    #[arg(long, default_value = "ssync", value_name = "NAME")]
+    pub device_name: String,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a vault on an empty server and show its recovery key once.
@@ -52,10 +71,13 @@ pub enum Command {
     /// Authenticate and attach to an existing vault.
     Join {
         #[command(flatten)]
-        endpoint: Endpoint,
+        endpoint: JoinEndpoint,
         /// Trust this vault's checkpoint publisher for this join only.
         #[arg(long)]
         trust_checkpoint: bool,
+        /// Join with a QR pairing URI (ssync://pair?u=...&c=...) instead of --token-file.
+        #[arg(long, value_name = "URI", conflicts_with_all = ["server", "token_file"])]
+        pair: Option<String>,
     },
     /// Import the contents of a source directory. Interrupt and rerun to resume.
     Import {
@@ -153,6 +175,11 @@ pub enum Command {
     Pull,
     /// Show server head, indexed node counts and local storage usage.
     Status,
+    /// List, pair, or revoke devices registered on the server.
+    Devices {
+        #[command(subcommand)]
+        action: DevicesAction,
+    },
     /// Change the current password (SSYNC_NEW_PASSWORD or no-echo confirmation).
     Passwd,
     /// Generate a new recovery key and invalidate the previous one.
@@ -180,6 +207,9 @@ pub struct Folder {
     /// Skip a root-relative path or glob (repeatable); exclusions win.
     #[arg(long, value_name = "GLOB")]
     pub exclude: Vec<String>,
+    /// Mirror both ways: upload local edits and download remote edits.
+    #[arg(long)]
+    pub two_way: bool,
 }
 
 #[derive(Subcommand)]
@@ -203,6 +233,26 @@ pub enum GcAction {
         #[arg(long, requires = "plan")]
         manifest_digest: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum DevicesAction {
+    /// List registered devices.
+    Ls,
+    /// Create a QR pairing URI for joining another device.
+    Pair {
+        /// Role granted to the joining device.
+        #[arg(long, default_value = "rw", value_parser = ["rw", "ro"])]
+        role: String,
+        /// Pairing lifetime in seconds (60..=900).
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(60..=900))]
+        ttl: u32,
+        /// Name hint shown to the joining device.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Revoke a registered device by id.
+    Revoke { device_id: String },
 }
 
 #[derive(Subcommand)]

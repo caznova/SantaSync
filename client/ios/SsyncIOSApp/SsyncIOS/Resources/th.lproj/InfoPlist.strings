@@ -1,2 +1,3 @@
 "NSFaceIDUsageDescription" = "ใช้ Face ID เพื่อปลดล็อกตู้นิรภัย sSync ของคุณ";
 "NSPhotoLibraryUsageDescription" = "แสดงรูปภาพและวิดีโอในเครื่องแบบจัดกลุ่มตามวันเพื่อเลือกอัปโหลดเข้าสู่ตู้นิรภัย sSync ที่เข้ารหัสของคุณ";
+"NSCameraUsageDescription" = "สแกนคิวอาร์โค้ดจับคู่ของ sSync เพื่อเชื่อมต่ออุปกรณ์นี้กับตู้นิรภัยของคุณ";

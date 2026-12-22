@@ -92,11 +92,11 @@ fn c2_transfer_lock_after_running_commit_records_cleanup_diagnostic() {
         }))
         .unwrap();
         g.db.wal_hook(Some(move |_: &mut Wal, _: i32| {
-            if hits.load(Ordering::Acquire) >= 1 {
-                if let Some((commit, resume)) = cut.take() {
-                    let _ = commit.send(());
-                    let _ = resume.recv_timeout(Duration::from_secs(5));
-                }
+            if hits.load(Ordering::Acquire) >= 1
+                && let Some((commit, resume)) = cut.take()
+            {
+                let _ = commit.send(());
+                let _ = resume.recv_timeout(Duration::from_secs(5));
             }
             Ok(())
         }))

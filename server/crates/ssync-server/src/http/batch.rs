@@ -51,9 +51,10 @@ pub(super) async fn put(
     } else {
         receive.await?
     };
+    let hold = app.quota.reserve_blobs(&app, staged.sizes()).await?;
     // Commit owns all admission guards, even after a peer disconnect.
     let result = tokio::task::spawn_blocking(move || {
-        let (_permit, _active) = (permit, active);
+        let (_permit, _active, _hold) = (permit, active, hold);
         app.blobs.commit_batch(staged, identity)
     })
     .await

@@ -584,26 +584,34 @@ fn merged_scan_and_replay_scratch_second_import_same_names_and_collisions() {
             fs::write(src.path().join(format!("wide/{i:05}")), []).unwrap();
         }
         put_files(src.path(), &[("dup/a.txt", tag), ("xe\u{301}", tag)]);
-        let report = w.import(src.path(), state.path(), &options, |_| {}).unwrap();
+        let report = w
+            .import(src.path(), state.path(), &options, |_| {})
+            .unwrap();
         assert!(report.is_success(), "{report:?}");
         assert_eq!(report.imported_files, wide + 2);
         assert!(!state.path().join(".ssync-writer-work").exists());
     }
     let appends = r.call_count(CallKind::AppendLog);
-    let again = w.import(srcs[1].path(), state.path(), &options, |_| {}).unwrap();
+    let again = w
+        .import(srcs[1].path(), state.path(), &options, |_| {})
+        .unwrap();
     assert!(again.is_success());
     assert_eq!((again.imported_files, again.unchanged_files), (0, wide + 2));
     assert_eq!(r.call_count(CallKind::AppendLog), appends);
     assert!(!state.path().join(".ssync-writer-work").exists());
 
+    type PutEntry = (Vec<u8>, Option<Vec<u8>>);
     let mut ids = std::collections::HashSet::new();
-    let mut by_name: BTreeMap<String, Vec<(Vec<u8>, Option<Vec<u8>>)>> = BTreeMap::new();
+    let mut by_name: BTreeMap<String, Vec<PutEntry>> = BTreeMap::new();
     for (_, rec) in records(&r) {
         for op in &rec.ops {
             let Some(ssync_format::record::op::Kind::Put(put)) = &op.kind else {
                 panic!("not a put")
             };
-            assert!(ids.insert(put.id.clone()), "minted id reused across imports");
+            assert!(
+                ids.insert(put.id.clone()),
+                "minted id reused across imports"
+            );
             let content = put.file.as_ref().map(|f| decrypt(&r, f));
             by_name
                 .entry(put.name.clone())
@@ -625,10 +633,16 @@ fn merged_scan_and_replay_scratch_second_import_same_names_and_collisions() {
     }
     assert!(!by_name.contains_key("xe\u{301}"));
     let wide_parent = &by_name["00000"][0].0;
-    let wide_names: Vec<_> = by_name.iter().filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit())).collect();
+    let wide_names: Vec<_> = by_name
+        .iter()
+        .filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
     assert_eq!(wide_names.len() as u64, wide);
     for (_, v) in wide_names {
         assert_eq!(v.len(), 2);
-        assert!(v.iter().all(|(p, c)| p == wide_parent && c.as_deref() == Some(&[][..])));
+        assert!(
+            v.iter()
+                .all(|(p, c)| p == wide_parent && c.as_deref() == Some(&[][..]))
+        );
     }
 }

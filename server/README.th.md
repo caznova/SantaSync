@@ -34,14 +34,19 @@
 - **แยกบทบาท Token และโหลดค่าใหม่โดยไม่ต้องหยุดระบบ:** รองรับไฟล์ข้อมูลรับรองแบบระบุชื่อและสิทธิ์แยกตามหน้าที่ (อ่าน-เขียน, อ่านอย่างเดียว, ผู้สร้าง Checkpoint, ผู้ดูแล GC) เปรียบเทียบค่าแบบเวลาคงที่ (`subtle`) และสั่งโหลดสิทธิ์ใหม่ได้ทันทีผ่านสัญญาณ `SIGHUP`
 - **จำกัดอัตราคำขอและติดตามสถานะเซิร์ฟเวอร์:** รองรับการจำกัดอัตราคำขอแบบ Token Bucket, จำกัดจำนวนอัปโหลดพร้อมกันพร้อมส่ง `Retry-After`, เตือนและปกป้องเมื่อพื้นที่ดิสก์เหลือน้อย (`--enable-limits`), บันทึกเหตุการณ์รูปแบบ JSON (`--audit-json`) และเปิดดูสถิติเชิงปฏิบัติการ (`--ops-stats`)
 
+### 6. หลาย Vault, จัดการอุปกรณ์ และสำเนานอกเครื่อง (ต้องเปิดใช้เอง)
+- **Multi-Vault และโควตา:** แต่ละ Vault ใต้ `/vaults/<id>/` แยกข้อมูล Token และโควตาของตัวเอง
+- **จัดการอุปกรณ์:** รหัสจับคู่ใช้ครั้งเดียว Token รายอุปกรณ์ เวลา Sync ล่าสุด และเพิกถอนสิทธิ์ได้ทันที
+- **Replication และสำรอง S3/R2:** ดึงสำเนาแบบ Zero-Knowledge และสำรอง/กู้คืนแบบ Incremental
+
 ---
 
 ## ภาพรวมระบบทั้งสองคลังโค้ด
 
 | คลังโค้ด | หน้าที่ในระบบ |
 |---|---|
-| **[`sSync-server`](https://github.com/caznova/sSync-server)** *(คลังนี้)* | เซิร์ฟเวอร์ HTTP/1.1 & HTTP/2 แบบ Zero-Knowledge เขียนด้วย Rust จัดการ Append-Only Journal, Loose/Pack Blob Storage, ชุดทดสอบมาตรฐาน และสคริปต์ติดตั้ง/สำรองข้อมูล |
-| **[`sSync-client`](https://github.com/caznova/sSync-client)** | แกนกลางการเข้ารหัสฝั่งไคลเอนต์ (XChaCha20-Poly1305, Argon2id, BLAKE3, SQLCipher), เครื่องมือ `ssync` CLI และแอปเนทีฟสำหรับ **macOS**, **iOS** และ **Android** |
+| **[`server/`](README.th.md)** *(เวิร์กสเปซนี้)* | เซิร์ฟเวอร์ HTTP/1.1 & HTTP/2 แบบ Zero-Knowledge เขียนด้วย Rust จัดการ Append-Only Journal, Loose/Pack Blob Storage, ชุดทดสอบมาตรฐาน และสคริปต์ติดตั้ง/สำรองข้อมูล |
+| **[`../client/`](../client/README.th.md)** | แกนกลางการเข้ารหัสฝั่งไคลเอนต์ (XChaCha20-Poly1305, Argon2id, BLAKE3, SQLCipher), เครื่องมือ `ssync` CLI และแอปเนทีฟสำหรับ **macOS**, **Windows**, **iOS** และ **Android** |
 
 ---
 
@@ -117,13 +122,39 @@ docker compose -f deploy/compose.yaml up -d --build
 ./target/release/ssync-server recover --data-dir ./ssync-data
 ```
 
+### 4. Vault แบบตั้งชื่อ, Replication และสำรอง S3
+
+```json
+{ "vaults": [ { "id": "work", "data_dir": "/srv/ssync/work", "quota_bytes": 1073741824,
+  "tokens_file": "/etc/ssync/work.tokens", "enable_devices": true, "enable_replication": true } ] }
+```
+
+ตัวเลือกราย Vault ที่ไม่ระบุจะใช้ค่าจากพารามิเตอร์หลัก ยกเว้นโควตา ส่งไฟล์นี้ด้วย `--vaults-config`
+
+```sh
+# ดึงสำเนาที่ตรวจสอบแล้ว (Vault แบบตั้งชื่อใช้ https://host/vaults/<id>)
+ssync-server replicate --from https://host --token-file ./token --data-dir ./replica --follow
+
+# สำรองไป S3/R2 แบบ Incremental ขณะหยุดเซิร์ฟเวอร์ และกู้คืนลงโฟลเดอร์ว่าง
+ssync-server backup-s3 --source-stopped --data-dir ./ssync-data --s3-config ./s3.json
+ssync-server restore-s3 --data-dir ./ssync-restored --s3-config ./s3.json
+```
+
+ไฟล์ตั้งค่า S3 เป็น JSON ส่วนตัว (`0600`): `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key` และตัวเลือก `prefix`, `path_style`, `ca_file` — ทะเบียนอุปกรณ์ไม่ถูก replicate หรือสำรอง
+
 ---
 
 ## ตารางพารามิเตอร์และตัวแปรสภาพแวดล้อม
 
 | พารามิเตอร์ CLI | ตัวแปรสภาพแวดล้อม (Env) | คำอธิบาย |
 |---|---|---|
-| `--data-dir <PATH>` | `SSYNC_DATA_DIR` | โฟลเดอร์เก็บข้อมูลหลักของเซิร์ฟเวอร์ สิทธิ์ `0700` *(จำเป็น)* |
+| `--data-dir <PATH>` | `SSYNC_DATA_DIR` | โฟลเดอร์เก็บข้อมูลหลักของเซิร์ฟเวอร์ สิทธิ์ `0700` *(จำเป็นเมื่อไม่มี Vault แบบตั้งชื่อ)* |
+| `--vault <id>=<PATH>[:quota=<bytes>]` | `SSYNC_VAULT` | Vault แบบตั้งชื่อ ให้บริการที่ `/vaults/<id>` (ระบุซ้ำได้) |
+| `--vaults-config <PATH>` | `SSYNC_VAULTS_CONFIG` | ไฟล์ JSON ส่วนตัว (`0600`) กำหนด Vault แบบตั้งชื่อและตัวเลือกราย Vault |
+| `--quota-bytes <N>` | `SSYNC_QUOTA_BYTES` | โควตาของ Vault ที่ `--data-dir` (เกินแล้วตอบ `507`) |
+| `--enable-devices` | `SSYNC_ENABLE_DEVICES` | จับคู่อุปกรณ์ เวลา Sync ล่าสุด และเพิกถอนสิทธิ์ (`/v1/devices`) |
+| `--enable-replication` | `SSYNC_ENABLE_REPLICATION` | เปิด `/v1/replication/*` สำหรับคำสั่ง `replicate` |
+| `--s3-backup-config <PATH>` | `SSYNC_S3_BACKUP_CONFIG` | สำรองไป S3/R2 เบื้องหลัง เฉพาะ Vault ที่ `--data-dir` |
 | `--listen <ADDR>` | `SSYNC_LISTEN` | ที่อยู่และพอร์ตที่เปิดรับการเชื่อมต่อ (ค่าเริ่มต้น: `127.0.0.1:8787`) |
 | `--tokens-file <PATH>` | `SSYNC_TOKENS_FILE` | ไฟล์รายชื่อ Bearer Token สิทธิ์ `0600` (ใช้แยกกับ `--named-tokens-file`) |
 | `--named-tokens-file <PATH>` | `SSYNC_NAMED_TOKENS_FILE` | ไฟล์ข้อมูลรับรองแบบแยกชื่อและบทบาทสิทธิ์ (โหลดใหม่ด้วย `SIGHUP` ได้) |
@@ -154,5 +185,5 @@ docker compose -f deploy/compose.yaml up -d --build
 
 ## เวิร์กสเปซที่เกี่ยวข้อง & สัญญาอนุญาต
 
-- **[`../client/`](../client/README.th.md)** — แกนกลางการเข้ารหัสภาษา Rust, เครื่องมือ `ssync` CLI และแอปพลิเคชันสำหรับ macOS, iOS และ Android
+- **[`../client/`](../client/README.th.md)** — แกนกลางการเข้ารหัสภาษา Rust, เครื่องมือ `ssync` CLI และแอปพลิเคชันสำหรับ macOS, Windows, iOS และ Android
 - **สัญญาอนุญาต:** [MIT License](../LICENSE)

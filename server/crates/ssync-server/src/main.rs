@@ -4,6 +4,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use ssync_server::{
     NamedPolicy, OpsConfig, Policy, Server, StorageConfig, TlsClientAuth, TlsConfig, Tokens,
+    VaultConfig, VaultSpec, load_vaults_config,
 };
 use std::{
     env,
@@ -17,14 +18,28 @@ use tokio::signal::unix::{SignalKind, signal};
 #[derive(Parser)]
 #[command(
     version,
-    about = "Single-vault sSync server",
+    about = "sSync server for one or more vaults",
     subcommand_negates_reqs = true
 )]
 struct Options {
     #[command(subcommand)]
     command: Option<Command>,
-    #[arg(long, env = "SSYNC_DATA_DIR", required = true)]
+    /// Primary vault, served at the root. Optional when named vaults exist.
+    #[arg(long, env = "SSYNC_DATA_DIR", required_unless_present_any = ["vault", "vaults_config"])]
     data_dir: Option<PathBuf>,
+    /// Named vault served at `/vaults/<id>`: `<id>=<data_dir>[:quota=<bytes>]`.
+    /// Repeatable, or comma-separated; use `--vaults-config` for paths with commas.
+    #[arg(long, env = "SSYNC_VAULT", value_delimiter = ',', value_name = "SPEC")]
+    vault: Vec<VaultSpec>,
+    /// Private (0600/0400) JSON file with named vaults and per-vault options.
+    #[arg(long, env = "SSYNC_VAULTS_CONFIG")]
+    vaults_config: Option<PathBuf>,
+    /// Logical quota of the primary vault: blob plus log bytes. Zero disables it.
+    #[arg(long, env = "SSYNC_QUOTA_BYTES")]
+    quota_bytes: Option<u64>,
+    /// Enable device pairing, last-sync times and revocation (`/v1/devices`).
+    #[arg(long, env = "SSYNC_ENABLE_DEVICES")]
+    enable_devices: bool,
     #[arg(long, env = "SSYNC_LISTEN", default_value = "127.0.0.1:8787")]
     listen: SocketAddr,
     #[arg(long, env = "SSYNC_TOKENS_FILE")]
@@ -64,6 +79,14 @@ struct Options {
     enable_scrub: bool,
     #[arg(long, env = "SSYNC_OPS_CONFIG")]
     ops_config_file: Option<PathBuf>,
+    /// Serve the read-only `/v1/replication/*` routes used by `replicate`.
+    #[arg(long, env = "SSYNC_ENABLE_REPLICATION")]
+    enable_replication: bool,
+    /// Back up to the S3-compatible bucket in this private JSON file while serving.
+    #[arg(long, env = "SSYNC_S3_BACKUP_CONFIG")]
+    s3_backup_config: Option<PathBuf>,
+    #[arg(long, env = "SSYNC_S3_BACKUP_INTERVAL_SECS", default_value_t = 3600, value_parser = clap::value_parser!(u64).range(1..))]
+    s3_backup_interval_secs: u64,
     /// Optional PEM certificate chain for built-in TLS (`rustls` + ALPN `h2`/`http/1.1`).
     #[arg(long, env = "SSYNC_TLS_CERT")]
     tls_cert: Option<PathBuf>,
@@ -116,6 +139,45 @@ enum Command {
         #[arg(long, env = "SSYNC_DATA_DIR")]
         data_dir: PathBuf,
     },
+    /// Pull a verified replica of a primary running with `--enable-replication`.
+    Replicate {
+        /// Primary base URL (`http://` or `https://`).
+        #[arg(long)]
+        from: String,
+        /// Private file (0600/0400) holding one bearer token; read-only suffices.
+        #[arg(long)]
+        token_file: PathBuf,
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// PEM CA bundle to trust instead of the system roots.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Keep replicating instead of stopping after one pass.
+        #[arg(long)]
+        follow: bool,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..))]
+        interval_secs: u64,
+    },
+    /// Back up a stopped data directory to an S3-compatible bucket.
+    BackupS3 {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[arg(long)]
+        s3_config: PathBuf,
+        /// Confirm no server uses this source when its LOCK file is missing.
+        #[arg(long)]
+        source_stopped: bool,
+    },
+    /// Restore a verified S3 backup into a new or empty data directory.
+    RestoreS3 {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[arg(long)]
+        s3_config: PathBuf,
+        /// Manifest key to restore (default: `manifests/latest.json`).
+        #[arg(long)]
+        manifest: Option<String>,
+    },
 }
 
 fn auth_startup_policy(
@@ -132,6 +194,42 @@ fn auth_startup_policy(
         Some(path) => Ok(Policy::Named(NamedPolicy::load(path)?)),
         None => Tokens::load(legacy_file, legacy_env).map(Policy::Legacy),
     }
+}
+
+/// Per-vault settings win; unset ones fall back to the top-level options.
+fn vault_config(
+    spec: VaultSpec,
+    top: Option<&Policy>,
+    base: &StorageConfig,
+) -> anyhow::Result<VaultConfig> {
+    let policy = if own_credentials(&spec) {
+        auth_startup_policy(
+            spec.named_tokens_file.as_deref(),
+            spec.tokens_file.as_deref(),
+            None,
+        )
+        .with_context(|| format!("credentials of vault {}", spec.id))?
+    } else {
+        top.context("vault without credentials")?.clone()
+    };
+    Ok(VaultConfig {
+        id: spec.id,
+        data_dir: spec.data_dir,
+        policy,
+        storage: StorageConfig {
+            quota_bytes: spec.quota_bytes,
+            enable_devices: spec.enable_devices.unwrap_or(base.enable_devices),
+            enable_checkpoint: spec.enable_checkpoint.unwrap_or(base.enable_checkpoint),
+            enable_gc: spec.enable_gc.unwrap_or(base.enable_gc),
+            enable_gc_sweep: spec.enable_gc_sweep.unwrap_or(base.enable_gc_sweep),
+            enable_replication: spec.enable_replication.unwrap_or(base.enable_replication),
+            ..base.clone()
+        },
+    })
+}
+
+fn own_credentials(spec: &VaultSpec) -> bool {
+    spec.tokens_file.is_some() || spec.named_tokens_file.is_some()
 }
 
 #[tokio::main]
@@ -161,12 +259,19 @@ async fn main() -> anyhow::Result<ExitCode> {
         && (opts.enable_checkpoint
             || opts.enable_gc
             || opts.enable_scrub
+            || opts.enable_devices
+            || opts.quota_bytes.is_some()
+            || !opts.vault.is_empty()
+            || opts.vaults_config.is_some()
             || opts.checkpoint_publishers_file.is_some()
-            || opts.gc_operators_file.is_some())
+            || opts.gc_operators_file.is_some()
+            || opts.enable_replication
+            || opts.s3_backup_config.is_some())
     {
         bail!(
             "--enable-managed serves a managed store only: the v1 storage \
-             extensions (checkpoint, GC, scrub) do not exist on that surface"
+             extensions (checkpoint, GC, scrub, replication, S3, devices,\
+             quota, named vaults) do not exist on that surface"
         );
     }
     if let Some(Command::InitManaged { data_dir }) = opts.command {
@@ -192,6 +297,48 @@ async fn main() -> anyhow::Result<ExitCode> {
     if let Some(Command::UpgradeGc { data_dir }) = opts.command {
         ssync_server::upgrade_gc(&data_dir)?;
         return Ok(ExitCode::SUCCESS);
+    }
+    match opts.command {
+        Some(Command::Replicate {
+            from,
+            token_file,
+            data_dir,
+            tls_ca,
+            follow,
+            interval_secs,
+        }) => {
+            ssync_server::replicate(ssync_server::Replicate {
+                from,
+                token_file,
+                data_dir,
+                tls_ca,
+                follow: follow.then(|| std::time::Duration::from_secs(interval_secs)),
+            })
+            .await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Command::BackupS3 {
+            data_dir,
+            s3_config,
+            source_stopped,
+        }) => {
+            let config = ssync_server::s3::Config::load(&s3_config)?;
+            println!(
+                "{}",
+                ssync_server::s3::backup(&data_dir, &config, source_stopped).await?
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Command::RestoreS3 {
+            data_dir,
+            s3_config,
+            manifest,
+        }) => {
+            let config = ssync_server::s3::Config::load(&s3_config)?;
+            ssync_server::s3::restore(&data_dir, &config, manifest.as_deref()).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => (),
     }
     if let Some(Command::Verify {
         data_dir,
@@ -229,11 +376,23 @@ async fn main() -> anyhow::Result<ExitCode> {
         }
         _ => bail!("--tls-cert and --tls-key must be specified together"),
     };
-    let policy = auth_startup_policy(
-        opts.named_tokens_file.as_deref(),
-        opts.tokens_file.as_deref(),
-        supplied.as_deref(),
-    )?;
+    let mut specs = opts.vault;
+    if let Some(path) = &opts.vaults_config {
+        specs.extend(load_vaults_config(path)?);
+    }
+    if opts.data_dir.is_none() && opts.quota_bytes.is_some() {
+        bail!("--quota-bytes applies to --data-dir; set quotas of named vaults individually");
+    }
+    // Top-level credentials are optional only when every vault has its own.
+    let policy = if opts.data_dir.is_some() || !specs.iter().all(own_credentials) {
+        Some(auth_startup_policy(
+            opts.named_tokens_file.as_deref(),
+            opts.tokens_file.as_deref(),
+            supplied.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let mut term = signal(SignalKind::terminate()).context("cannot subscribe to SIGTERM")?;
     let mut int = signal(SignalKind::interrupt()).context("cannot subscribe to SIGINT")?;
     let mut hup = signal(SignalKind::hangup()).context("cannot subscribe to SIGHUP")?;
@@ -268,9 +427,23 @@ async fn main() -> anyhow::Result<ExitCode> {
             .as_deref()
             .map(|p| Tokens::load(Some(p), None))
             .transpose()?,
+        quota_bytes: opts.quota_bytes,
+        enable_devices: opts.enable_devices,
+        enable_replication: opts.enable_replication,
     };
-    let data_dir = opts.data_dir.context("--data-dir required")?;
-    let control_path = data_dir.join("control.sock");
+    if opts.s3_backup_config.is_some() {
+        if opts.data_dir.is_none() {
+            bail!("--s3-backup-config backs up --data-dir only; named vaults are not supported");
+        }
+        if !specs.is_empty() {
+            eprintln!("warning: S3 backup covers --data-dir only, not the named vaults");
+        }
+    }
+    let s3_backup = opts
+        .s3_backup_config
+        .as_deref()
+        .map(ssync_server::s3::Config::load)
+        .transpose()?;
     let ops_config = OpsConfig {
         ops_config_file: opts.ops_config_file.clone(),
         enable_limits: opts.enable_limits,
@@ -279,6 +452,8 @@ async fn main() -> anyhow::Result<ExitCode> {
         enable_scrub: opts.enable_scrub,
     };
     let server = if opts.enable_managed {
+        let data_dir = opts.data_dir.context("--data-dir required")?;
+        let policy = policy.context("credentials required")?;
         Server::bind_managed_with_ops(data_dir, opts.listen, policy, ops_config, |addr| {
             let mut out = io::stdout().lock();
             writeln!(out, "listening on {addr}")?;
@@ -286,7 +461,15 @@ async fn main() -> anyhow::Result<ExitCode> {
         })
         .await?
     } else {
-        Server::bind_with_ops(data_dir, opts.listen, policy, config, ops_config, |addr| {
+        let named = specs
+            .into_iter()
+            .map(|spec| vault_config(spec, policy.as_ref(), &config))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let primary = opts
+            .data_dir
+            .zip(policy)
+            .map(|(dir, policy)| (dir, policy, config));
+        Server::bind_vaults(primary, named, opts.listen, ops_config, |addr| {
             let mut out = io::stdout().lock();
             writeln!(out, "listening on {addr}")?;
             out.flush()
@@ -301,26 +484,41 @@ async fn main() -> anyhow::Result<ExitCode> {
         Some(secs) => server.with_gc_grace(std::time::Duration::from_secs(secs)),
         None => server,
     };
+    let server = match s3_backup {
+        Some(config) => server.with_s3_backup(
+            config,
+            std::time::Duration::from_secs(opts.s3_backup_interval_secs),
+        ),
+        None => server,
+    };
     // SIGHUP hot-reloads the named credential registry: staged files must be
     // published by rename before the signal. A refused reload leaves the last
     // valid policy live and reports a sanitized outcome.
-    let named = server.named_policy();
+    let targets = server.control_targets();
+    let mut named: Vec<std::sync::Arc<NamedPolicy>> = Vec::new();
+    for policy in targets.iter().filter_map(|t| t.named.as_ref()) {
+        // Vaults without their own credentials share the top-level registry.
+        if !named.iter().any(|p| std::sync::Arc::ptr_eq(p, policy)) {
+            named.push(policy.clone());
+        }
+    }
     let auditor = server.reload_auditor();
     // The control socket shares the data filesystem's namespace: without a
     // free inode it cannot exist. That shortfall degrades to serving without
     // the control surface (the socket is disabled by absence) instead of
     // defeating the documented read-only startup; every other bind failure
     // stays fatal.
-    let control_task = match ssync_server::control::ControlSocket::bind(&control_path)
-        .context("cannot bind control socket")?
-    {
-        ssync_server::control::ControlBind::Bound(sock) => Some(tokio::spawn(sock.run(
-            named.clone(),
-            auditor.clone(),
-            server.scrub_control(),
-        ))),
-        ssync_server::control::ControlBind::Unavailable(_) => None,
-    };
+    let mut control_tasks = Vec::new();
+    for target in targets {
+        match ssync_server::control::ControlSocket::bind(&target.data_dir.join("control.sock"))
+            .context("cannot bind control socket")?
+        {
+            ssync_server::control::ControlBind::Bound(sock) => control_tasks.push(tokio::spawn(
+                sock.run(target.named, auditor.clone(), target.scrub),
+            )),
+            ssync_server::control::ControlBind::Unavailable(_) => (),
+        }
+    }
     server
         .serve(async move {
             loop {
@@ -328,20 +526,21 @@ async fn main() -> anyhow::Result<ExitCode> {
                     _ = term.recv() => break,
                     _ = int.recv() => break,
                     _ = hup.recv() => {
-                        let Some(policy) = named.as_ref() else {
+                        if named.is_empty() {
                             auditor.refused();
-                            continue;
-                        };
-                        match policy.reload() {
-                            Ok(outcome) => auditor.applied(&outcome),
-                            Err(_) => auditor.refused(),
+                        }
+                        for policy in &named {
+                            match policy.reload() {
+                                Ok(outcome) => auditor.applied(&outcome),
+                                Err(_) => auditor.refused(),
+                            }
                         }
                     }
                 }
             }
         })
         .await?;
-    if let Some(control_task) = control_task {
+    for control_task in control_tasks {
         control_task.abort();
     }
     Ok(ExitCode::SUCCESS)

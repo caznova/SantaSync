@@ -3,7 +3,8 @@ BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS config(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), url TEXT NOT NULL, token TEXT NOT NULL,
     device TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, pin_revision INTEGER NOT NULL DEFAULT 0,
-    applied INTEGER NOT NULL DEFAULT 0, rejected INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL DEFAULT 0
+    applied INTEGER NOT NULL DEFAULT 0, rejected INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL DEFAULT 0,
+    last_sync_at_ms INTEGER
 );
 -- Only source frames needed to recover FileInfo keep their encrypted payload.
 CREATE TABLE IF NOT EXISTS seen(seq INTEGER PRIMARY KEY, rid BLOB NOT NULL UNIQUE, payload BLOB);
@@ -71,6 +72,9 @@ CREATE TRIGGER tail_local AFTER INSERT ON local BEGIN
 CREATE TRIGGER tail_missing AFTER DELETE ON local BEGIN
     INSERT INTO missing_tail SELECT node,idx FROM chunks WHERE blob=old.blob AND idx>0; END;
 CREATE TABLE IF NOT EXISTS verified(src INTEGER NOT NULL, op INTEGER NOT NULL, PRIMARY KEY(src,op)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_folders(id TEXT PRIMARY KEY, local_path TEXT NOT NULL, remote_path TEXT NOT NULL,
+    two_way INTEGER NOT NULL DEFAULT 1, interval_secs INTEGER NOT NULL DEFAULT 10, enabled INTEGER NOT NULL DEFAULT 1,
+    last_sync_at_ms INTEGER, last_status TEXT, last_error TEXT);
 CREATE TABLE IF NOT EXISTS verified_thumbs(src INTEGER NOT NULL, op INTEGER NOT NULL, PRIMARY KEY(src,op)) WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS pin_work AS SELECT n.* FROM nodes n WHERE n.kind=2 AND n.covered=1 AND n.visible=1 AND (
     n.local_bytes<n.size OR NOT EXISTS(SELECT 1 FROM verified v WHERE v.src=n.src AND v.op=n.op) OR

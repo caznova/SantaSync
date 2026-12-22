@@ -136,6 +136,10 @@ public final class VaultViewModel: ObservableObject {
     /// What the server holds for this vault (`server_stats`); nil until loaded and after lock.
     @Published public private(set) var serverStats: ServerStats?
     @Published public private(set) var isLoadingServerStats = false
+
+    @Published public private(set) var devices: [PairedDevice] = []
+    @Published public private(set) var pairingQR: DevicePairingQr?
+    @Published public private(set) var syncFolders: [SyncFolderInfo] = []
     // Server maintenance (checkpoint publication, plan-only GC declaration).
     @Published public private(set) var maintenanceFeatures: StorageFeaturesInfo?
     @Published public private(set) var checkpointTrust = false
@@ -947,6 +951,9 @@ public final class VaultViewModel: ObservableObject {
         serverStats = nil
         serverStatsError = nil
         isLoadingServerStats = false
+        devices = []
+        pairingQR = nil
+        syncFolders = []
         isServerOffline = false
         maintenanceFeatures = nil
         checkpointTrust = false
@@ -2639,6 +2646,103 @@ public final class VaultViewModel: ObservableObject {
             try await body()
         } catch {
             report(error)
+        }
+    }
+
+    // MARK: Device pairing & registry
+
+    /// Claims the per-device token from an `ssync://pair?…` link (which configures the vault
+    /// endpoint) and then unlocks with the Vault Password. Returns true when unlocked.
+    @discardableResult
+    public func joinVaultViaPairing(pairingUri: String, deviceName: String, password: String) async -> Bool {
+        let uri = pairingUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard uri.hasPrefix("ssync://pair?") else {
+            errorMessages.append("Paste a pairing link starting with ssync://pair?.")
+            return false
+        }
+        guard validateNew(deviceName: deviceName, password: password) else { return false }
+        var claimed = false
+        await perform("Claiming pairing…") {
+            _ = try await self.transport.joinWithPairingUri(pairingUri: uri, deviceName: deviceName)
+            claimed = true
+        }
+        guard claimed else { return false }
+        await unlock(secret: password, method: .password)
+        return vaultState == .unlocked
+    }
+
+    public func refreshDevices() async {
+        guard vaultState == .unlocked else { return }
+        do {
+            devices = try await transport.listDevices().devices
+        } catch {
+            report(error)
+        }
+    }
+
+    public func createDevicePairing(nameHint: String, role: String = "rw", ttlSeconds: UInt32 = 300) async {
+        await perform("Creating pairing…") {
+            self.pairingQR = try await self.transport.createDevicePairing(
+                nameHint: nameHint.isEmpty ? nil : nameHint, role: role, ttlSeconds: ttlSeconds)
+        }
+    }
+
+    public func dismissDevicePairing() { pairingQR = nil }
+
+    public func revokeDevice(_ device: PairedDevice) async {
+        guard !refuseIfReadOnly("revoke devices") else { return }
+        await perform("Revoking device…") {
+            _ = try await self.transport.revokeDevice(deviceID: device.deviceID)
+            self.devices = try await self.transport.listDevices().devices
+        }
+    }
+
+    // MARK: Configured sync folders
+
+    public func refreshSyncFolders() async {
+        guard vaultState == .unlocked else { return }
+        do {
+            syncFolders = try await transport.listSyncFolders().folders
+        } catch {
+            report(error)
+        }
+    }
+
+    public func addSyncFolder(localPath: String, remotePath: String, twoWay: Bool, intervalSecs: UInt64) async {
+        await saveSyncFolder(SyncFolderInfo(
+            id: UUID().uuidString, localPath: localPath, remotePath: remotePath,
+            twoWay: twoWay, intervalSecs: intervalSecs, enabled: true))
+    }
+
+    public func saveSyncFolder(_ folder: SyncFolderInfo) async {
+        guard !refuseIfReadOnly("configure sync folders") else { return }
+        await perform("Saving sync folder…") {
+            _ = try await self.transport.upsertSyncFolder(folder)
+            self.syncFolders = try await self.transport.listSyncFolders().folders
+        }
+    }
+
+    public func removeSyncFolder(_ folder: SyncFolderInfo) async {
+        guard !refuseIfReadOnly("remove sync folders") else { return }
+        await perform("Removing sync folder…") {
+            _ = try await self.transport.removeSyncFolder(id: folder.id)
+            self.syncFolders = try await self.transport.listSyncFolders().folders
+        }
+    }
+
+    public func setSyncFolderEnabled(_ folder: SyncFolderInfo, enabled: Bool) async {
+        guard !refuseIfReadOnly("change sync folders") else { return }
+        await perform(enabled ? "Enabling sync folder…" : "Disabling sync folder…") {
+            _ = try await self.transport.setSyncFolderEnabled(id: folder.id, enabled: enabled)
+            self.syncFolders = try await self.transport.listSyncFolders().folders
+        }
+    }
+
+    public func runSyncFolder(_ folder: SyncFolderInfo) async {
+        guard !refuseIfReadOnly("sync folders") else { return }
+        await perform("Syncing folder…") {
+            _ = try await self.transport.runSyncFolder(id: folder.id)
+            self.syncFolders = try await self.transport.listSyncFolders().folders
         }
     }
 }

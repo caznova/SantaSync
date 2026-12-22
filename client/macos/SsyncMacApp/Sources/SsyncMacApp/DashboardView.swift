@@ -87,6 +87,13 @@ struct DashboardView: View {
                             symbol: "icloud.and.arrow.up"
                         )
                     }
+                    GridRow {
+                        StatTile(
+                            title: "Last Sync",
+                            value: lastSyncText,
+                            symbol: "clock.arrow.circlepath"
+                        )
+                    }
                 }
 
                 if let storage = vm.storage, storage.totalBytes > 0 {
@@ -157,6 +164,11 @@ struct DashboardView: View {
             return "\(Int(d.fraction * 100))% · \(UserMessages.bytes(d.remainingBytes))"
         }
         return browser.pinCount == 0 ? "None" : browser.pinCount.formatted()
+    }
+
+    private var lastSyncText: String {
+        guard let date = vm.status?.lastSync else { return "Never" }
+        return date.formatted(date: .abbreviated, time: .shortened)
     }
 }
 

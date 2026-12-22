@@ -13,6 +13,12 @@ struct SetupView: View {
         var id: String { rawValue }
     }
 
+    enum SetupMethod: String, CaseIterable, Identifiable {
+        case manual = "Server URL + Token"
+        case pairing = "Pair with Link / Code"
+        var id: String { rawValue }
+    }
+
     @State private var serverURL = (Bundle.main.object(forInfoDictionaryKey: "SSYNCDefaultServerURL") as? String)
         ?? ProcessInfo.processInfo.environment["SSYNC_DEFAULT_SERVER_URL"]
         ?? ""
@@ -21,6 +27,8 @@ struct SetupView: View {
     @State private var password = ""
     @State private var passwordConfirm = ""
     @State private var mode: Mode = .join
+    @State private var setupMethod: SetupMethod = .manual
+    @State private var pairingLink = ""
     @State private var insecureConfirmed = false
     @State private var showInsecureAlert = false
     @State private var pendingAction: (() -> Void)?
@@ -56,6 +64,43 @@ struct SetupView: View {
                 }
             }
 
+            Picker("Setup method", selection: $setupMethod) {
+                ForEach(SetupMethod.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: setupMethod) { _, _ in insecureConfirmed = false }
+
+            if setupMethod == .pairing {
+                LabeledField("Pairing Link") {
+                    TextField("ssync://pair?u=…&c=…", text: $pairingLink)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                }
+                LabeledField("Device Name") {
+                    TextField("My Mac", text: $deviceName)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                }
+                LabeledField("Vault Password") {
+                    SecureField("Password", text: $password).textFieldStyle(.roundedBorder)
+                }
+                Text("Paste the pairing link shown on the device that shares the vault (ssync://pair?u=…&c=…). The link carries no password; this Mac claims its own device token.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    submitPairing()
+                } label: {
+                    Text("Join with Pairing Link").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(
+                    vm.isBusy || password.isEmpty
+                        || pairingLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if setupMethod == .manual {
             LabeledField("Server URL") {
                 TextField("https://ssync.example.net", text: $serverURL)
                     .textFieldStyle(.roundedBorder)
@@ -177,6 +222,7 @@ struct SetupView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(vm.isBusy || password.isEmpty || (mode == .create && password != passwordConfirm))
+            }
         }
         .onDisappear {
             // Also covers a lock switching the UI away mid-entry: no secret outlives the form.
@@ -214,6 +260,14 @@ struct SetupView: View {
 
     private func loadTokenFile() {
         if let t = TokenFile.load(vm: vm) { token = t }
+    }
+
+    private func submitPairing() {
+        let (link, name, p) = (pairingLink, deviceName, password)
+        pairingLink = ""
+        password = ""
+        passwordConfirm = ""
+        Task { await vm.joinVaultViaPairing(pairingUri: link, deviceName: name, password: p) }
     }
 }
 

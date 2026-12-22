@@ -172,6 +172,197 @@ fn csharp_methods_dispatch() {
 }
 
 #[test]
+fn pairing_status_and_quota_over_stdio() {
+    let server = TestServer::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = "pairing passphrase";
+    let mut owner = Client::open(&tmp.path().join("owner"));
+    let mut joiner = Client::open(&tmp.path().join("joiner"));
+    owner.call("init_vault", config(&server, pw));
+    assert!(owner.call("server_stats", json!({}))["quota_bytes"].is_null());
+    server.set_quota(Some((2048, 512)));
+    let stats = owner.call("server_stats", json!({}));
+    assert_eq!(stats["quota_bytes"], 2048);
+    assert_eq!(stats["used_bytes"], 512);
+    owner.err(
+        "create_device_pairing",
+        json!({"ttl_seconds":0}),
+        "invalid_argument",
+    );
+    let pairing = owner.call(
+        "create_device_pairing",
+        json!({"role":"ro","ttl_seconds":60}),
+    );
+    let width = pairing["width"].as_u64().unwrap() as usize;
+    let modules = pairing["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), width * width);
+    assert!(modules.iter().any(|m| m == true) && modules.iter().any(|m| m == false));
+    assert!(
+        pairing["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("ssync://pair?")
+    );
+    let params = json!({"pairing_uri":pairing["uri"],"device_name":"another PC"});
+    owner.err("join_with_pairing_uri", params.clone(), "invalid_argument");
+    let claimed = joiner.call("join_with_pairing_uri", params);
+    let id = &claimed["device_id"];
+    assert_eq!(claimed["role"], "ro");
+    assert!(claimed.get("token").is_none());
+    assert_eq!(joiner.call("status", json!({}))["vault_state"], "locked");
+    joiner.err(
+        "unlock_password",
+        json!({"password":"wrong"}),
+        "wrong_password",
+    );
+    joiner.call("unlock_password", json!({"password":pw}));
+    joiner.call("sync_now", json!({}));
+    assert!(
+        joiner.call("status", json!({}))["last_sync_at_ms"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    let list = joiner.call("list_devices", json!({}));
+    let dev = &list["devices"][0];
+    assert_eq!(&dev["device_id"], id);
+    assert_eq!(dev["name"], "another PC");
+    assert_eq!(dev["is_current"], true);
+    assert_eq!(dev["revocable"], false);
+    assert!(dev["last_sync_at_ms"].as_u64().unwrap() > 0);
+    joiner.err("revoke_device", json!({"device_id":id}), "invalid_argument");
+    joiner.call("lock", json!({}));
+    assert!(joiner.call("status", json!({}))["last_sync_at_ms"].is_null());
+    joiner.call("unlock_password", json!({"password":pw}));
+    assert!(joiner.call("status", json!({}))["last_sync_at_ms"].is_u64());
+    assert_eq!(
+        owner.call("revoke_device", json!({"device_id":id}))["revoked"],
+        true
+    );
+    assert_eq!(owner.call("list_devices", json!({}))["devices"], json!([]));
+    joiner.err("list_devices", json!({}), "unauthorized");
+    owner.close();
+    joiner.close();
+}
+
+#[test]
+fn configured_two_way_folders_run_manually_and_only_tick_unlocked() {
+    let server = TestServer::start().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    let state = path.join("state");
+    let local = path.join("local");
+    std::fs::create_dir(&local).unwrap();
+    let pw = "folder passphrase";
+    let mut c = Client::open(&state);
+    c.err("list_sync_folders", json!({}), "not_configured");
+    c.call("init_vault", config(&server, pw));
+    let remote = c.call(
+        "create_folder",
+        json!({"parent_id":ssync_core::ROOT_ID,"name":"work"}),
+    )["id"]
+        .clone();
+    c.err(
+        "upsert_sync_folder",
+        json!({"id":"private","local_path":path,"remote_path":"/work"}),
+        "invalid_argument",
+    );
+    let pair = json!({"id":"work","local_path":local,"remote_path":"/work","interval_secs":1,"enabled":false});
+    c.call("upsert_sync_folder", pair);
+    c.err(
+        "upsert_sync_folder",
+        json!({"id":"overlap","local_path":local,"remote_path":"/"}),
+        "folder_sync_overlap",
+    );
+    let list = c.call("list_sync_folders", json!({}));
+    let folder = &list["folders"][0];
+    assert_eq!(folder["id"], "work");
+    assert_eq!(folder["remote_path"], "/work");
+    assert_eq!(folder["two_way"], true);
+    assert_eq!(folder["interval_secs"], 1);
+    assert_eq!(folder["enabled"], false);
+    c.err("run_sync_folder", json!({"id":"work"}), "invalid_argument");
+    std::fs::write(local.join("upload.txt"), b"local payload").unwrap();
+    std::fs::write(local.join(".ssyncignore"), b".ssyncignore\nignored.txt\n").unwrap();
+    std::fs::write(local.join("ignored.txt"), b"ignore me").unwrap();
+    let source = path.join("remote.txt");
+    std::fs::write(&source, b"remote payload").unwrap();
+    c.call(
+        "upload_file",
+        json!({"local_path":source,"parent_id":remote,"job_id":"remote"}),
+    );
+    c.call(
+        "set_sync_folder_enabled",
+        json!({"id":"work","enabled":true}),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let result = loop {
+        let r = c.request("run_sync_folder", json!({"id":"work"}));
+        if r["ok"] == true {
+            break r["result"].clone();
+        }
+        assert_eq!(r["error"]["code"], "folder_sync_busy");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(result["downloaded_added"].as_u64().unwrap() <= 1);
+    assert!(result["uploaded_added"].as_u64().unwrap() <= 1);
+    assert_eq!(
+        std::fs::read(local.join("remote.txt")).unwrap(),
+        b"remote payload"
+    );
+    assert_eq!(
+        c.call("list_children", json!({"parent_id":remote}))["total"],
+        2
+    );
+    let list = c.call("list_sync_folders", json!({}));
+    assert!(list["folders"][0]["last_sync_at_ms"].is_u64());
+    assert!(list["folders"][0]["last_status"].is_string());
+    c.call("lock", json!({}));
+    c.err("run_sync_folder", json!({"id":"work"}), "locked");
+
+    let mut peer = Client::open(&path.join("peer"));
+    peer.call("configure_and_join", config(&server, pw));
+    std::fs::write(&source, b"during lock").unwrap();
+    peer.call(
+        "upload_file",
+        json!({"local_path":source,"parent_id":remote,"relative_path":"next.txt","job_id":"next"}),
+    );
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(!local.join("next.txt").exists());
+    c.call("unlock_password", json!({"password":pw}));
+    wait_for_folder_file(&local.join("next.txt"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let r = c.request("remove_sync_folder", json!({"id":"work"}));
+        if r["ok"] == true {
+            break;
+        }
+        assert_eq!(r["error"]["code"], "folder_sync_busy");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(c.call("list_sync_folders", json!({}))["folders"], json!([]));
+    assert_eq!(
+        std::fs::read(local.join("next.txt")).unwrap(),
+        b"during lock"
+    );
+    peer.close();
+    c.close();
+}
+
+fn wait_for_folder_file(path: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !path.is_file() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "folder sync did not produce {path:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
 fn lifecycle_and_operations_over_stdio() {
     let server = TestServer::start().unwrap();
     let tmp = tempfile::tempdir().unwrap();

@@ -34,14 +34,19 @@ All encryption, key derivation, chunking, indexing, and user interfaces live in 
 - **Role-Separated Credentials & Zero-Downtime Rotation:** Supports named bearer credentials separating read-write, read-only, checkpoint publisher, and GC operator privileges, evaluated in constant time (`subtle`) and reloadable live via `SIGHUP`.
 - **Admission Control & Observability:** Optional token-bucket rate limiting, concurrent upload admission caps with `Retry-After` signaling, free-disk space watermarks (`--enable-limits`), structured JSON audit logging (`--audit-json`), and live operational metrics (`--ops-stats`).
 
+### 6. Multi-Vault, Devices & Offsite Copies (all opt-in)
+- **Multi-Vault & Quotas:** Isolated vaults under `/vaults/<id>/`, each with its own data, credentials and logical quota.
+- **Device Management:** Single-use pairing codes, per-device tokens, last-sync times and live revocation.
+- **Replication & S3/R2 Backup:** Zero-knowledge pull replication and incremental S3-compatible backup/restore.
+
 ---
 
 ## System Ecosystem
 
 | Repository | Role |
 |---|---|
-| **[`sSync-server`](https://github.com/caznova/sSync-server)** *(this repo)* | Zero-knowledge Rust HTTP/1.1 & HTTP/2 storage server, append-only journal, sharded loose + pack blob engine, conformance suite, and deployment/backup tooling. |
-| **[`sSync-client`](https://github.com/caznova/sSync-client)** | Client-side Rust cryptographic core (XChaCha20-Poly1305, Argon2id, BLAKE3, SQLCipher), `ssync` CLI, and native apps for **macOS**, **iOS**, and **Android**. |
+| **[`server/`](README.md)** *(this workspace)* | Zero-knowledge Rust HTTP/1.1 & HTTP/2 storage server, append-only journal, sharded loose + pack blob engine, conformance suite, and deployment/backup tooling. |
+| **[`../client/`](../client/README.md)** | Client-side Rust cryptographic core (XChaCha20-Poly1305, Argon2id, BLAKE3, SQLCipher), `ssync` CLI, and native apps for **macOS**, **Windows**, **iOS**, and **Android**. |
 
 ---
 
@@ -117,13 +122,39 @@ docker compose -f deploy/compose.yaml up -d --build
 ./target/release/ssync-server recover --data-dir ./ssync-data
 ```
 
+### 4. Named Vaults, Replication & S3 Backup
+
+```json
+{ "vaults": [ { "id": "work", "data_dir": "/srv/ssync/work", "quota_bytes": 1073741824,
+  "tokens_file": "/etc/ssync/work.tokens", "enable_devices": true, "enable_replication": true } ] }
+```
+
+Unset per-vault options inherit the top-level flags, except the quota. Pass the file with `--vaults-config`.
+
+```sh
+# Pull a verified replica (for a named vault, use https://host/vaults/<id>)
+ssync-server replicate --from https://host --token-file ./token --data-dir ./replica --follow
+
+# Incremental S3/R2 backup of a stopped server, and restore into an empty directory
+ssync-server backup-s3 --source-stopped --data-dir ./ssync-data --s3-config ./s3.json
+ssync-server restore-s3 --data-dir ./ssync-restored --s3-config ./s3.json
+```
+
+The S3 config is a private (`0600`) JSON file: `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, and optional `prefix`, `path_style`, `ca_file`. The device registry is not replicated or backed up.
+
 ---
 
 ## Configuration Reference
 
 | CLI Flag | Environment Variable | Description |
 |---|---|---|
-| `--data-dir <PATH>` | `SSYNC_DATA_DIR` | Exclusive `0700` server data directory *(required)* |
+| `--data-dir <PATH>` | `SSYNC_DATA_DIR` | Exclusive `0700` data directory of the root vault *(required without named vaults)* |
+| `--vault <id>=<PATH>[:quota=<bytes>]` | `SSYNC_VAULT` | Named vault served at `/vaults/<id>` (repeatable) |
+| `--vaults-config <PATH>` | `SSYNC_VAULTS_CONFIG` | Private (`0600`) JSON file of named vaults with per-vault options |
+| `--quota-bytes <N>` | `SSYNC_QUOTA_BYTES` | Logical quota of the `--data-dir` vault (`507` when exceeded) |
+| `--enable-devices` | `SSYNC_ENABLE_DEVICES` | Device pairing, last-sync times and revocation (`/v1/devices`) |
+| `--enable-replication` | `SSYNC_ENABLE_REPLICATION` | Serve `/v1/replication/*` for `replicate` |
+| `--s3-backup-config <PATH>` | `SSYNC_S3_BACKUP_CONFIG` | Background S3/R2 backup of the `--data-dir` vault only |
 | `--listen <ADDR>` | `SSYNC_LISTEN` | Bind socket address (default: `127.0.0.1:8787`) |
 | `--tokens-file <PATH>` | `SSYNC_TOKENS_FILE` | Bearer token allowlist file (`0600`, mutually exclusive with `--named-tokens-file`) |
 | `--named-tokens-file <PATH>` | `SSYNC_NAMED_TOKENS_FILE` | Role-aware named credential file (`SIGHUP`-reloadable) |
@@ -154,5 +185,5 @@ docker compose -f deploy/compose.yaml up -d --build
 
 ## Related Workspace & License
 
-- **[`../client/`](../client/README.md)** — Unified Rust cryptographic core, `ssync` CLI, and native client apps for macOS, iOS, and Android.
+- **[`../client/`](../client/README.md)** — Unified Rust cryptographic core, `ssync` CLI, and native client apps for macOS, Windows, iOS, and Android.
 - **License:** [MIT License](../LICENSE)

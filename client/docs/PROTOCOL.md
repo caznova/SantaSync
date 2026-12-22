@@ -92,7 +92,7 @@ being HTTP/1.1; HTTP/2 protocol or framing errors use HTTP/2 stream or connectio
 | 429 | `upload_busy` | too many concurrent uploads for this credential or the server; carries `Retry-After: 1` |
 | 408 | `request_timeout` | a mutation body was not fully received within the window; the server closes the connection |
 | 500 | `internal` | server fault; the write was not acknowledged |
-| 507 | `insufficient_storage` | disk full; the write was not acknowledged |
+| 507 | `insufficient_storage` | disk full or vault quota (§14) exceeded; the write was not acknowledged |
 
 The `429` and `408` denials exist only while the operator has enabled limits, but a client must handle them at
 any time. They are always decided before anything is stored.
@@ -178,7 +178,7 @@ health asserts HTTP service liveness only.
 
 On the Phase 3 v1 service, both `GET /v1/health` and `GET /v1/stats` add `"protocol_revision": 3` and a
 `"capabilities"` array of strings. `"protocol": 1` remains unchanged. The array lists the enabled features
-from `["gc", "checkpoint", "batch_blobs", "fetch_batch", "h2", "packfile", "blob_16m_framed"]` (no duplicates;
+from `["gc", "checkpoint", "batch_blobs", "fetch_batch", "h2", "packfile", "blob_16m_framed", "replication", "quota", "devices", "multivault"]` (no duplicates;
 order is not significant). An absent array or absent capability means the corresponding feature is not
 advertised; clients ignore unrecognized entries. `gc` and `checkpoint` advertise feature availability, not
 permission; §10 discovery and authorization remain authoritative. The managed-only health reply retains its
@@ -738,3 +738,73 @@ retry behavior, and all wire and durability guarantees, including validation bef
 acknowledgment only after durability. Compaction does not grant new deletion rights or change the retention
 rules in §§10–11.
 
+## 13. Multi-vault prefix routing (capability `multivault`)
+
+A server MAY serve named vaults next to, or instead of, the root vault. Every `/v1/*` and `/v2/gc/*` route of a
+named vault is at `/vaults/{vault_id}/v1/*` and `/vaults/{vault_id}/v2/*`, with the same grammar, status codes
+and semantics as at the root. `/v2/managed` is not available under a prefix.
+
+- `vault_id` matches `[a-z0-9][a-z0-9_-]{0,31}` and is not `v1` or `v2`.
+- A client treats `https://host/vaults/{vault_id}` as its base URL.
+- Each vault has its own data, log, vault header, extensions, limits and devices. Nothing is shared or
+  deduplicated between vaults.
+- Each vault has its own credential set, unless the operator leaves it on the top-level one. A token that the
+  addressed vault does not accept is `401`.
+- An unknown vault, like an absent root vault, is `404`. If a root vault exists, its authentication applies
+  first.
+- When any named vault is configured, every vault advertises `multivault`. There is no vault listing route.
+
+## 14. Per-vault logical quota (capability `quota`)
+
+With a non-zero quota, `GET /v1/stats` adds `quota_bytes` and `used_bytes` (`blob_bytes + log_bytes`); without
+one both fields are absent.
+
+- A blob upload (single or batch), log append, vault header write or checkpoint publication that would take
+  `used_bytes`, in-flight uploads and the new bytes above `quota_bytes` returns `507 insufficient_storage`.
+  Nothing from that request is stored.
+- Re-uploading a stored blob, or retrying a stored record id, adds no bytes and succeeds on a full vault.
+- Vault header and checkpoint bytes are checked but not counted in `used_bytes`.
+- Reads are never refused. A client MUST NOT retry a `507` unchanged until space or quota changes.
+
+## 15. Devices: pairing, registry, last sync and revocation (`/v1/devices*`, capability `devices`)
+
+Off by default; when off these paths are unknown routes. Request bodies are JSON of at most 4096 bytes with
+`Content-Length`, parsed strictly. `ro` credentials may list but not pair or revoke (`403`). Labels match
+`[A-Za-z0-9._-]{1,64}`.
+
+| route | auth | request | success |
+|---|---|---|---|
+| `POST /v1/devices/pairings` | `rw` | `{"role"?: "ro"\|"rw", "ttl_seconds"?: u64, "name_hint"?: label}` | `201 {pairing_id, pairing_code, expires_at_ms, role}` |
+| `POST /v1/devices/pairings/claim` | none | `{"pairing_code": string, "device_name": label}` | `200 {device_id, device_name, role, token, created_at_ms}` |
+| `GET /v1/devices` | any | | `200 {"devices": [...]}` |
+| `DELETE /v1/devices/{id}` | `rw` | | `200 {"revoked": true, "device_id": id}` |
+
+- `role` defaults to `rw`; `ttl_seconds` defaults to 300 and is clamped to 60..900.
+- A pairing code is single-use, lives only in server memory (a restart voids it) and is returned once, as is the
+  device `token`. Both replies carry `Cache-Control: no-store`. An unknown, used or expired code is `401`
+  (or `429` once the denial budget is exhausted).
+- At most 32 pairings are active (`429 too_many_pairings`), and devices plus active pairings are at most 1024
+  (`409 too_many_devices`).
+- A device token is an ordinary bearer token for that vault only, with the paired role.
+- Each list entry has `device_id`, `name`, `role`, `created_at_ms`, `last_sync_at_ms`, `is_current` and
+  `revocable`. Configured credentials appear as `static:<label>` with a null `created_at_ms`.
+- `last_sync_at_ms` (null if never) updates on authenticated requests to `/v1/log`, `/v1/log/head`,
+  `/v1/log/wait`, `/v1/stats`, `/v1/vault` and `/v1/checkpoint`. Clients MAY send `X-SSync-Device: <label>` on
+  them. It is persisted within seconds and on shutdown, and can lag after a crash.
+- Revocation takes effect immediately: later requests with that token are `401`. A static entry is `403`, an
+  unknown id `404`. Revoking does not rotate vault keys or erase data a device already holds.
+- The server additionally observes device names, labels and last-sync times. The registry is not part of
+  replication (§16) or S3 backup.
+
+## 16. Pull replication (`/v1/replication/*`, capability `replication`)
+
+Served only for vaults with replication enabled; otherwise both routes return `404` after authentication.
+Read-only, open to any valid credential of the vault. A named vault serves them under its prefix (§13).
+
+- `GET /v1/replication/manifest?after=<blob id>&limit=<1..4096>` returns `blobs` (`id`, `size`, ascending),
+  `next_after` (null on the last page), `log_head`, `journal_bytes`, `vault_initialized`, `vault_etag` and
+  `has_checkpoint`. The journal bound is taken before the blob listing.
+- `GET /v1/replication/journal?offset=<u64>&max_bytes=<1..4194304>` returns committed raw journal bytes, with
+  the committed length in `x-ssync-journal-len`. An offset past the end returns `416`.
+
+A client makes every blob durable before advancing its journal to a manifest's `journal_bytes`.

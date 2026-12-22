@@ -670,15 +670,18 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
     public var maxDownloadBps: UInt64?
     /// True when the configured token is read-only (writes answer `forbidden`); false when omitted.
     public var readOnly: Bool
+    /// Last successful sync as Unix milliseconds; omitted while locked or by older helpers.
+    public var lastSyncAtMs: Int64?
 
     public init(
         vaultState: VaultStateKind, mounted: Bool = false, mountPath: String? = nil, serverURL: String? = nil,
         deviceName: String? = nil, headSeq: UInt64 = 0, pendingUploads: UInt64 = 0, syncing: Bool = false,
         storage: StorageStats? = nil, freeBytes: UInt64? = nil, spaceReserveBytes: UInt64? = nil,
         pinCount: UInt64? = nil, trashCount: UInt64? = nil, mountMode: MountMode? = nil, maxUploadBps: UInt64? = nil,
-        maxDownloadBps: UInt64? = nil, readOnly: Bool = false
+        maxDownloadBps: UInt64? = nil, readOnly: Bool = false, lastSyncAtMs: Int64? = nil
     ) {
         self.readOnly = readOnly
+        self.lastSyncAtMs = lastSyncAtMs
         self.vaultState = vaultState
         self.mounted = mounted
         self.mountPath = mountPath
@@ -715,6 +718,7 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
         case maxUploadBps = "max_upload_bps"
         case maxDownloadBps = "max_download_bps"
         case readOnly = "read_only"
+        case lastSyncAtMs = "last_sync_at_ms"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -736,6 +740,13 @@ public struct DaemonStatus: Sendable, Codable, Hashable {
         maxUploadBps = try c.decodeIfPresent(UInt64.self, forKey: .maxUploadBps)
         maxDownloadBps = try c.decodeIfPresent(UInt64.self, forKey: .maxDownloadBps)
         readOnly = (try? c.decodeIfPresent(Bool.self, forKey: .readOnly)) ?? false
+        lastSyncAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .lastSyncAtMs)) ?? nil
+    }
+
+    /// Time of the last successful sync, when the helper reported one.
+    public var lastSync: Date? {
+        guard let ms = lastSyncAtMs, ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
     }
 }
 
@@ -1098,14 +1109,23 @@ public struct ServerStats: Sendable, Codable, Hashable {
     public var healthLive: Bool?
     /// Operator counters (`ops`); omitted by older servers.
     public var ops: ServerOpsStats?
+    /// Server-side vault quota in bytes; omitted when the server sets no quota.
+    public var quotaBytes: UInt64?
+    /// Bytes used against `quotaBytes`; omitted when the server sets no quota.
+    public var usedBytes: UInt64?
+    /// Last successful sync as Unix milliseconds; omitted by older helpers.
+    public var lastSyncAtMs: Int64?
 
     public init(
         protocol: UInt32 = 1, serverVersion: String = "", vaultInitialized: Bool = true, blobCount: UInt64 = 0,
         blobBytes: UInt64 = 0, logHead: UInt64 = 0, logBytes: UInt64 = 0, diskFreeBytes: UInt64? = nil,
         diskTotalBytes: UInt64? = nil, diskWarning: Bool? = nil, lastScrubMs: Int64? = nil,
         scrubCorruptCount: UInt64? = nil, waitingPolls: UInt64? = nil, healthLive: Bool? = nil,
-        ops: ServerOpsStats? = nil
+        ops: ServerOpsStats? = nil, quotaBytes: UInt64? = nil, usedBytes: UInt64? = nil, lastSyncAtMs: Int64? = nil
     ) {
+        self.quotaBytes = quotaBytes
+        self.usedBytes = usedBytes
+        self.lastSyncAtMs = lastSyncAtMs
         self.waitingPolls = waitingPolls
         self.healthLive = healthLive
         self.ops = ops
@@ -1135,6 +1155,12 @@ public struct ServerStats: Sendable, Codable, Hashable {
         return min(1, max(0, Double(total &- min(free, total)) / Double(total)))
     }
 
+    /// 0...1 used fraction of the server quota, when the server reports one.
+    public var quotaUsedFraction: Double? {
+        guard let quota = quotaBytes, quota > 0 else { return nil }
+        return min(1, max(0, Double(usedBytes ?? 0) / Double(quota)))
+    }
+
     enum CodingKeys: String, CodingKey {
         case `protocol`
         case serverVersion = "server_version"
@@ -1151,6 +1177,9 @@ public struct ServerStats: Sendable, Codable, Hashable {
         case waitingPolls = "waiting_polls"
         case healthLive = "health_live"
         case ops
+        case quotaBytes = "quota_bytes"
+        case usedBytes = "used_bytes"
+        case lastSyncAtMs = "last_sync_at_ms"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1178,6 +1207,9 @@ public struct ServerStats: Sendable, Codable, Hashable {
         waitingPolls = (try? c.decodeIfPresent(UInt64.self, forKey: .waitingPolls)) ?? nil
         healthLive = (try? c.decodeIfPresent(Bool.self, forKey: .healthLive)) ?? nil
         ops = (try? c.decodeIfPresent(ServerOpsStats.self, forKey: .ops)) ?? nil
+        quotaBytes = (try? c.decodeIfPresent(UInt64.self, forKey: .quotaBytes)) ?? nil
+        usedBytes = (try? c.decodeIfPresent(UInt64.self, forKey: .usedBytes)) ?? nil
+        lastSyncAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .lastSyncAtMs)) ?? nil
     }
 }
 
@@ -1261,5 +1293,216 @@ public struct TransferLimits: Sendable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case maxUploadBps = "max_upload_bps"
         case maxDownloadBps = "max_download_bps"
+    }
+}
+
+// MARK: - Device pairing & registry
+
+/// QR payload of `create_device_pairing`: a scannable `modules` grid (`width x width`, row-major).
+public struct DevicePairingQr: Sendable, Codable, Hashable {
+    /// `ssync://pair?u=…&c=…` link encoded by the QR.
+    public var uri: String
+    public var pairingID: String
+    public var pairingCode: String
+    public var expiresAtMs: Int64
+    /// `rw` or `ro`.
+    public var role: String
+    /// Side length of the `modules` grid in modules.
+    public var width: UInt32
+    /// `width * width` booleans, row-major; `true` = dark module.
+    public var modules: [Bool]
+
+    enum CodingKeys: String, CodingKey {
+        case uri
+        case pairingID = "pairing_id"
+        case pairingCode = "pairing_code"
+        case expiresAtMs = "expires_at_ms"
+        case role, width, modules
+    }
+
+    public init(
+        uri: String, pairingID: String, pairingCode: String, expiresAtMs: Int64, role: String,
+        width: UInt32, modules: [Bool]
+    ) {
+        self.uri = uri
+        self.pairingID = pairingID
+        self.pairingCode = pairingCode
+        self.expiresAtMs = expiresAtMs
+        self.role = role
+        self.width = width
+        self.modules = modules
+    }
+
+    public var expiresAt: Date? {
+        expiresAtMs > 0 ? Date(timeIntervalSince1970: Double(expiresAtMs) / 1000) : nil
+    }
+}
+
+/// One entry of `list_devices` (device registry wire contract).
+public struct PairedDevice: Sendable, Codable, Hashable, Identifiable {
+    public var deviceID: String
+    public var name: String
+    /// `rw` or `ro`.
+    public var role: String
+    public var createdAtMs: UInt64?
+    public var lastSyncAtMs: UInt64?
+    public var isCurrent: Bool
+    public var revocable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case name, role
+        case createdAtMs = "created_at_ms"
+        case lastSyncAtMs = "last_sync_at_ms"
+        case isCurrent = "is_current"
+        case revocable
+    }
+
+    public init(
+        deviceID: String, name: String, role: String, createdAtMs: UInt64? = nil,
+        lastSyncAtMs: UInt64? = nil, isCurrent: Bool = false, revocable: Bool = false
+    ) {
+        self.deviceID = deviceID
+        self.name = name
+        self.role = role
+        self.createdAtMs = createdAtMs
+        self.lastSyncAtMs = lastSyncAtMs
+        self.isCurrent = isCurrent
+        self.revocable = revocable
+    }
+
+    public var id: String { deviceID }
+
+    public var lastSync: Date? {
+        guard let ms = lastSyncAtMs, ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+}
+
+/// Result of `list_devices`.
+public struct DeviceListResult: Sendable, Codable, Hashable {
+    public var devices: [PairedDevice]
+
+    public init(devices: [PairedDevice]) {
+        self.devices = devices
+    }
+}
+
+/// Result of `join_with_pairing_uri` (the claim reply; the token never leaves the helper).
+public struct JoinPairingResult: Sendable, Codable, Hashable {
+    public var serverUrl: String
+    public var deviceID: String
+    public var deviceName: String
+    public var role: String
+    public var createdAtMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case serverUrl = "server_url"
+        case deviceID = "device_id"
+        case deviceName = "device_name"
+        case role
+        case createdAtMs = "created_at_ms"
+    }
+
+    public init(serverUrl: String, deviceID: String, deviceName: String, role: String, createdAtMs: UInt64) {
+        self.serverUrl = serverUrl
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.role = role
+        self.createdAtMs = createdAtMs
+    }
+}
+
+// MARK: - Configured sync folders
+
+/// One configured sync folder pair (`store.db` `sync_folders` row).
+public struct SyncFolderInfo: Sendable, Codable, Hashable, Identifiable {
+    public var id: String
+    public var localPath: String
+    public var remotePath: String
+    public var twoWay: Bool
+    public var intervalSecs: UInt64
+    public var enabled: Bool
+    public var lastSyncAtMs: Int64?
+    public var lastStatus: String?
+    public var lastError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case localPath = "local_path"
+        case remotePath = "remote_path"
+        case twoWay = "two_way"
+        case intervalSecs = "interval_secs"
+        case enabled
+        case lastSyncAtMs = "last_sync_at_ms"
+        case lastStatus = "last_status"
+        case lastError = "last_error"
+    }
+
+    public init(
+        id: String, localPath: String, remotePath: String, twoWay: Bool, intervalSecs: UInt64,
+        enabled: Bool, lastSyncAtMs: Int64? = nil, lastStatus: String? = nil, lastError: String? = nil
+    ) {
+        self.id = id
+        self.localPath = localPath
+        self.remotePath = remotePath
+        self.twoWay = twoWay
+        self.intervalSecs = intervalSecs
+        self.enabled = enabled
+        self.lastSyncAtMs = lastSyncAtMs
+        self.lastStatus = lastStatus
+        self.lastError = lastError
+    }
+
+    public var lastSync: Date? {
+        guard let ms = lastSyncAtMs, ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+}
+
+/// Result of `list_sync_folders`.
+public struct SyncFolderListResult: Sendable, Codable, Hashable {
+    public var folders: [SyncFolderInfo]
+
+    public init(folders: [SyncFolderInfo]) {
+        self.folders = folders
+    }
+}
+
+/// Result of `run_sync_folder`.
+public struct SyncFolderRunResult: Sendable, Codable, Hashable {
+    public var uploadedAdded: UInt64
+    public var uploadedEdited: UInt64
+    public var downloadedAdded: UInt64
+    public var downloadedEdited: UInt64
+    public var localDeleted: UInt64
+    public var remoteTrashed: UInt64
+    public var conflictsPreserved: UInt64
+    public var unchanged: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case uploadedAdded = "uploaded_added"
+        case uploadedEdited = "uploaded_edited"
+        case downloadedAdded = "downloaded_added"
+        case downloadedEdited = "downloaded_edited"
+        case localDeleted = "local_deleted"
+        case remoteTrashed = "remote_trashed"
+        case conflictsPreserved = "conflicts_preserved"
+        case unchanged
+    }
+
+    public init(
+        uploadedAdded: UInt64 = 0, uploadedEdited: UInt64 = 0, downloadedAdded: UInt64 = 0,
+        downloadedEdited: UInt64 = 0, localDeleted: UInt64 = 0, remoteTrashed: UInt64 = 0,
+        conflictsPreserved: UInt64 = 0, unchanged: UInt64 = 0
+    ) {
+        self.uploadedAdded = uploadedAdded
+        self.uploadedEdited = uploadedEdited
+        self.downloadedAdded = downloadedAdded
+        self.downloadedEdited = downloadedEdited
+        self.localDeleted = localDeleted
+        self.remoteTrashed = remoteTrashed
+        self.conflictsPreserved = conflictsPreserved
+        self.unchanged = unchanged
     }
 }

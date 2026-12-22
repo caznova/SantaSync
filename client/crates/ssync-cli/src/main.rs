@@ -11,7 +11,7 @@ mod verify;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use cli::{Cli, Command, Endpoint};
+use cli::{Cli, Command, DevicesAction, Endpoint, JoinEndpoint};
 use ssync_core::{ROOT_ID, VaultState};
 use ssync_net::{Remote, TransportInterrupt};
 use ssync_writer::{ImportOptions, ImportRetries, Writer, WriterTransport};
@@ -25,6 +25,58 @@ use ui::Ui;
 #[cfg(target_os = "macos")]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn setup_join(
+    s: &State,
+    endpoint: JoinEndpoint,
+    pair: Option<String>,
+    trust_checkpoint: bool,
+    strict_h2c: bool,
+    ui: &mut Ui,
+) -> Result<()> {
+    ensure!(
+        s.vault.state() == VaultState::NotConfigured,
+        "store.db already exists; use a fresh --state"
+    );
+    let (resolved, token) = if let Some(uri) = pair {
+        let claimed = s
+            .vault
+            .claim_device_pairing(uri, endpoint.device_name.clone())?;
+        let token_path = state::write_token(&s.dir, &claimed.token)?;
+        (
+            Endpoint {
+                server: claimed.server_url,
+                token_file: token_path,
+                device_name: endpoint.device_name,
+            },
+            zeroize::Zeroizing::new(claimed.token),
+        )
+    } else {
+        let token_file = endpoint
+            .token_file
+            .context("--token-file is required (or join with --pair)")?;
+        let server = endpoint
+            .server
+            .context("--server is required (or join with --pair)")?;
+        let token = state::token(&token_file)?;
+        (
+            Endpoint {
+                server,
+                token_file,
+                device_name: endpoint.device_name,
+            },
+            token,
+        )
+    };
+    ui.remember(&token);
+    let remote = ImportRetries::new(import::import_http(
+        resolved.resolved_server(),
+        &token,
+        strict_h2c,
+    )?);
+    let pw = ui.password("SSYNC_PASSWORD", "Vault password: ", false)?;
+    setup_with_remote(s, resolved, token, pw, false, trust_checkpoint, remote)
+}
 
 fn setup(
     s: &State,
@@ -158,6 +210,10 @@ fn sync(s: &State) -> Result<()> {
     Ok(())
 }
 
+fn show<T: ToString>(v: Option<T>) -> String {
+    v.map_or_else(|| "-".to_string(), |v| v.to_string())
+}
+
 fn status_with_remote(
     s: &State,
     db: &rusqlite::Connection,
@@ -175,6 +231,8 @@ fn status_with_remote(
     let v = &s.vault;
     let f = v.folder_stats(ROOT_ID.into())?;
     let storage = v.storage_stats()?;
+    let status = v.vault_status()?;
+    let stats = remote.stats().ok();
     let local: u64 = db.query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
     println!(
         "server={}\nhead_seq={}\nindexed_seq={}\nfiles={}\ndirectories={}\ntotal_bytes={}\npinned_bytes={}\ncache_bytes={}\nthumb_bytes={}\nindex_bytes={}",
@@ -189,7 +247,43 @@ fn status_with_remote(
         storage.thumb_bytes,
         storage.index_bytes
     );
+    println!(
+        "last_sync_at_ms={}\nquota_bytes={}\nused_bytes={}",
+        show(status.last_sync_at_ms),
+        show(stats.as_ref().and_then(|s| s.quota_bytes)),
+        show(stats.as_ref().and_then(|s| s.used_bytes))
+    );
     println!("vault_id={}", hex::encode(cfg.vault_id));
+    Ok(())
+}
+
+fn devices(v: &ssync_core::Vault, action: DevicesAction) -> Result<()> {
+    match action {
+        DevicesAction::Ls => {
+            for d in v.list_devices()? {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    d.device_id,
+                    d.role,
+                    d.name,
+                    show(d.created_at_ms),
+                    show(d.last_sync_at_ms)
+                );
+            }
+        }
+        DevicesAction::Pair { role, ttl, name } => {
+            let qr = v.create_device_pairing(name, role, ttl)?;
+            println!(
+                "pairing_id={}\npairing_code={}\nexpires_at_ms={}\nuri={}",
+                qr.pairing_id, qr.pairing_code, qr.expires_at_ms, qr.uri
+            );
+            println!("{}", qr.terminal);
+        }
+        DevicesAction::Revoke { device_id } => {
+            v.revoke_device(device_id)?;
+            println!("revoked");
+        }
+    }
     Ok(())
 }
 
@@ -197,8 +291,13 @@ fn run(args: Cli, ui: &mut Ui) -> Result<()> {
     let strict_h2c = args.strict_h2c;
     match &args.command {
         Command::Init(e) => import::validate_strict_h2c_origin(e.resolved_server(), strict_h2c)?,
-        Command::Join { endpoint, .. } => {
-            import::validate_strict_h2c_origin(endpoint.resolved_server(), strict_h2c)?;
+        Command::Join { endpoint, pair, .. } => {
+            if let Some(uri) = pair {
+                let (url, _) = ssync_core::parse_pairing_uri(uri)?;
+                import::validate_strict_h2c_origin(&url, strict_h2c)?;
+            } else if let Some(server) = &endpoint.server {
+                import::validate_strict_h2c_origin(server, strict_h2c)?;
+            }
         }
         _ => (),
     }
@@ -216,7 +315,8 @@ fn run(args: Cli, ui: &mut Ui) -> Result<()> {
         Command::Join {
             endpoint,
             trust_checkpoint,
-        } => return setup(&s, endpoint, false, trust_checkpoint, strict_h2c, ui),
+            pair,
+        } => return setup_join(&s, endpoint, pair, trust_checkpoint, strict_h2c, ui),
         other => other,
     };
     ensure!(
@@ -379,6 +479,7 @@ fn run(args: Cli, ui: &mut Ui) -> Result<()> {
             let (remote, stop) = cfg.remote()?;
             status_with_remote(&s, &db, &cfg, &remote, &stop, ui)
         }
+        Command::Devices { action } => devices(v, action),
         Command::Trash { action } => browse::trash(v, action, ui),
         Command::Versions { action } => browse::versions(v, action, ui),
         Command::Init(_)
@@ -441,12 +542,13 @@ mod strict_h2c_cli_tests {
                 device_name: "dev1".into(),
             }),
             Command::Join {
-                endpoint: Endpoint {
-                    server: "https://example.invalid".into(),
-                    token_file: token_file.clone(),
+                endpoint: JoinEndpoint {
+                    server: Some("https://example.invalid".into()),
+                    token_file: Some(token_file.clone()),
                     device_name: "dev2".into(),
                 },
                 trust_checkpoint: false,
+                pair: None,
             },
         ] {
             let cli = Cli {

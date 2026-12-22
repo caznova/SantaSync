@@ -10,7 +10,10 @@ pub use ssync_core::{
     ManagedSweepManifest, ManagedSweepOutcome, ManagedSweepPending, ManagedSweepReceipt,
     ManagedValue, Node, NodeKind, NodeLifecycle, NodeVersion, PinInfo, PinProgress, PinState,
     PublishOutcome, ServerInfo, SortKey, SsyncError, StorageFeatures, StorageStats, SyncResult,
-    TrashItem, UploadRequest, UploadResult, UploadStatus, VaultState,
+    TrashItem, UploadRequest, UploadResult, UploadStatus, VaultState, VaultStatus,
+};
+pub use ssync_core::pairing::{
+    ClaimedDeviceCredentials, DevicePairing, QrCodeData, RegisteredDevice,
 };
 
 #[uniffi::remote(Enum)]
@@ -303,6 +306,50 @@ struct ServerInfo {
     disk_warning: Option<bool>,
     last_scrub_ms: Option<i64>,
     scrub_corrupt_count: Option<u64>,
+    quota_bytes: Option<u64>,
+    used_bytes: Option<u64>,
+}
+#[uniffi::remote(Record)]
+struct VaultStatus {
+    last_sync_at_ms: Option<i64>,
+}
+#[uniffi::remote(Record)]
+struct DevicePairing {
+    pairing_id: String,
+    pairing_code: String,
+    expires_at_ms: u64,
+    role: String,
+}
+#[uniffi::remote(Record)]
+struct RegisteredDevice {
+    device_id: String,
+    name: String,
+    role: String,
+    created_at_ms: Option<u64>,
+    last_sync_at_ms: Option<u64>,
+    is_current: bool,
+    revocable: bool,
+}
+#[uniffi::remote(Record)]
+struct ClaimedDeviceCredentials {
+    server_url: String,
+    device_id: String,
+    device_name: String,
+    role: String,
+    token: String,
+    created_at_ms: i64,
+}
+#[uniffi::remote(Record)]
+struct QrCodeData {
+    uri: String,
+    pairing_id: String,
+    pairing_code: String,
+    expires_at_ms: i64,
+    role: String,
+    width: u32,
+    modules: Vec<bool>,
+    svg: String,
+    terminal: String,
 }
 #[uniffi::remote(Record)]
 struct SyncResult {

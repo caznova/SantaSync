@@ -352,6 +352,8 @@ pub struct ServerStats {
     pub disk_warning: Option<bool>,
     pub last_scrub_ms: Option<i64>,
     pub scrub_corrupt_count: Option<u64>,
+    pub quota_bytes: Option<u64>,
+    pub used_bytes: Option<u64>,
 }
 
 impl std::fmt::Debug for ServerStats {
@@ -371,6 +373,41 @@ impl std::fmt::Debug for ServerStats {
 pub enum PutOutcome {
     Created,
     AlreadyPresent,
+}
+
+/// One entry of `GET /v1/devices` (device registry wire contract).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RegisteredDevice {
+    pub device_id: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default)]
+    pub created_at_ms: Option<u64>,
+    #[serde(default)]
+    pub last_sync_at_ms: Option<u64>,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub revocable: bool,
+}
+
+/// `201 Created` reply of `POST /v1/devices/pairings`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DevicePairing {
+    pub pairing_id: String,
+    pub pairing_code: String,
+    pub expires_at_ms: u64,
+    pub role: String,
+}
+
+/// `200 OK` reply of `POST /v1/devices/pairings/claim`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClaimedDeviceCredentials {
+    pub device_id: String,
+    pub device_name: String,
+    pub role: String,
+    pub token: String,
+    pub created_at_ms: u64,
 }
 
 /// Optional storage capabilities of the server (`GET /v1/storage/features`).
@@ -643,6 +680,25 @@ pub trait Remote: Send + Sync {
         None
     }
     fn stats(&self) -> RemoteResult<ServerStats>;
+    /// `GET /v1/devices` (device registry; default: route absent).
+    fn list_devices(&self) -> RemoteResult<Vec<RegisteredDevice>> {
+        Err(RemoteError::NotFound)
+    }
+    /// `POST /v1/devices/pairings` (authenticated `rw`; default: route absent).
+    fn create_device_pairing(
+        &self,
+        name_hint: Option<&str>,
+        role: Option<&str>,
+        ttl_seconds: Option<u64>,
+    ) -> RemoteResult<DevicePairing> {
+        let _ = (name_hint, role, ttl_seconds);
+        Err(RemoteError::NotFound)
+    }
+    /// `DELETE /v1/devices/{id}` (authenticated `rw`; default: route absent).
+    fn revoke_device(&self, device_id: &str) -> RemoteResult<()> {
+        let _ = device_id;
+        Err(RemoteError::NotFound)
+    }
     fn health(&self) -> RemoteResult<ServerHealth> {
         Err(RemoteError::NotFound)
     }

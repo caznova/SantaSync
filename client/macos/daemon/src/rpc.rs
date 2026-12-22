@@ -8,6 +8,7 @@ mod managed;
 mod media;
 mod password;
 mod preflight;
+mod registry;
 mod stats;
 mod upload;
 use crate::{
@@ -1012,6 +1013,8 @@ impl Daemon {
                 };
                 s["pin_count"] = json!(if unlocked { v.pin_count().ok() } else { None });
                 s["trash_count"] = json!(if unlocked { v.trash_count().ok() } else { None });
+                s["last_sync_at_ms"] =
+                    json!(if unlocked { v.last_sync_at_ms().ok().flatten() } else { None });
                 s["storage"] = if unlocked {
                     storage(&self.state)?
                 } else {
@@ -1019,6 +1022,15 @@ impl Daemon {
                 };
                 Ok(s)
             }
+            "create_device_pairing" => self.create_device_pairing(p),
+            "join_with_pairing_uri" => self.join_with_pairing_uri(p),
+            "list_devices" => self.list_devices(),
+            "revoke_device" => self.revoke_device(p),
+            "list_sync_folders" => self.list_sync_folders(),
+            "upsert_sync_folder" => self.upsert_sync_folder(p),
+            "remove_sync_folder" => self.remove_sync_folder(p),
+            "set_sync_folder_enabled" => self.set_sync_folder_enabled(p),
+            "run_sync_folder" => self.run_sync_folder(p),
             "probe_server" => {
                 let i = self
                     .state

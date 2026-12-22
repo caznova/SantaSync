@@ -9,6 +9,9 @@ extension RedactedDiagnostics {
 
 extension VaultNode: RedactedDiagnostics {}
 extension ServerInfo: RedactedDiagnostics {}
+extension VaultDevice: RedactedDiagnostics {}
+extension VaultPairingCode: RedactedDiagnostics {}
+extension VaultPairedConnection: RedactedDiagnostics {}
 extension PinInfo: RedactedDiagnostics {}
 extension NodeSourceInfo: RedactedDiagnostics {}
 extension UploadCandidate: RedactedDiagnostics {}

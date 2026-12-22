@@ -61,8 +61,13 @@ fn random_access_reads_and_live_server_stats() {
     }
     let s = server.store().stats().unwrap();
     assert!(s.blob_count > 0 && s.blob_bytes > 0 && s.log_head > 0 && s.log_bytes > 0);
+    let mut live = c.call("server_stats", json!({}));
+    assert!(live["last_sync_at_ms"].as_u64().is_some());
+    for k in ["last_sync_at_ms", "quota_bytes", "used_bytes"] {
+        live.as_object_mut().unwrap().remove(k);
+    }
     assert_eq!(
-        c.call("server_stats", json!({})),
+        live,
         json!({"protocol":s.protocol,"server_version":s.server_version,"vault_initialized":true,"blob_count":s.blob_count,"blob_bytes":s.blob_bytes,"log_head":s.log_head,"log_bytes":s.log_bytes,"disk_free_bytes":null,"disk_total_bytes":null,"disk_warning":null,"last_scrub_ms":null,"scrub_corrupt_count":null,"waiting_polls":s.waiting_polls.unwrap()})
     );
     // Force the final blob to be fetched anew and fail after a full chunk

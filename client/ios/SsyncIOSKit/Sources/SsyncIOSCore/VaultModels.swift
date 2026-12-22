@@ -181,12 +181,16 @@ public struct ServerInfo: Sendable, Hashable {
     public var diskWarning: Bool?
     public var lastScrubMs: Int64?
     public var scrubCorruptCount: UInt64?
+    /// Per-vault quota (nil when the server sets none or predates quotas).
+    public var quotaBytes: UInt64?
+    public var usedBytes: UInt64?
 
     public init(
         protocolVersion: UInt32, serverVersion: String, vaultInitialized: Bool,
         blobCount: UInt64, blobBytes: UInt64, logHead: UInt64, logBytes: UInt64,
         diskFreeBytes: UInt64? = nil, diskTotalBytes: UInt64? = nil, diskWarning: Bool? = nil,
-        lastScrubMs: Int64? = nil, scrubCorruptCount: UInt64? = nil
+        lastScrubMs: Int64? = nil, scrubCorruptCount: UInt64? = nil,
+        quotaBytes: UInt64? = nil, usedBytes: UInt64? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.serverVersion = serverVersion
@@ -200,6 +204,8 @@ public struct ServerInfo: Sendable, Hashable {
         self.diskWarning = diskWarning
         self.lastScrubMs = lastScrubMs
         self.scrubCorruptCount = scrubCorruptCount
+        self.quotaBytes = quotaBytes
+        self.usedBytes = usedBytes
     }
 
     public init(_ info: SsyncBindings.ServerInfo) {
@@ -208,8 +214,86 @@ public struct ServerInfo: Sendable, Hashable {
             vaultInitialized: info.vaultInitialized, blobCount: info.blobCount,
             blobBytes: info.blobBytes, logHead: info.logHead, logBytes: info.logBytes,
             diskFreeBytes: info.diskFreeBytes, diskTotalBytes: info.diskTotalBytes, diskWarning: info.diskWarning,
-            lastScrubMs: info.lastScrubMs, scrubCorruptCount: info.scrubCorruptCount
+            lastScrubMs: info.lastScrubMs, scrubCorruptCount: info.scrubCorruptCount,
+            quotaBytes: info.quotaBytes, usedBytes: info.usedBytes
         )
+    }
+
+    /// What Settings shows for the quota; nil hides it. `fraction` stays in 0...1 even over quota.
+    public var quota: (used: UInt64, limit: UInt64, fraction: Double)? {
+        guard let limit = quotaBytes else { return nil }
+        let used = usedBytes ?? blobBytes
+        return (used, limit, used >= limit ? 1 : Double(used) / Double(limit))
+    }
+}
+
+/// One device registered on the server vault.
+public struct VaultDevice: Identifiable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var role: String
+    public var createdAtMs: Int64?
+    public var lastSyncAtMs: Int64?
+    public var isCurrent: Bool
+    public var revocable: Bool
+
+    public var isReadOnly: Bool { role == "ro" }
+    public var canRevoke: Bool { revocable && !isCurrent }
+
+    public init(id: String, name: String, role: String = "rw", createdAtMs: Int64? = nil,
+                lastSyncAtMs: Int64? = nil, isCurrent: Bool = false, revocable: Bool = true) {
+        self.id = id; self.name = name; self.role = role; self.createdAtMs = createdAtMs
+        self.lastSyncAtMs = lastSyncAtMs; self.isCurrent = isCurrent; self.revocable = revocable
+    }
+
+    public init(_ d: SsyncBindings.RegisteredDevice) {
+        self.init(id: d.deviceId, name: d.name, role: d.role, createdAtMs: d.createdAtMs.map(Int64.init(clamping:)),
+                  lastSyncAtMs: d.lastSyncAtMs.map(Int64.init(clamping:)), isCurrent: d.isCurrent, revocable: d.revocable)
+    }
+}
+
+/// A short-lived pairing link plus its QR modules (row-major, `width * width`). `uri` is a secret.
+public struct VaultPairingCode: Sendable, Hashable {
+    public var uri: String
+    public var role: String
+    public var expiresAtMs: Int64
+    public var width: Int
+    public var modules: [Bool]
+
+    public init(uri: String, role: String, expiresAtMs: Int64, width: Int, modules: [Bool]) {
+        self.uri = uri; self.role = role; self.expiresAtMs = expiresAtMs; self.width = width; self.modules = modules
+    }
+
+    public init(_ qr: SsyncBindings.QrCodeData) {
+        self.init(uri: qr.uri, role: qr.role, expiresAtMs: qr.expiresAtMs, width: Int(qr.width), modules: qr.modules)
+    }
+}
+
+/// The per-device credential returned by a claimed pairing code. Held in memory only.
+public struct VaultPairedConnection: Sendable, Hashable {
+    public var serverURL: String
+    public var deviceName: String
+    public var role: String
+    public var token: String
+
+    public init(serverURL: String, deviceName: String, role: String, token: String) {
+        self.serverURL = serverURL; self.deviceName = deviceName; self.role = role; self.token = token
+    }
+
+    public init(_ c: SsyncBindings.ClaimedDeviceCredentials) {
+        self.init(serverURL: c.serverUrl, deviceName: c.deviceName, role: c.role, token: c.token)
+    }
+}
+
+public enum PairingLink {
+    /// Server address of a well-formed `ssync://pair?u=...&c=...` link; nil for anything else.
+    public static func serverURL(_ link: String) -> String? {
+        let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard link.hasPrefix("ssync://pair?"), let items = URLComponents(string: link)?.queryItems, items.count == 2,
+              let server = items.first(where: { $0.name == "u" })?.value,
+              let code = items.first(where: { $0.name == "c" })?.value, !code.isEmpty,
+              (try? ServerAddress.normalize(server)) != nil else { return nil }
+        return server
     }
 }
 

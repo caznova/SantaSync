@@ -1,5 +1,7 @@
 package io.acaz.ssync
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -8,8 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -17,16 +22,24 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.Dispatchers
@@ -191,6 +204,106 @@ fun VaultSecurityScreen(app: VaultApp, nav: NavHostController) {
                 Text(stringResource(R.string.vault_security_title), style = MaterialTheme.typography.titleLarge)
             }
             VaultSecurityControls(app, nav, showLockActions = true)
+            ConnectedDevices(app)
+        }
+    }
+}
+
+/** Every device of this vault with its own token; the one place another device can be signed out. */
+@Composable
+private fun ConnectedDevices(app: VaultApp) {
+    val readers = LocalWindow.current.readers
+    val admitted = readers.owner
+    val vm = vm { DevicesViewModel(readers.index) }
+    val ui by vm.ui.collectAsState()
+    LaunchedEffect(vm) { vm.load() }
+    val never = stringResource(R.string.server_never)
+    val thisDevice = stringResource(R.string.device_this)
+    val lastSync = stringResource(R.string.last_sync)
+    var confirm by remember { mutableStateOf<RegisteredDevice?>(null) }
+    confirm?.let { d ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(stringResource(R.string.device_revoke_title, d.name.ifBlank { d.device_id })) },
+            text = { Text(stringResource(R.string.device_revoke_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    app.command(admitted, WindowAction.Security) { vm.revoke(d.device_id) }
+                }) { Text(stringResource(R.string.device_revoke), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    Text(stringResource(R.string.devices_title), style = MaterialTheme.typography.titleSmall)
+    Text(stringResource(R.string.devices_note), style = MaterialTheme.typography.bodySmall)
+    ui.error?.let { ErrorLine(it) { vm.launch { vm.load() } } }
+    for (d in ui.devices.orEmpty()) {
+        // Name and badges share one text node, as elsewhere, so values never collide in UI tests.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(d.name.ifBlank { d.device_id } + if (d.is_current) " · $thisDevice" else "", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    d.role.uppercase() + " · $lastSync: " + (d.last_sync_at_ms?.let { formatDateTime(it.toLong()) } ?: never),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (d.canRevoke()) {
+                TextButton(onClick = { confirm = d }) { Text(stringResource(R.string.device_revoke), color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+    OutlinedButton(
+        onClick = { app.command(admitted, WindowAction.Security) { vm.createPairing() } },
+        enabled = !ui.busy,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(stringResource(R.string.device_pair_new)) }
+    ui.pairing?.let { PairingDialog(it, onDismiss = vm::dismissPairing) }
+}
+
+private const val PAIRING_CLIP_LABEL = "sSync pairing link"
+
+/** The code is a live capability: it is shown, copied as sensitive, and forgotten on dismiss or lock. */
+@Composable
+private fun PairingDialog(qr: QrCodeData, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.device_pair_title)) },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                QrCode(qr)
+                Text(stringResource(R.string.device_pair_expires, formatDateTime(qr.expires_at_ms)), style = MaterialTheme.typography.bodySmall)
+                if (copied) Text(stringResource(R.string.device_pair_copied), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { copySensitive(context, PAIRING_CLIP_LABEL, qr.uri); copied = true }) {
+                Text(stringResource(R.string.device_pair_copy))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ok)) } },
+    )
+}
+
+/** [QrCodeData.modules] is `width x width` (true = dark). Whole-pixel modules and a 4-module quiet zone keep it crisp. */
+@Composable
+private fun QrCode(qr: QrCodeData) {
+    val description = stringResource(R.string.device_pair_qr_description)
+    Canvas(
+        Modifier
+            .size(240.dp)
+            .background(Color.White, RoundedCornerShape(8.dp))
+            .padding(8.dp)
+            .semantics { contentDescription = description },
+    ) {
+        val n = qr.width.toInt()
+        if (n <= 0 || qr.modules.size != n * n) return@Canvas
+        val unit = (size.minDimension / (n + 8)).toInt().toFloat()
+        val origin = ((size.minDimension - unit * n) / 2f).toInt().toFloat()
+        for ((i, dark) in qr.modules.withIndex()) {
+            if (dark) drawRect(Color.Black, Offset(origin + (i % n) * unit, origin + (i / n) * unit), Size(unit, unit))
         }
     }
 }

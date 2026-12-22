@@ -10,6 +10,7 @@ struct SsyncIOSApp: App {
     @State private var confirmLaunchForget = false
     @State private var confirmLaunchForgetFinal = false
     @State private var launchAttempt = 0
+    @State private var pairingLink: String?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -34,12 +35,18 @@ struct SsyncIOSApp: App {
                     }
                 }
             }
+            .onOpenURL { url in
+                guard PairingLink.serverURL(url.absoluteString) != nil else { return }
+                pairingLink = url.absoluteString
+                Task { await deliverPairingLink() }
+            }
             .task(id: launchAttempt) {
                 guard container == nil else { return }
                 do {
                     let loaded = try await AppContainer.sharedLaunchContainer()
                     bindReplacementHandler(to: loaded)
                     container = loaded
+                    await deliverPairingLink()
                 }
                 catch let launch as AppContainer.LaunchFailure { failure = launch.state }
                 catch { failure = .init(pendingErase: AppPreferences().pendingErase, verifiedObstruction: false, pendingKeyDeletion: true) }
@@ -54,6 +61,16 @@ struct SsyncIOSApp: App {
             }
             container?.autoLock.scenePhaseChanged(state)
         }
+    }
+
+    /// Only prefills Setup; the user still confirms before the code is spent.
+    private func deliverPairingLink() async {
+        guard let container, let link = pairingLink else { return } // Launch delivers it later.
+        pairingLink = nil
+        await container.vault.waitForClose()
+        guard !container.vault.eraseIncomplete else { return }
+        if container.vault.screen == .setup { container.vault.pairingLink = link }
+        else { container.vault.showError(VaultViewModel.pairingAlreadyConfiguredMessage) }
     }
 
     private var launchForgetForm: some View {

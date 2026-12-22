@@ -139,6 +139,22 @@ public sealed class DaemonClient : IAsyncDisposable
         CallAsync<InitVaultResult>("init_vault", new() { ["url"] = url, ["token"] = token, ["device_name"] = device, ["password"] = password });
     public Task<JsonElement> ConfigureAndJoinAsync(string url, string token, string device, string password, bool trustCheckpoint) =>
         RawAsync("configure_and_join", new() { ["url"] = url, ["token"] = token, ["device_name"] = device, ["password"] = password, ["trust_checkpoint"] = trustCheckpoint });
+    public Task<JsonElement> JoinWithPairingUriAsync(string uri, string device) =>
+        RawAsync("join_with_pairing_uri", new() { ["pairing_uri"] = uri, ["device_name"] = device });
+    public Task<DevicePairing> CreateDevicePairingAsync(string? nameHint = null, string role = "rw", uint ttlSeconds = 300) =>
+        CallAsync<DevicePairing>("create_device_pairing", new() { ["name_hint"] = nameHint, ["role"] = role, ["ttl_seconds"] = ttlSeconds });
+    public Task<DeviceList> ListDevicesAsync() => CallAsync<DeviceList>("list_devices");
+    public Task<JsonElement> RevokeDeviceAsync(string id) => RawAsync("revoke_device", new() { ["device_id"] = id });
+    public Task<SyncFolderList> ListSyncFoldersAsync() => CallAsync<SyncFolderList>("list_sync_folders");
+    public Task<JsonElement> UpsertSyncFolderAsync(SyncFolder folder) => RawAsync("upsert_sync_folder", new()
+    {
+        ["id"] = folder.Id, ["local_path"] = folder.LocalPath, ["remote_path"] = folder.RemotePath,
+        ["interval_secs"] = folder.IntervalSecs, ["enabled"] = folder.Enabled, ["two_way"] = true,
+    });
+    public Task<JsonElement> SetSyncFolderEnabledAsync(string id, bool enabled) =>
+        RawAsync("set_sync_folder_enabled", new() { ["id"] = id, ["enabled"] = enabled });
+    public Task<JsonElement> RemoveSyncFolderAsync(string id) => RawAsync("remove_sync_folder", new() { ["id"] = id });
+    public Task<JsonElement> RunSyncFolderAsync(string id) => RawAsync("run_sync_folder", new() { ["id"] = id });
     private static JsonObject UnlockParams(string key, string value, string mountPath, bool autoMount, MountMode mode) =>
         new() { [key] = value, ["mount_path"] = mountPath, ["auto_mount"] = autoMount, ["mount_mode"] = WireNames.Of(mode) };
     public Task<JsonElement> UnlockPasswordAsync(string password, string mountPath, bool autoMount, MountMode mode) => RawAsync("unlock_password", UnlockParams("password", password, mountPath, autoMount, mode));

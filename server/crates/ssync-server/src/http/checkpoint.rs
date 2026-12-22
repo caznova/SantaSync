@@ -204,6 +204,7 @@ pub(super) async fn put(
     // Track this body as active staging from admission through publication.
     let dir = app.blobs.directory();
     let _active = app.active.enter();
+    let _hold = app.quota.reserve(&app, length).await?;
     let reservation = dir
         .reserve_write(crate::checkpoint::peak_allocation(length)?)
         .await?;

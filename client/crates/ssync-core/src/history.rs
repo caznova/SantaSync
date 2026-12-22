@@ -360,6 +360,7 @@ pub(crate) fn observe_record(
                     continue;
                 }
                 // Confirm the reducer actually accepted and applied this op to `id`.
+                #[allow(clippy::type_complexity)]
                 let applied: Option<(Id, String, i32, i64, u64, bool, Option<u64>, Option<u32>)> =
                     tx.prepare_cached(
                         "SELECT parent, name, kind, mtime, seq, removed, src, op
@@ -724,10 +725,8 @@ pub(crate) fn repair_missing_version_blobs(db: &Connection, keys: &(LogKey, Id))
                    WHERE vb.node = nv.node AND vb.ver_seq = nv.ver_seq
                )",
         )?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let sources = index::Sources::default();
     for (node, ver_seq, src_seq, src_op) in missing {
@@ -1694,6 +1693,7 @@ fn ensure_file_blobs_present(vault: &Vault, request: &Request, file: &FileInfo) 
 
 /// Find the nearest removed ancestor's `(seq, deleted_at_ms, device_name)` for a node that became
 /// hidden (`removed = 0, visible = 0`) because an ancestor directory was removed directly.
+#[allow(clippy::type_complexity)]
 fn nearest_removed_ancestor_meta(
     db: &Connection,
     mut parent: Id,
@@ -2780,6 +2780,7 @@ impl Vault {
         root_deleted_seq: u64,
         root_deleted_at_ms: Option<i64>,
     ) -> Result<()> {
+        #[allow(clippy::type_complexity)]
         let candidates: Vec<(Id, i32, Option<(u64, usize)>)> =
             self.query_for(request, |db, stop| {
                 let mut queue = VecDeque::from([root_dir]);
@@ -2800,6 +2801,7 @@ impl Vault {
                 )?;
                 while let Some(dir) = queue.pop_front() {
                     work::check(stop)?;
+                    #[allow(clippy::type_complexity)]
                     let children: Vec<(
                         Id,
                         i32,

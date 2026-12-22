@@ -674,8 +674,8 @@ impl Tree {
 
 pub(crate) fn timestamp(s: &Stat) -> Stamp {
     Stamp {
-        size: s.st_size.try_into().unwrap_or(0),
-        dev: s.st_dev as u64,
+        size: s.st_size,
+        dev: s.st_dev,
         ino: s.st_ino,
         change_ns: i128::from(s.st_ctime) * 1_000_000_000 + i128::from(s.st_ctime_nsec),
         ns: i128::from(s.st_mtime) * 1_000_000_000 + i128::from(s.st_mtime_nsec),
@@ -702,7 +702,7 @@ impl Source {
             },
             _ => sys::open_dir(&named, true),
         };
-        let dir = opened.map_err(io::Error::from)?;
+        let dir = opened?;
         let root = named.canonicalize()?;
         let id = sys::file_id(&dir)?;
         if id != sys::path_id(&root, false)? {

@@ -15,6 +15,9 @@ fun formatBytes(bytes: Long): String {
 fun formatDate(ms: Long): String =
     if (ms <= 0) "" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(ms))
 
+fun formatDateTime(ms: Long): String =
+    if (ms <= 0) "" else DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+
 fun percent(done: Long, total: Long): Int = if (total <= 0) 100 else ((done * 100) / total).toInt().coerceIn(0, 100)
 
 fun formatDuration(ms: Long): String {

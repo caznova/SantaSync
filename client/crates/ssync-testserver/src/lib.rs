@@ -36,6 +36,124 @@ struct Shared {
     disconnect: Mutex<Option<Disconnect>>,
     /// Role refusal for every `PUT /v1/checkpoint`: status and error code.
     checkpoint_put_refusal: Mutex<Option<(u16, &'static str)>>,
+    /// Device registry backing the /v1/devices wire contract.
+    devices: Mutex<DeviceRegistry>,
+    /// Optional server quota advertised on /v1/stats when configured.
+    quota: Mutex<Option<(u64, u64)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct DeviceRegistry {
+    seq: u64,
+    devices: Vec<DeviceEntry>,
+    pairings: HashMap<String, Pairing>,
+    token_hashes: HashMap<[u8; 32], String>,
+}
+
+pub(crate) struct DeviceEntry {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub created_at_ms: u64,
+    pub last_sync_at_ms: Option<u64>,
+}
+
+pub(crate) struct Pairing {
+    role: String,
+    expires_at_ms: u64,
+    used: bool,
+}
+
+pub(crate) enum ClaimError {
+    Unknown,
+    Expired,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl DeviceRegistry {
+    pub(crate) fn create_pairing(&mut self, role: String, ttl_seconds: u64) -> (String, String, u64, String) {
+        self.seq += 1;
+        let id = format!("pairing-{:04}", self.seq);
+        let code = format!("PC{:04}-{:08X}", self.seq, now_ms() & 0xFFFF_FFFF);
+        let expires_at_ms = now_ms() + ttl_seconds * 1000;
+        self.pairings.insert(
+            code.clone(),
+            Pairing {
+                role: role.clone(),
+                expires_at_ms,
+                used: false,
+            },
+        );
+        (id, code, expires_at_ms, role)
+    }
+
+    pub(crate) fn claim(
+        &mut self,
+        code: &str,
+        device_name: &str,
+    ) -> Result<(String, String, String, String, u64), ClaimError> {
+        let pairing = self.pairings.get_mut(code).ok_or(ClaimError::Unknown)?;
+        if pairing.used || pairing.expires_at_ms < now_ms() {
+            return Err(ClaimError::Expired);
+        }
+        pairing.used = true;
+        self.seq += 1;
+        let id = format!("{:032x}", 0xD1CE_0000_0000u64 + self.seq);
+        let token = format!("ssync-device-token-{id}-{}", self.seq);
+        let created_at_ms = now_ms();
+        self.devices.push(DeviceEntry {
+            id: id.clone(),
+            name: device_name.to_string(),
+            role: pairing.role.clone(),
+            created_at_ms,
+            last_sync_at_ms: None,
+        });
+        self.token_hashes
+            .insert(*blake3::hash(token.as_bytes()).as_bytes(), id.clone());
+        Ok((id, device_name.to_string(), pairing.role.clone(), token, created_at_ms))
+    }
+
+    /// Device (id, role) owning this token.
+    pub(crate) fn device_of(&self, digest: &[u8; 32]) -> Option<(String, String)> {
+        let id = self.token_hashes.get(digest)?;
+        let entry = self.devices.iter().find(|d| &d.id == id)?;
+        Some((entry.id.clone(), entry.role.clone()))
+    }
+
+    /// A request from this device observes it as active.
+    pub(crate) fn touch(&mut self, device_id: &str) {
+        if let Some(entry) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            entry.last_sync_at_ms = Some(now_ms());
+        }
+    }
+
+    pub(crate) fn list(&self) -> Vec<(String, String, String, u64, Option<u64>)> {
+        self.devices
+            .iter()
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    d.name.clone(),
+                    d.role.clone(),
+                    d.created_at_ms,
+                    d.last_sync_at_ms,
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn revoke(&mut self, device_id: &str) -> bool {
+        let before = self.devices.len();
+        self.devices.retain(|d| d.id != device_id);
+        self.token_hashes.retain(|_, id| id != device_id);
+        self.devices.len() != before
+    }
 }
 
 /// Point at which to cut one request's connection, without an HTTP reply.
@@ -118,6 +236,8 @@ impl TestServer {
             idle_closes: AtomicUsize::default(),
             disconnect: Mutex::default(),
             checkpoint_put_refusal: Mutex::default(),
+            devices: Mutex::default(),
+            quota: Mutex::default(),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -156,6 +276,10 @@ impl TestServer {
     /// Model the disk floor at write admission, before reading an upload body.
     pub fn set_disk_full(&self, full: bool) {
         self.shared.disk_full.store(full, Ordering::Relaxed);
+    }
+    /// Advertise `quota_bytes`/`used_bytes` on `/v1/stats` (absent by default).
+    pub fn set_quota(&self, quota: Option<(u64, u64)>) {
+        *self.shared.quota.lock().unwrap() = quota;
     }
     pub fn disconnect_once(&self, point: Disconnect) {
         *self.shared.disconnect.lock().unwrap() = Some(point);

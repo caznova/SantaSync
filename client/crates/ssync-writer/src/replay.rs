@@ -155,8 +155,7 @@ impl NodeStore for ReplayStore {
     type Error = rusqlite::Error;
     fn get(&self, id: &Id) -> std::result::Result<Option<Node>, rusqlite::Error> {
         let db = self.db.lock().expect("replay store");
-        Ok(db
-            .prepare_cached("SELECT parent,name,created,seq,removed,hash FROM nodes WHERE id=?")?
+        db.prepare_cached("SELECT parent,name,created,seq,removed,hash FROM nodes WHERE id=?")?
             .query_row(params![id], |r| {
                 let parent: Vec<u8> = r.get(0)?;
                 let created: Vec<u8> = r.get(2)?;
@@ -190,7 +189,7 @@ impl NodeStore for ReplayStore {
                     }),
                 })
             })
-            .optional()?)
+            .optional()
     }
     fn put(&mut self, node: Node) -> std::result::Result<(), rusqlite::Error> {
         let hash: Option<[u8; 32]> = node.file.map(|f| {

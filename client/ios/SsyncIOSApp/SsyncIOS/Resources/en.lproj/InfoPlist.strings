@@ -1,2 +1,3 @@
 "NSFaceIDUsageDescription" = "Unlock your sSync vault with Face ID.";
 "NSPhotoLibraryUsageDescription" = "Browse your photos and videos grouped by day to upload them into your encrypted sSync vault.";
+"NSCameraUsageDescription" = "Scan an sSync pairing QR code to connect this device to your vault.";

@@ -29,7 +29,9 @@ public sealed class VaultViewModel : ObservableObject
     private UploadProgress? _upload;
 
     public AppScreen Screen { get => _screen; private set => Set(ref _screen, value); }
-    public DaemonStatus? Status { get => _status; private set { if (Set(ref _status, value)) { OnPropertyChanged(nameof(IsMounted)); OnPropertyChanged(nameof(IsReadOnly)); } } }
+    public DaemonStatus? Status { get => _status; private set { if (Set(ref _status, value)) { OnPropertyChanged(nameof(IsMounted)); OnPropertyChanged(nameof(IsReadOnly)); OnPropertyChanged(nameof(LastSyncTime)); } } }
+    public string LastSyncTime => SyncTime.Format(Status?.LastSyncAtMs);
+    public bool PairingAwaitingPassword { get; private set; }
     public bool IsMounted => Status?.Mounted == true;
     public bool IsReadOnly => Status?.ReadOnly == true;
     public string? ErrorMessage { get => _error; set => Set(ref _error, value); }
@@ -70,6 +72,7 @@ public sealed class VaultViewModel : ObservableObject
                             PinCount = next.PinCount ?? previous.PinCount,
                             TrashCount = next.TrashCount ?? previous.TrashCount,
                             Storage = next.Storage ?? previous.Storage,
+                            LastSyncAtMs = next.LastSyncAtMs ?? previous.LastSyncAtMs,
                             FreeBytes = next.FreeBytes ?? previous.FreeBytes,
                             SpaceReserveBytes = next.SpaceReserveBytes ?? previous.SpaceReserveBytes,
                         }
@@ -90,6 +93,7 @@ public sealed class VaultViewModel : ObservableObject
 
     private void Apply(DaemonStatus s)
     {
+        if (s.VaultState != "locked") PairingAwaitingPassword = false;
         Status = s;
         if (PendingRecoveryKey != null) { Screen = AppScreen.RecoveryKey; return; }
         Screen = s.VaultState switch { "unlocked" => AppScreen.Dashboard, "locked" => AppScreen.Locked, _ => AppScreen.Setup };
@@ -97,6 +101,10 @@ public sealed class VaultViewModel : ObservableObject
 
     public static string UserMessage(string? code) => code switch
     {
+        "folder_sync_busy" => "A sync is running. Try again when it finishes.",
+        "folder_sync_overlap" => "Choose folders that do not overlap an existing sync pair.",
+        "folder_sync_root_replaced" => "The local folder path changed. Check the folder pair before syncing.",
+        "folder_sync_unsafe_path" => "The folder pair contains a Windows-incompatible name, collision or linked path.",
         DaemonErrorCodes.WrongPassword => "Incorrect password or recovery key.",
         DaemonErrorCodes.Network => "Can't reach the server. Check the address and your connection.",
         DaemonErrorCodes.Unauthorized => "The server rejected the access token.",
@@ -104,6 +112,8 @@ public sealed class VaultViewModel : ObservableObject
         DaemonErrorCodes.NoSpace => "Not enough local disk space.",
         DaemonErrorCodes.MountFailed => "Couldn't mount the vault drive.",
         DaemonErrorCodes.AlreadyMounted => "The vault is already mounted.",
+        DaemonErrorCodes.InvalidArgument => "Check the details and try again.",
+        DaemonErrorCodes.NotFound => "The requested item was not found.",
         DaemonErrorCodes.Locked => "The vault is locked.",
         DaemonErrorCodes.UploadBusy => "The server is busy. Uploads will retry shortly.",
         DaemonErrorCodes.RateLimited => "Too many requests. Please wait a moment and try again.",
@@ -176,17 +186,55 @@ public sealed class VaultViewModel : ObservableObject
         finally { ClearSecrets(); }
     }
 
+    public async Task<bool> JoinWithPairingLinkAsync(string uri)
+    {
+        try
+        {
+            uri = uri.Trim();
+            var device = DeviceName.Trim();
+            if (!uri.StartsWith("ssync://pair?", StringComparison.Ordinal) || System.Text.Encoding.UTF8.GetByteCount(device) is < 1 or > 64)
+            {
+                ErrorMessage = "Enter a valid pairing link and a device name (1–64 UTF-8 bytes).";
+                return false;
+            }
+            if (string.IsNullOrEmpty(Password)) { ErrorMessage = "Enter your vault password."; return false; }
+            return await Run(async () =>
+            {
+                await _client.JoinWithPairingUriAsync(uri, device);
+                PairingAwaitingPassword = true;
+                Apply(await _client.StatusAsync());
+                await UnlockPasswordAsync();
+            });
+        }
+        finally { ClearSecrets(); }
+    }
+
+    public Task<bool> CancelPairingAsync() => Run(async () =>
+    {
+        if (!PairingAwaitingPassword) return;
+        await _client.LockAsync();
+        Apply(await _client.StatusAsync());
+    });
+
     public async Task<bool> UnlockWithPasswordAsync()
     {
         try
         {
-            return await Run(async () =>
-            {
-                await _client.UnlockPasswordAsync(Password, Preferences.MountPath, Preferences.AutoMount, Preferences.Mode);
-                await AfterUnlockAsync();
-            });
+            return await Run(UnlockPasswordAsync);
         }
         finally { ClearSecrets(); }
+    }
+
+    private async Task UnlockPasswordAsync()
+    {
+        var paired = PairingAwaitingPassword;
+        await _client.UnlockPasswordAsync(Password, Preferences.MountPath, Preferences.AutoMount, Preferences.Mode);
+        await AfterUnlockAsync();
+        if (paired)
+        {
+            if (TrustCheckpoint) await _client.SetCheckpointTrustAsync(true);
+            await _client.SyncNowAsync();
+        }
     }
 
     public async Task<bool> UnlockWithRecoveryKeyAsync()

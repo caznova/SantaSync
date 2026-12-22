@@ -33,7 +33,7 @@ pub(super) async fn put(
     State(app): State<App>,
     Extension(identity): Extension<crate::auth::Identity>,
     // Held until the awaited publication completes; see http::UploadPermit.
-    _permit: super::UploadPermit,
+    permit: super::UploadPermit,
     uri: Uri,
     headers: HeaderMap,
     body: Body,
@@ -45,8 +45,15 @@ pub(super) async fn put(
     }
     // Track this body as active staging from admission through publication:
     // a ready GC plan must not sweep while any mutation body is unprotected.
-    let _active = app.active.enter();
-    let new = app.blobs.put(&identity, id, len, body).await?;
+    let active = app.active.enter_owned();
+    let hold = app.quota.reserve_blobs(&app, vec![(id, len)]).await?;
+    let blobs = app.blobs.clone();
+    let new = app
+        .quota
+        .commit((hold, permit, active), async move {
+            blobs.put(&identity, id, len, body).await
+        })
+        .await?;
     Ok((
         if new {
             StatusCode::CREATED

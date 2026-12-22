@@ -41,3 +41,13 @@ fn optional_storage_fields_support_old_and_new_servers() {
     assert_eq!(new.last_scrub_ms, Some(123));
     assert_eq!(new.scrub_corrupt_count, Some(2));
 }
+
+#[test]
+fn quota_fields_are_optional() {
+    let old = stats("");
+    assert_eq!(old.quota_bytes, None);
+    assert_eq!(old.used_bytes, None);
+    let new = stats(r#", "quota_bytes":1000,"used_bytes":400"#);
+    assert_eq!(new.quota_bytes, Some(1000));
+    assert_eq!(new.used_bytes, Some(400));
+}

@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use ssync_core::{
     CancelToken, GcInspection, GcSweepOutcome, NodeKind, PublishOutcome,
-    folder_sync::{FolderSyncEngine, Selection},
+    folder_sync::{FolderSyncEngine, Selection, sync_two_way},
 };
 use ssync_net::Remote;
 use std::{
@@ -31,7 +31,16 @@ pub fn folder(state: &State, folder: Folder, interval: Option<u64>) -> Result<()
         "folder sync destination must be a vault directory"
     );
     let selection = Selection::new(&folder.include, &folder.exclude)?;
-    let engine = FolderSyncEngine::open(&state.vault, &folder.local_dir, &remote.id, selection)?;
+    let engine = if folder.two_way {
+        None
+    } else {
+        Some(FolderSyncEngine::open(
+            &state.vault,
+            &folder.local_dir,
+            &remote.id,
+            selection.clone(),
+        )?)
+    };
     let cancel = Arc::new(CancelToken::new());
     let stopping = Arc::new(AtomicBool::new(false));
     if interval.is_some() {
@@ -48,9 +57,9 @@ pub fn folder(state: &State, folder: Folder, interval: Option<u64>) -> Result<()
             if stopping.load(Ordering::Acquire) {
                 return Ok(());
             }
-            match engine.sync_once(&cancel) {
-                Ok(r) => {
-                    println!(
+            let line = match &engine {
+                Some(engine) => match engine.sync_once(&cancel) {
+                    Ok(r) => format!(
                         "folder added={} edited={} renamed={} deleted={} unchanged={} dirs_created={} dirs_removed={}",
                         r.added,
                         r.edited,
@@ -59,14 +68,42 @@ pub fn folder(state: &State, folder: Folder, interval: Option<u64>) -> Result<()
                         r.unchanged,
                         r.directories_created,
                         r.directories_removed
-                    );
-                    std::io::stdout().flush()?;
+                    ),
+                    Err(ssync_core::SsyncError::Cancelled) if stopping.load(Ordering::Acquire) => {
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e.into()),
+                },
+                None => {
+                    match sync_two_way(
+                        &state.vault,
+                        &folder.local_dir,
+                        &remote.id,
+                        &selection,
+                        &cancel,
+                    ) {
+                        Ok(r) => format!(
+                            "two-way uploaded_added={} uploaded_edited={} downloaded_added={} downloaded_edited={} local_deleted={} remote_trashed={} conflicts_preserved={} unchanged={}",
+                            r.uploaded_added,
+                            r.uploaded_edited,
+                            r.downloaded_added,
+                            r.downloaded_edited,
+                            r.local_deleted,
+                            r.remote_trashed,
+                            r.conflicts_preserved,
+                            r.unchanged
+                        ),
+                        Err(ssync_core::SsyncError::Cancelled)
+                            if stopping.load(Ordering::Acquire) =>
+                        {
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
                 }
-                Err(ssync_core::SsyncError::Cancelled) if stopping.load(Ordering::Acquire) => {
-                    return Ok(());
-                }
-                Err(e) => return Err(e.into()),
-            }
+            };
+            println!("{line}");
+            std::io::stdout().flush()?;
             let Some(seconds) = interval else {
                 return Ok(());
             };
@@ -80,7 +117,9 @@ pub fn folder(state: &State, folder: Folder, interval: Option<u64>) -> Result<()
             }
         }
     })();
-    if interval.is_some() {
+    if interval.is_some()
+        && let Some(engine) = engine
+    {
         engine.close();
     }
     result

@@ -59,13 +59,51 @@ data class Node(
     val width: UInt, val height: UInt, val duration_ms: ULong, val taken_at_ms: Long,
     val has_thumb: Boolean, val pin: PinState, val local: LocalState,
 )
-data class ServerInfo(val protocol: UInt, val server_version: String, val vault_initialized: Boolean)
+/** [quota_bytes] is the server-enforced vault quota; null when the server reports none. */
+data class ServerInfo(
+    val protocol: UInt,
+    val server_version: String,
+    val vault_initialized: Boolean,
+    val quota_bytes: ULong? = null,
+    val used_bytes: ULong? = null,
+)
 data class SyncResult(val head_seq: ULong, val applied_records: ULong, val rejected_records: ULong, val changed: Boolean)
 data class FolderStats(val file_count: ULong, val dir_count: ULong, val total_bytes: ULong, val local_bytes: ULong)
 data class PinInfo(val node: Node, val file_count: ULong, val total_bytes: ULong, val local_file_count: ULong, val local_bytes: ULong)
 data class PinProgress(val downloaded_bytes: ULong, val stored_bytes: ULong, val remaining_bytes: ULong, val remaining_files: ULong, val failed_files: ULong, val done: Boolean)
 data class StorageStats(val pinned_bytes: ULong, val cache_bytes: ULong, val thumb_bytes: ULong, val index_bytes: ULong)
 
+/** One entry of the server's device registry. [last_sync_at_ms] is null until that device synced once. */
+data class RegisteredDevice(
+    val device_id: String,
+    val name: String,
+    val role: String,
+    val created_at_ms: ULong? = null,
+    val last_sync_at_ms: ULong? = null,
+    val is_current: Boolean = false,
+    val revocable: Boolean = false,
+)
+
+/** A one-time pairing rendered as a QR code: [modules] is a `width x width` row-major matrix (true = dark). */
+data class QrCodeData(
+    val uri: String,
+    val pairing_id: String,
+    val pairing_code: String,
+    val expires_at_ms: Long,
+    val role: String,
+    val width: UInt,
+    val modules: List<Boolean>,
+)
+
+/** A claimed device identity. [token] is that device's own bearer: it never leaves the vault store. */
+data class ClaimedDeviceCredentials(
+    val server_url: String,
+    val device_id: String,
+    val device_name: String,
+    val role: String,
+    val token: String,
+    val created_at_ms: Long,
+)
 /** Server storage extensions (CLIENT_API.md §5): absent on a plain v1 server. */
 data class StorageFeatures(val checkpoint: Boolean, val max_checkpoint_bytes: Long?, val gc: GcMode?)
 enum class GcMode { Plan, Sweep }
@@ -345,6 +383,16 @@ interface SsyncVault {
     fun readNodeVersionRange(id: String, version_seq: ULong, offset: ULong, len: UInt): ByteArray
     fun nodeVersionThumbnail(id: String, version_seq: ULong): ByteArray?
     fun exportNodeVersion(id: String, version_seq: ULong, dest_path: String)
+
+    // -- Devices & pairing. A pairing link is `ssync://pair?u=<server url>&c=<one-time code>` --
+    /** Local time of the last successful sync; null until the first one. */
+    fun lastSyncAtMs(): Long?
+    /** Role is "rw" or "ro"; ttlSeconds is 60..=900. */
+    fun createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt): QrCodeData
+    /** Claims the one-time code and attaches this vault with the claimed per-device token. The vault stays locked. */
+    fun joinWithPairingUri(pairingUri: String, deviceName: String): ClaimedDeviceCredentials
+    fun listDevices(): List<RegisteredDevice>
+    fun revokeDevice(deviceId: String)
 }
 
 /**

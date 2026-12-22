@@ -770,6 +770,149 @@ public class BrowserTests
     }
 }
 
+public class PairingAndFolderSyncTests
+{
+    [Fact]
+    public async Task ClaimsBeforeUnlockAndUsesExistingKeyStoreAfterSuccess()
+    {
+        var (t, c) = H.Make();
+        var pending = false;
+        var unlocked = false;
+        t.Handler = (method, _) => method switch
+        {
+            "join_with_pairing_uri" => new { Claimed = pending = true },
+            "unlock_password" => new { Unlocked = unlocked = true },
+            "status" => new DaemonStatus { VaultState = unlocked ? "unlocked" : pending ? "locked" : "not_configured", LastSyncAtMs = unlocked ? 1700000000000L : null },
+            "export_session_key" => new { SessionKeyB64 = Convert.ToBase64String(new byte[32]) },
+            _ => new { },
+        };
+        var prefs = H.Prefs();
+        prefs.RememberWithWindowsHello = true;
+        var keys = new FakeKeyStore();
+        var vm = new VaultViewModel(c, prefs, keys) { DeviceName = "Studio", Password = "vault password" };
+        const string link = "ssync://pair?u=https%3A%2F%2Fvault.invalid&c=1234";
+        Assert.True(await vm.JoinWithPairingLinkAsync(link));
+        Assert.Equal(new[] { "join_with_pairing_uri", "status", "unlock_password", "export_session_key", "status", "sync_now" }, t.Methods);
+        Assert.Equal(link, t.Last("join_with_pairing_uri")["pairing_uri"]!.GetValue<string>());
+        Assert.Equal("Studio", t.Last("join_with_pairing_uri")["device_name"]!.GetValue<string>());
+        Assert.Null(t.Last("join_with_pairing_uri")["password"]);
+        Assert.Equal("vault password", t.Last("unlock_password")["password"]!.GetValue<string>());
+        Assert.Equal("", vm.Password);
+        Assert.Equal(AppScreen.Dashboard, vm.Screen);
+        Assert.True(keys.HasKey);
+        Assert.Equal(1700000000000L, vm.Status!.LastSyncAtMs);
+        Assert.NotEqual("Never", vm.LastSyncTime);
+        t.Emit("state_changed", new { VaultState = "locked" });
+        Assert.Null(vm.Status.LastSyncAtMs);
+        Assert.Equal("Never", vm.LastSyncTime);
+    }
+
+    [Fact]
+    public async Task PairingPasswordRetryDoesNotClaimTheOneTimeLinkAgain()
+    {
+        var (t, c) = H.Make();
+        var unlocked = false;
+        t.Handler = (method, p) => method switch
+        {
+            "unlock_password" when p["password"]!.GetValue<string>() == "wrong" => throw new DaemonException(DaemonErrorCodes.WrongPassword, ""),
+            "unlock_password" => new { Unlocked = unlocked = true },
+            "status" => new { VaultState = unlocked ? "unlocked" : "locked" },
+            _ => new { },
+        };
+        var vm = new VaultViewModel(c, H.Prefs()) { Password = "wrong" };
+        Assert.False(await vm.JoinWithPairingLinkAsync("ssync://pair?u=https%3A%2F%2Fvault.invalid&c=1234"));
+        Assert.Equal(AppScreen.Locked, vm.Screen);
+        Assert.True(vm.PairingAwaitingPassword);
+        vm.Password = "correct";
+        Assert.True(await vm.UnlockWithPasswordAsync());
+        Assert.False(vm.PairingAwaitingPassword);
+        Assert.Single(t.Methods, m => m == "join_with_pairing_uri");
+    }
+
+    [Fact]
+    public async Task DeviceCommandsDecodePairingAndActivityAndOnlyRevokeOtherDevices()
+    {
+        var (t, c) = H.Make();
+        var me = new RegisteredDevice("a", "Studio", "rw", null, 1700000000000, true, true);
+        var other = new RegisteredDevice("b", "Laptop", "ro", null, null, false, true);
+        var revoked = false;
+        t.Handler = (method, _) => method switch
+        {
+            "create_device_pairing" => new { Uri = "secret-link", PairingId = "p", PairingCode = "secret", ExpiresAtMs = 1700000000000, Role = "ro", Width = 1, Modules = new[] { true } },
+            "list_devices" => new { Devices = revoked ? new[] { me } : new[] { me, other } },
+            "revoke_device" => new { Revoked = revoked = true },
+            _ => throw new InvalidOperationException(method),
+        };
+        var vm = new VaultBrowserViewModel(c);
+        var pairing = Assert.IsType<DevicePairing>(await vm.CreateDevicePairingAsync("ro"));
+        Assert.Equal("ro", t.Last("create_device_pairing")["role"]!.GetValue<string>());
+        Assert.True(Assert.Single(pairing.Modules));
+        Assert.Equal("secret-link", pairing.Uri);
+        Assert.DoesNotContain("secret", pairing.ToString());
+        Assert.True(await vm.RefreshDevicesAsync());
+        Assert.Equal("Studio (This PC)", vm.Devices[0].DisplayName);
+        Assert.Equal(1700000000000UL, vm.Devices[0].LastSyncAtMs);
+        Assert.NotEqual("Never", vm.Devices[0].LastSyncTime);
+        Assert.Equal("Never", vm.Devices[1].LastSyncTime);
+        Assert.False(await vm.RevokeDeviceAsync(vm.Devices[0]));
+        Assert.True(await vm.RevokeDeviceAsync(vm.Devices[1]));
+        Assert.Equal("b", t.Last("revoke_device")["device_id"]!.GetValue<string>());
+        Assert.Single(vm.Devices);
+        vm.WipeMemory();
+        Assert.Empty(vm.Devices);
+    }
+
+    [Fact]
+    public async Task FolderCommandsSendTwoWayConfigurationAndRefreshRunState()
+    {
+        var (t, c) = H.Make();
+        SyncFolder? folder = null;
+        t.Handler = (method, p) => method switch
+        {
+            "upsert_sync_folder" => folder = p.Deserialize<SyncFolder>(NdjsonCodec.Json),
+            "run_sync_folder" => folder = folder! with { LastSyncAtMs = 1700000000000, LastStatus = "OK" },
+            "set_sync_folder_enabled" => folder = folder! with { Enabled = p["enabled"]!.GetValue<bool>() },
+            "remove_sync_folder" => folder = null,
+            "list_sync_folders" => new { Folders = folder == null ? Array.Empty<SyncFolder>() : new[] { folder } },
+            _ => throw new InvalidOperationException(method),
+        };
+        var vm = new VaultBrowserViewModel(c);
+        Assert.True(await vm.AddSyncFolderAsync(@"C:\Docs", "/work", 45));
+        var saved = Assert.Single(vm.SyncFolders);
+        Assert.True(saved.TwoWay);
+        Assert.Equal(45UL, saved.IntervalSecs);
+        Assert.Equal(@"C:\Docs ↔ /work", saved.Pair);
+        Assert.True(await vm.RunSyncFolderAsync(saved));
+        Assert.Equal(1700000000000L, vm.SyncFolders[0].LastSyncAtMs);
+        Assert.Equal("OK", vm.SyncFolders[0].LastStatus);
+        Assert.True(await vm.ToggleSyncFolderAsync(vm.SyncFolders[0]));
+        Assert.False(vm.SyncFolders[0].Enabled);
+        Assert.True(await vm.RemoveSyncFolderAsync(vm.SyncFolders[0]));
+        Assert.Empty(vm.SyncFolders);
+        Assert.Equal(saved.Id, t.Last("run_sync_folder")["id"]!.GetValue<string>());
+        Assert.Equal(saved.Id, t.Last("set_sync_folder_enabled")["id"]!.GetValue<string>());
+        Assert.Equal(saved.Id, t.Last("remove_sync_folder")["id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ServerQuotaShowsUsageAndAcceptsOlderResponsesWithoutQuota()
+    {
+        var (t, c) = H.Make();
+        t.Handler = (method, _) => method == "server_stats" ? new { QuotaBytes = 2048, UsedBytes = 512 } : new { };
+        var vm = new VaultBrowserViewModel(c);
+        Assert.True(await vm.RefreshServerAsync());
+        Assert.Equal("512 B of 2 KB used", vm.ServerQuota.Summary);
+        Assert.Equal(0.25, vm.ServerQuota.Fraction);
+        Assert.Equal(1, new ServerQuota(2048, 4096).Fraction);
+        Assert.Equal("Unknown of 2 KB used", new ServerQuota(2048).Summary);
+        Assert.Equal("0 B of 0 B used", new ServerQuota(0, 0).Summary);
+        t.Handler = (_, _) => new { BlobBytes = 512 };
+        Assert.True(await vm.RefreshQuotaAsync());
+        Assert.False(vm.ServerQuota.IsAvailable);
+        Assert.Null(vm.ServerQuota.Summary);
+    }
+}
+
 public class ServicesTests
 {
     [Fact]

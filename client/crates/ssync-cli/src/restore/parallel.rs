@@ -300,12 +300,14 @@ fn restore_batch(state: &State, scratch: &File, batch: Vec<Job>) -> Result<Count
 }
 
 const RESTORE_BATCH_FILES: usize = 128;
+const SMALL_RESTORE_MAX_BYTES: u64 = 64 * 1024;
 
 fn tree(state: &State, id: String, root: &File, scratch: &File, jobs: usize) -> Result<Counts> {
     struct CheckedDir {
         dir: File,
         expected: std::collections::HashSet<String>,
     }
+    let small_batch_cap = (RESTORE_BATCH_FILES / jobs.max(1)).clamp(8, RESTORE_BATCH_FILES);
 
     std::thread::scope(|scope| {
         let (send, recv) = mpsc::sync_channel::<Vec<Job>>(jobs * 2);
@@ -369,20 +371,29 @@ fn tree(state: &State, id: String, root: &File, scratch: &File, jobs: usize) -> 
                         drop(openat(&dir, name.as_str(), DIR, Mode::empty())?);
                         work.push(parent, &name, node.id);
                     } else {
-                        current_batch.push(Job {
+                        let job = Job {
                             dir: dir.try_clone()?,
                             name,
                             id: node.id,
-                        });
-                        if current_batch.len() >= RESTORE_BATCH_FILES {
-                            let batch = std::mem::replace(
-                                &mut current_batch,
-                                Vec::with_capacity(RESTORE_BATCH_FILES),
-                            );
-                            send.send(batch)?;
+                        };
+                        if node.size > SMALL_RESTORE_MAX_BYTES {
+                            send.send(vec![job])?;
                             outstanding_batches += 1;
                             if outstanding_batches >= jobs * 3 {
                                 collect_one(&mut outstanding_batches, &mut counts)?;
+                            }
+                        } else {
+                            current_batch.push(job);
+                            if current_batch.len() >= small_batch_cap {
+                                let batch = std::mem::replace(
+                                    &mut current_batch,
+                                    Vec::with_capacity(small_batch_cap),
+                                );
+                                send.send(batch)?;
+                                outstanding_batches += 1;
+                                if outstanding_batches >= jobs * 3 {
+                                    collect_one(&mut outstanding_batches, &mut counts)?;
+                                }
                             }
                         }
                     }

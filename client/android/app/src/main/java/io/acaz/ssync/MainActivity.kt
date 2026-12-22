@@ -59,6 +59,13 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         acceptShare(intent)
+        acceptPairing(intent)
+    }
+
+    /** A scanned `ssync://pair` link waits in RAM for an unconfigured Setup screen; claiming it needs the user. */
+    private fun acceptPairing(intent: android.content.Intent?) {
+        val data = intent?.takeIf { it.action == android.content.Intent.ACTION_VIEW }?.data ?: return
+        if (data.scheme == "ssync" && data.host == "pair") (application as VaultApp).enqueuePairingUri(data.toString())
     }
 
     /** Shared content URIs wait in RAM until an unlocked window picks a destination. Nothing is copied. */
@@ -88,9 +95,21 @@ class MainActivity : FragmentActivity() {
         val app = application as VaultApp
         registerAppSandboxContext(this)
         app.autoLock.start() // idempotent; worker-only processes never arm the watchdog
+        val safUnlock = intent?.action == SsyncDocumentsProvider.UNLOCK_ACTION &&
+            callingPackage?.let {
+                packageManager.checkPermission(android.Manifest.permission.MANAGE_DOCUMENTS, it) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            } != true
+        val onSafUnlocked: (() -> Unit)? = if (safUnlock) {
+            {
+                app.autoLock.allowExternalActivity()
+                setResult(RESULT_OK)
+                finish()
+            }
+        } else null
         val incomingShare = intent?.action == android.content.Intent.ACTION_SEND ||
             intent?.action == android.content.Intent.ACTION_SEND_MULTIPLE
-        if (android.os.Build.VERSION.SDK_INT >= 33 && !incomingShare &&
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !incomingShare && !safUnlock &&
             androidx.core.content.ContextCompat.checkSelfPermission(
                 this,
                 android.Manifest.permission.POST_NOTIFICATIONS,
@@ -100,7 +119,7 @@ class MainActivity : FragmentActivity() {
                 askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        if (savedInstanceState == null) acceptShare(intent)
+        if (savedInstanceState == null) { acceptShare(intent); acceptPairing(intent) }
         // Even a stopped Activity must release its painters and back stack. Its recomposer
         // may be paused, so do not rely on recomposition to observe the locked state.
         lifecycleScope.launch {
@@ -123,7 +142,7 @@ class MainActivity : FragmentActivity() {
                                     modifier = Modifier.fillMaxSize(),
                                     color = MaterialTheme.colorScheme.background,
                                 ) {
-                                    Root(app)
+                                    Root(app, onSafUnlocked)
                                 }
                             }
                         }
@@ -156,12 +175,22 @@ object Routes {
 }
 
 @Composable
-fun Root(app: VaultApp) {
+fun Root(app: VaultApp, onSafUnlocked: (() -> Unit)? = null) {
     val session = LocalWindow.current
     val admitted = session.readers.owner
     val appVm = vm { AppViewModel(app.gate, window = session.epoch) }
     val state by appVm.state.collectAsState()
     LaunchedEffect(Unit) { appVm.refresh() }
+    if (onSafUnlocked != null) {
+        val recovery by app.recoveryKey.collectAsState()
+        LaunchedEffect(state, admitted, recovery) {
+            if (state != VaultState.Unlocked || recovery != null) return@LaunchedEffect
+            val ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                app.gate.canReturnToDocuments(admitted)
+            }
+            if (ready && admitted.current && !app.autoLock.locking.value) onSafUnlocked()
+        }
+    }
     androidx.compose.foundation.layout.Column {
         val notices by admitted.commandNotices.collectAsState()
         if (notices.isNotEmpty()) androidx.compose.foundation.layout.Column(Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState())) {

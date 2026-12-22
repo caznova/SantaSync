@@ -196,7 +196,7 @@ fn scaled_jpeg(
         jpeg_decoder::PixelFormat::CMYK32 => {
             let cmyk = decoder.decode().ok()?;
             let mut rgb = Vec::with_capacity((cmyk.len() / 4) * 3);
-            for px in cmyk.chunks_exact(4) {
+            for px in cmyk.as_chunks::<4>().0 {
                 let k = u16::from(px[3]);
                 rgb.push(((u16::from(px[0]) * k + 127) / 255) as u8);
                 rgb.push(((u16::from(px[1]) * k + 127) / 255) as u8);

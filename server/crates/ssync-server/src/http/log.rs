@@ -21,9 +21,8 @@ use crate::{
 pub(super) async fn append(
     State(app): State<App>,
     Extension(identity): Extension<crate::auth::Identity>,
-    // The permit must stay alive (including detached publication) until the
-    // handler returns; the underscore only silences the read check.
-    _permit: super::UploadPermit,
+    // The permit must stay alive until the publication finishes.
+    permit: super::UploadPermit,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
@@ -40,10 +39,23 @@ pub(super) async fn append(
     let dir = app.blobs.directory();
     app.db.admit_write().await?;
     // Track this body as active staging from admission through publication.
-    let _active = app.active.enter();
-    let _reservation = dir.reserve_write(length).await?;
+    let active = app.active.enter_owned();
+    // A retried record is already stored and adds nothing.
+    let charge = if app.quota.limit().is_some() && app.db.has_record(id).await? {
+        0
+    } else {
+        length
+    };
+    let hold = app.quota.reserve(&app, charge).await?;
+    let reservation = dir.reserve_write(length).await?;
     let bytes = limited(&app, length, body, MAX_RECORD).await?;
-    let (new, seq) = app.db.append(&identity, id, expect, bytes, device).await?;
+    let db = app.db.clone();
+    let (new, seq) = app
+        .quota
+        .commit((hold, permit, active, reservation), async move {
+            db.append(&identity, id, expect, bytes, device).await
+        })
+        .await?;
     Ok((
         if new {
             StatusCode::CREATED

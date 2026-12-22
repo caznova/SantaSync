@@ -12,6 +12,7 @@ mod maintenance;
 mod managed;
 #[path = "../../../macos/daemon/src/rpc/password.rs"]
 mod password;
+mod sync_folders;
 use crate::{
     error::{Code, invalid, safe},
     events::{Events, event, sync_value},
@@ -27,7 +28,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 use zeroize::Zeroizing;
@@ -208,7 +209,9 @@ pub struct Daemon {
     state: State,
     events: Events,
     session: Mutex<Session>,
-    poll: Mutex<Option<Arc<AtomicBool>>>,
+    poll: Mutex<Option<Arc<TransportInterrupt>>>,
+    folder_work: Mutex<()>,
+    folder_failures: Mutex<sync_folders::Failures>,
     transport: crate::state::Transport,
     maintenance_cancel: Mutex<Arc<CancelToken>>,
     uploads: Jobs,
@@ -235,6 +238,8 @@ impl Daemon {
             transport,
             session: Default::default(),
             poll: Default::default(),
+            folder_work: Default::default(),
+            folder_failures: Default::default(),
             maintenance_cancel: Default::default(),
             uploads: Default::default(),
             exports: Default::default(),
@@ -266,7 +271,7 @@ impl Daemon {
     pub fn begin_lock(&self) {
         self.events.set_locking(true);
         if let Some(active) = self.poll.lock().unwrap().take() {
-            active.store(false, Ordering::Release);
+            active.interrupt();
         }
         self.transport().interrupt();
         self.maintenance_cancel.lock().unwrap().cancel();
@@ -282,15 +287,17 @@ impl Daemon {
         self.detach();
         let locked = self.state.vault.lock();
         if let Some(active) = self.poll.lock().unwrap().take() {
-            active.store(false, Ordering::Release);
+            active.interrupt();
         }
+        self.folder_failures.lock().unwrap().clear();
         *self.transport.lock().unwrap() = Default::default();
         *self.maintenance_cancel.lock().unwrap() = Default::default();
         *self.durable.lock().unwrap() = Default::default();
         self.events.reset(
             json!({"vault_state":state(&self.state.vault),"server_url":null,
             "device_name":null,"head_seq":0,"pending_uploads":0,"syncing":false,
-            "pin_count":null,"trash_count":null,"storage":null,"mounted":false,"mount_path":null,"mount_mode":null}),
+            "pin_count":null,"trash_count":null,"storage":null,"last_sync_at_ms":null,
+            "mounted":false,"mount_path":null,"mount_mode":null}),
             false,
         );
         Ok(locked?)
@@ -355,7 +362,7 @@ impl Daemon {
         }
         ready?;
         if !self.events.initialize_unlocked(json!({"vault_state":"unlocked","server_url":c.url,
-            "device_name":c.device,"head_seq":c.head,"pin_count":v.pin_count()?,"trash_count":v.trash_count()?,"storage":storage(&self.state)?,
+            "device_name":c.device,"head_seq":c.head,"last_sync_at_ms":v.last_sync_at_ms()?,"pin_count":v.pin_count()?,"trash_count":v.trash_count()?,"storage":storage(&self.state)?,
             "space_reserve_bytes":self.reserve.load(Ordering::Relaxed),"free_bytes":ssync_win32::free_bytes(&self.state.dir).ok()})) {
             return Err(SsyncError::Cancelled.into());
         }
@@ -365,7 +372,9 @@ impl Daemon {
     fn status(&self) -> Result<Value> {
         let mut out = self.events.status();
         out["vault_state"] = json!(state(&self.state.vault));
+        out["last_sync_at_ms"] = Value::Null;
         if out["vault_state"] == "unlocked" {
+            out["last_sync_at_ms"] = json!(self.state.vault.last_sync_at_ms()?);
             out["storage"] = storage(&self.state)?;
             out["pin_count"] = json!(self.state.vault.pin_count()?);
             out["trash_count"] = json!(self.state.vault.trash_count()?);
@@ -396,7 +405,7 @@ impl Daemon {
         Ok(out)
     }
 
-    fn setup(&self, p: &mut Value, create: bool) -> Result<Value> {
+    fn setup(self: &Arc<Self>, p: &mut Value, create: bool) -> Result<Value> {
         let v = &self.state.vault;
         if v.state() != VaultState::NotConfigured {
             return Err(invalid());
@@ -466,45 +475,109 @@ impl Daemon {
         Ok(json!({"head_seq":result?["head_seq"]}))
     }
 
+    fn join_pairing(&self, p: &mut Value) -> Result<Value> {
+        let v = &self.state.vault;
+        let stop = self.transport();
+        if self.events.is_locking() || stop.is_interrupted() {
+            return Err(SsyncError::Cancelled.into());
+        }
+        if v.state() != VaultState::NotConfigured {
+            return Err(invalid());
+        }
+        durable::forget_sources(&self.state.dir)?;
+        let device = take(p, "device_name")?;
+        let mut claimed = v.join_with_pairing_uri(take(p, "pairing_uri")?, device)?;
+        zeroize::Zeroize::zeroize(&mut claimed.token);
+        if stop.is_interrupted() {
+            v.lock()?;
+            return Err(SsyncError::Cancelled.into());
+        }
+        Ok(
+            json!({"server_url":claimed.server_url,"device_id":claimed.device_id,
+            "device_name":claimed.device_name,"role":claimed.role,"created_at_ms":claimed.created_at_ms}),
+        )
+    }
+
+    fn devices(&self, method: &str, p: &Value) -> Result<Value> {
+        self.unlocked()?;
+        let v = &self.state.vault;
+        match method {
+            "create_device_pairing" => {
+                let qr = v.create_device_pairing(
+                    optional(p, "name_hint")?.map(str::to_owned),
+                    optional(p, "role")?.unwrap_or("rw").to_owned(),
+                    browse::u32_param(p, "ttl_seconds", 300)?,
+                )?;
+                Ok(
+                    json!({"uri":qr.uri,"pairing_id":qr.pairing_id,"pairing_code":qr.pairing_code,
+                    "expires_at_ms":qr.expires_at_ms,"role":qr.role,"width":qr.width,
+                    "modules":qr.modules,"svg":qr.svg,"terminal":qr.terminal}),
+                )
+            }
+            "list_devices" => Ok(json!({"devices":v.list_devices()?})),
+            "revoke_device" => {
+                let id = required(p, "device_id")?;
+                if !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    return Err(invalid());
+                }
+                if !v
+                    .list_devices()?
+                    .iter()
+                    .any(|d| d.device_id == id && d.revocable && !d.is_current)
+                {
+                    return Err(invalid());
+                }
+                v.revoke_device(id.to_owned())?;
+                Ok(json!({"revoked":true}))
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn sync(&self) -> Result<Value> {
         self.unlocked()?;
         self.sync_for_epoch(self.events.credential_epoch())
     }
 
-    fn start_poll(&self) {
+    fn start_poll(self: &Arc<Self>) {
         let mut slot = self.poll.lock().unwrap();
         if slot.is_some() || self.events.is_locking() {
             return;
         }
-        let active = Arc::new(AtomicBool::new(true));
+        let active = Arc::new(TransportInterrupt::new());
         let guard = active.clone();
         let epoch = self.events.credential_epoch();
-        let (state, events, stop) = (self.state.clone(), self.events.clone(), self.transport());
+        let (state, events) = (self.state.clone(), self.events.clone());
         // wait_for_changes is a blocking long poll; revoke its session guard on lock
         // instead of blocking lock or stdin-EOF exit on the remote long-poll timeout.
         std::thread::spawn(move || {
-            while guard.load(Ordering::Acquire)
-                && !stop.wait_timeout(std::time::Duration::from_secs(1))
-            {
-                if !guard.load(Ordering::Acquire) || events.is_locking() {
+            while !guard.wait_timeout(std::time::Duration::from_secs(1)) {
+                if events.is_locking() {
                     break;
                 }
                 if matches!(state.vault.wait_for_changes(15), Ok(true))
-                    && guard.load(Ordering::Acquire)
-                    && !stop.is_interrupted()
+                    && !guard.is_interrupted()
                     && !events.is_locking()
                     && events.update_for_epoch(epoch, json!({"syncing":true}))
                 {
                     let result = state.sync_now();
-                    events.update_for_epoch(epoch, json!({"syncing":false}));
-                    if guard.load(Ordering::Acquire)
-                        && let Ok(r) = result
+                    let mut patch = json!({"syncing":false});
+                    if result.is_ok() && !guard.is_interrupted() {
+                        patch["last_sync_at_ms"] = json!(state.vault.last_sync_at_ms().ok().flatten());
+                    }
+                    events.update_for_epoch(epoch, patch);
+                    if let Ok(r) = result
+                        && !guard.is_interrupted()
                     {
                         events.synced_for_epoch(epoch, &r);
                     }
                 }
             }
         });
+        self.start_folder_tick(active.clone(), epoch);
         *slot = Some(active);
     }
 
@@ -513,8 +586,11 @@ impl Daemon {
             return Err(SsyncError::Cancelled.into());
         }
         let r = self.state.sync_now();
-        self.events
-            .update_for_epoch(epoch, json!({"syncing":false}));
+        let mut patch = json!({"syncing":false});
+        if r.is_ok() {
+            patch["last_sync_at_ms"] = json!(self.state.vault.last_sync_at_ms().ok().flatten());
+        }
+        self.events.update_for_epoch(epoch, patch);
         let r = r?;
         if !self.events.synced_for_epoch(epoch, &r) {
             return Err(SsyncError::Cancelled.into());
@@ -528,7 +604,7 @@ impl Daemon {
         }
     }
 
-    pub fn call(&self, method: &str, p: &mut Value) -> Result<Value> {
+    pub fn call(self: &Arc<Self>, method: &str, p: &mut Value) -> Result<Value> {
         if !p.is_object() {
             return Err(invalid());
         }
@@ -548,6 +624,8 @@ impl Daemon {
             }
             "init_vault" | "configure_and_join" => self.setup(p, method == "init_vault"),
             "unlock_password" | "unlock_recovery_key" | "unlock_session_key" => {
+                // Do not let a retiring folder run observe a newer unlocked session.
+                let _folders = self.folder_lane()?;
                 let auto = boolean(p, "auto_mount", false)?;
                 let spec = mount_spec(p)?;
                 if self.transport().is_interrupted() {
@@ -612,7 +690,17 @@ impl Daemon {
                     }
                 }
             }
-            "mount" => self.mount_vfs(mount_spec(p)?),
+            "create_device_pairing" | "list_devices" | "revoke_device" => self.devices(method, p),
+            "join_with_pairing_uri" => self.join_pairing(p),
+            "list_sync_folders"
+            | "upsert_sync_folder"
+            | "remove_sync_folder"
+            | "set_sync_folder_enabled"
+            | "run_sync_folder" => self.sync_folders(method, p),
+            "mount" => {
+                let _folders = self.folder_lane()?;
+                self.mount_vfs(mount_spec(p)?)
+            }
             "unmount" => self.unmount_vfs(),
             "flush_uploads" => {
                 self.unlocked()?;
@@ -621,6 +709,7 @@ impl Daemon {
             }
             "sync_now" => self.sync(),
             "update_connection" => {
+                let _folders = self.folder_lane()?;
                 self.unlocked()?;
                 let url = take(p, "url")?;
                 let mut token = Zeroizing::new(take(p, "token")?);
@@ -655,6 +744,11 @@ impl Daemon {
                 if !self.events.reset(out.clone(), true) {
                     return Err(SsyncError::Locked.into());
                 }
+                self.folder_failures.lock().unwrap().clear();
+                if let Some(active) = self.poll.lock().unwrap().take() {
+                    active.interrupt();
+                }
+                self.start_poll();
                 Ok(out)
             }
             "change_password" => self.change_password(p),

@@ -546,8 +546,7 @@ fn verify_anchor_record(file: &mut File, expected_id: &Id, loc: &Location) -> an
     let mut checksum = [0u8; TRAILER];
     file.read_exact(&mut checksum)?;
     anyhow::ensure!(
-        hasher.finalize().as_bytes() == &checksum
-            && blob_hash.finalize().as_bytes() == expected_id,
+        hasher.finalize().as_bytes() == &checksum && blob_hash.finalize().as_bytes() == expected_id,
         "anchor record digest mismatch"
     );
     Ok(())
@@ -3630,8 +3629,8 @@ mod tests {
     /// the acknowledged bytes are retained, and the retry (a caller retries an
     /// ordinary EINTR) syncs and reopens on exact bytes.
     #[test]
-    fn short_write_then_interrupted_error_on_a_record_is_cut_back_and_the_retry_reopens_exact_bytes(
-    ) {
+    fn short_write_then_interrupted_error_on_a_record_is_cut_back_and_the_retry_reopens_exact_bytes()
+     {
         let temp = tempfile::tempdir().unwrap();
         let (store, _) = PackStore::open(temp.path()).unwrap();
         let pack = temp.path().join("packs/00000000.pack");
@@ -3679,7 +3678,7 @@ mod tests {
             let state = store.state.lock().unwrap();
             assert!(!state.poisoned);
             assert_eq!(state.end, good.len() as u64);
-            assert!(state.locations.get(&id).is_none());
+            assert!(!state.locations.contains_key(&id));
         }
         assert!(
             store.verify_installed(acked_loc, &acked_id).unwrap(),

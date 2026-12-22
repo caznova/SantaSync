@@ -462,6 +462,10 @@ impl CheckpointStore {
         Ok(disk)
     }
 
+    pub(crate) fn present(&self) -> bool {
+        self.current.read().unwrap().is_some()
+    }
+
     /// Cheap pre-check before buffering body bytes.
     pub(crate) fn precheck(
         &self,
@@ -763,6 +767,49 @@ impl CheckpointStore {
         )?;
         self.commit(expected, bindings, vault_etag_now, head, staged)
     }
+}
+
+/// The on-disk object for a slot (see `load_file`).
+pub(crate) fn encode(b: &Bindings, body: &[u8]) -> Vec<u8> {
+    let etag = *blake3::hash(body).as_bytes();
+    let len = body.len() as u64;
+    let mut out = Vec::with_capacity(HDR + body.len());
+    out.extend(MAGIC);
+    out.extend(b.seq.to_be_bytes());
+    out.extend(b.vault_etag);
+    out.extend(b.prefix);
+    out.extend(etag);
+    out.extend(len.to_be_bytes());
+    out.extend(tuple_digest(
+        b.seq,
+        &b.vault_etag,
+        &b.prefix,
+        &etag,
+        len,
+        body,
+    ));
+    out.extend(body);
+    out
+}
+
+/// The verified current slot of an exclusively held or live data directory.
+pub(crate) fn current(data: &Path) -> anyhow::Result<Option<(Slot, Vec<u8>)>> {
+    load_file(&data.join("checkpoints/current"))
+}
+
+/// Install an encoded slot into a data directory that no server is using.
+pub(crate) fn install(data: &Path, object: &[u8]) -> anyhow::Result<()> {
+    let root = data.join("checkpoints");
+    drop(CheckpointStore::open(root.clone())?);
+    let mut staged = tempfile::Builder::new()
+        .prefix(".stage-")
+        .tempfile_in(root.join(".staging"))?;
+    staged.write_all(object)?;
+    staged.as_file().sync_all()?;
+    verify_file(staged.path())?;
+    staged.persist(root.join("current"))?;
+    sync_dir(&root)?;
+    Ok(())
 }
 
 pub(crate) fn verify_file(path: &Path) -> anyhow::Result<()> {

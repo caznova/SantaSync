@@ -170,10 +170,10 @@ impl Remote for CorruptSeqRemote {
         let mut page = self.inner.read_log(after, limit, max)?;
         if self.active.load(Ordering::SeqCst) {
             for entry in &mut page.entries {
-                if entry.seq == self.corrupt_seq {
-                    if let Some(last) = entry.payload.last_mut() {
-                        *last ^= 0xff;
-                    }
+                if entry.seq == self.corrupt_seq
+                    && let Some(last) = entry.payload.last_mut()
+                {
+                    *last ^= 0xff;
                 }
             }
         }
@@ -219,12 +219,11 @@ fn count_puts_with_hash(remote: &MemoryRemote, hash: &[u8]) -> usize {
             &entry.payload,
         ) {
             for op in rec.ops {
-                if let Some(fmt::record::op::Kind::Put(put)) = op.kind {
-                    if let Some(fi) = put.file {
-                        if fi.content_hash == hash {
-                            count += 1;
-                        }
-                    }
+                if let Some(fmt::record::op::Kind::Put(put)) = op.kind
+                    && let Some(fi) = put.file
+                    && fi.content_hash == hash
+                {
+                    count += 1;
                 }
             }
         }

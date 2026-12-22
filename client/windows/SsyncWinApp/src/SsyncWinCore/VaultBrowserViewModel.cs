@@ -166,6 +166,8 @@ public sealed class VaultBrowserViewModel : ObservableObject
     public ObservableCollection<DeletedVaultNode> DeletedNodes { get; } = new();
     public ObservableCollection<VaultNodeVersion> NodeVersions { get; } = new();
     public ObservableCollection<DurableTransferJob> Transfers { get; } = new();
+    public ObservableCollection<RegisteredDevice> Devices { get; } = new();
+    public ObservableCollection<SyncFolder> SyncFolders { get; } = new();
     public HashSet<string> SelectedIds { get; } = new();
 
     public VaultBrowserViewModel(DaemonClient client, Func<long>? clockMs = null)
@@ -182,6 +184,7 @@ public sealed class VaultBrowserViewModel : ObservableObject
     private BrowserPane _pane = BrowserPane.Files;
     private PreviewContent? _preview, _versionPreview;
     private GcPendingSnapshot? _gcPending;
+    private ServerQuota _serverQuota = new();
     private ulong _total, _totalSearch, _totalPins, _totalTrash, _totalDeleted;
     private uint _versionHistoryLimit = 5;
 
@@ -198,6 +201,7 @@ public sealed class VaultBrowserViewModel : ObservableObject
     public PreviewContent? Preview { get => _preview; private set { var old = _preview; if (Set(ref _preview, value)) old?.Dispose(); } }
     public PreviewContent? VersionPreview { get => _versionPreview; private set { var old = _versionPreview; if (Set(ref _versionPreview, value)) old?.Dispose(); } }
     public GcPendingSnapshot? GcPending { get => _gcPending; private set => Set(ref _gcPending, value); }
+    public ServerQuota ServerQuota { get => _serverQuota; private set => Set(ref _serverQuota, value); }
     public string? ServerInfo { get => _serverInfo; private set => Set(ref _serverInfo, value); }
     public string? GcInfo { get => _gcInfo; private set => Set(ref _gcInfo, value); }
     public string? SweepManifest { get => _sweepManifest; private set => Set(ref _sweepManifest, value); }
@@ -310,6 +314,10 @@ public sealed class VaultBrowserViewModel : ObservableObject
         TrashItems.Clear();
         DeletedNodes.Clear();
         NodeVersions.Clear();
+        Devices.Clear();
+        SyncFolders.Clear();
+        ServerQuota = new();
+        ServerInfo = null;
         SelectedIds.Clear();
         _cut.Clear();
         _back.Clear();
@@ -826,11 +834,50 @@ public sealed class VaultBrowserViewModel : ObservableObject
     public Task<bool> SetTransferLimitsAsync(ulong up, ulong down) => Guarded(() => _client.SetTransferLimitsAsync(up, down), _ => { });
 
     // Storage, server, checkpoint, GC, managed sweep
+    public Task<bool> RefreshDevicesAsync() => Guarded(_client.ListDevicesAsync, r => ReplaceAll(Devices, r.Devices));
+
+    public async Task<DevicePairing?> CreateDevicePairingAsync(string role)
+    {
+        DevicePairing? pairing = null;
+        await Guarded(() => _client.CreateDevicePairingAsync(role: role), r => pairing = r);
+        return pairing;
+    }
+
+    public async Task<bool> RevokeDeviceAsync(RegisteredDevice device) => device.CanRevoke
+        && await Guarded(() => _client.RevokeDeviceAsync(device.DeviceId), _ => { }) && await RefreshDevicesAsync();
+
+    public Task<bool> RefreshSyncFoldersAsync() => Guarded(_client.ListSyncFoldersAsync, r => ReplaceAll(SyncFolders, r.Folders));
+    public async Task<bool> AddSyncFolderAsync(string localPath, string remotePath, ulong intervalSecs = 10) =>
+        await Guarded(() => _client.UpsertSyncFolderAsync(new(Guid.NewGuid().ToString("N"), localPath, remotePath, IntervalSecs: intervalSecs)), _ => { })
+        && await RefreshSyncFoldersAsync();
+    public async Task<bool> ToggleSyncFolderAsync(SyncFolder folder) =>
+        await Guarded(() => _client.SetSyncFolderEnabledAsync(folder.Id, !folder.Enabled), _ => { }) && await RefreshSyncFoldersAsync();
+    public async Task<bool> RemoveSyncFolderAsync(SyncFolder folder) =>
+        await Guarded(() => _client.RemoveSyncFolderAsync(folder.Id), _ => { }) && await RefreshSyncFoldersAsync();
+
+    public async Task<bool> RunSyncFolderAsync(SyncFolder folder)
+    {
+        var generation = Generation;
+        var ok = await Guarded(() => _client.RunSyncFolderAsync(folder.Id), _ => { });
+        if (generation != Generation) return false;
+        var error = ErrorMessage;
+        var refreshed = await RefreshSyncFoldersAsync();
+        if (generation == Generation && !ok) ErrorMessage = error;
+        return ok && refreshed;
+    }
+
+    public Task<bool> RefreshQuotaAsync() => Guarded(_client.ServerStatsAsync, ApplyQuota);
+    private void ApplyQuota(JsonElement stats) => ServerQuota = stats.Deserialize<ServerQuota>(NdjsonCodec.Json) ?? new();
+
     private static string Pretty(JsonElement e) => JsonSerializer.Serialize(e, new JsonSerializerOptions { WriteIndented = true });
 
     public Task<bool> RefreshServerAsync() => Guarded(
         async () => (await _client.ServerStatsAsync(), await _client.StorageFeaturesAsync(), await _client.CheckpointTrustAsync()),
-        r => ServerInfo = $"{Pretty(r.Item1)}\n{Pretty(r.Item2)}\n{Pretty(r.Item3)}");
+        r =>
+        {
+            ApplyQuota(r.Item1);
+            ServerInfo = $"{Pretty(r.Item1)}\n{Pretty(r.Item2)}\n{Pretty(r.Item3)}";
+        });
 
     public Task<bool> SetCheckpointTrustAsync(bool allow) => Guarded(() => _client.SetCheckpointTrustAsync(allow), _ => { });
     public Task<bool> PublishCheckpointAsync() => Guarded(() => _client.PublishCheckpointAsync(), r => GcInfo = Pretty(r));

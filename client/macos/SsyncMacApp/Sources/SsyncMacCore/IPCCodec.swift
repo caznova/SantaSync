@@ -43,6 +43,17 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
     case setSpaceReserve(bytes: UInt64)
     case evictCache(bytesToFree: UInt64)
     case updateConnection(url: String, token: String, deviceName: String)
+
+    case createDevicePairing(nameHint: String?, role: String, ttlSeconds: UInt32)
+    case joinWithPairingUri(pairingUri: String, deviceName: String)
+    case listDevices
+    case revokeDevice(deviceID: String)
+    case listSyncFolders
+    case upsertSyncFolder(
+        id: String, localPath: String, remotePath: String, twoWay: Bool, intervalSecs: UInt64, enabled: Bool)
+    case removeSyncFolder(id: String)
+    case setSyncFolderEnabled(id: String, enabled: Bool)
+    case runSyncFolder(id: String)
     // File Explorer: pre-upload conflict check, per-file uploads, folder and node mutations.
     case checkUploadConflicts(localPaths: [String], parentID: String?, remoteDir: String?, sync: Bool = false)
     case uploadFile(
@@ -169,6 +180,15 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
         case .setSpaceReserve: "set_space_reserve"
         case .evictCache: "evict_cache"
         case .updateConnection: "update_connection"
+        case .createDevicePairing: "create_device_pairing"
+        case .joinWithPairingUri: "join_with_pairing_uri"
+        case .listDevices: "list_devices"
+        case .revokeDevice: "revoke_device"
+        case .listSyncFolders: "list_sync_folders"
+        case .upsertSyncFolder: "upsert_sync_folder"
+        case .removeSyncFolder: "remove_sync_folder"
+        case .setSyncFolderEnabled: "set_sync_folder_enabled"
+        case .runSyncFolder: "run_sync_folder"
         case .checkUploadConflicts: "check_upload_conflicts"
         case .uploadFile: "upload_file"
         case .cancelUpload: "cancel_upload"
@@ -236,7 +256,7 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
             .reset, .shutdown, .serverStats, .storageFeatures, .checkpointTrust, .publishCheckpoint,
             .gcLivePreview, .gcDeclare, .managedSweepPending, .managedSweepPreview,
             .activeFolder, .transferPolicyBlock, .versionHistoryLimit, .emptyTrash,
-            .gcDeclarePending, .gcCapabilities, .gcInspectMismatch:
+            .gcDeclarePending, .gcCapabilities, .gcInspectMismatch, .listDevices, .listSyncFolders:
             return [:]
         case .gcRecoverMismatch(let r):
             return [
@@ -312,6 +332,23 @@ public enum DaemonRequest: Sendable, Hashable, CustomStringConvertible {
             return ["bytes_to_free": .uint(bytes)]
         case .updateConnection(let url, let token, let deviceName):
             return ["url": .string(url), "token": .string(token), "device_name": .string(deviceName)]
+        case .createDevicePairing(let nameHint, let role, let ttlSeconds):
+            var p: [String: JSONValue] = ["role": .string(role), "ttl_seconds": .uint(UInt64(ttlSeconds))]
+            if let nameHint, !nameHint.isEmpty { p["name_hint"] = .string(nameHint) }
+            return p
+        case .joinWithPairingUri(let pairingUri, let deviceName):
+            return ["pairing_uri": .string(pairingUri), "device_name": .string(deviceName)]
+        case .revokeDevice(let deviceID):
+            return ["device_id": .string(deviceID)]
+        case .upsertSyncFolder(let id, let localPath, let remotePath, let twoWay, let intervalSecs, let enabled):
+            return [
+                "id": .string(id), "local_path": .string(localPath), "remote_path": .string(remotePath),
+                "two_way": .bool(twoWay), "interval_secs": .uint(intervalSecs), "enabled": .bool(enabled),
+            ]
+        case .removeSyncFolder(let id), .runSyncFolder(let id):
+            return ["id": .string(id)]
+        case .setSyncFolderEnabled(let id, let enabled):
+            return ["id": .string(id), "enabled": .bool(enabled)]
         case .checkUploadConflicts(let localPaths, let parentID, let remoteDir, let sync):
             var p: [String: JSONValue] = ["local_paths": .array(localPaths.map(JSONValue.string)), "sync": .bool(sync)]
             if let parentID { p["parent_id"] = .string(parentID) }

@@ -32,6 +32,19 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ssync</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan an sSync pairing QR code to connect this device to your vault.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock your sSync vault with Face ID.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -92,14 +92,15 @@ mod imp {
         .union(OFlags::CLOEXEC);
 
     fn stat_from_raw(s: RawStat) -> Stat {
+        #[allow(clippy::unnecessary_cast)]
         Stat {
             st_mode: s.st_mode as u32,
             st_size: s.st_size.try_into().unwrap_or(0),
             st_dev: s.st_dev as u64,
-            st_ino: s.st_ino,
-            st_ctime: s.st_ctime,
+            st_ino: s.st_ino as u64,
+            st_ctime: s.st_ctime as i64,
             st_ctime_nsec: s.st_ctime_nsec as i64,
-            st_mtime: s.st_mtime,
+            st_mtime: s.st_mtime as i64,
             st_mtime_nsec: s.st_mtime_nsec as i64,
         }
     }

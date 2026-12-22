@@ -17,7 +17,7 @@ clap = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 http-body = { workspace = true }
-hyper = { workspace = true }
+hyper = { workspace = true, features = ["client"] }
 hyper-util = { workspace = true }
 socket2 = { workspace = true }
 getrandom = { version = "0.4", features = ["std"] }

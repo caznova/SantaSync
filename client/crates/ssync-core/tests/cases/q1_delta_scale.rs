@@ -193,6 +193,8 @@ impl Remote for Peer {
             disk_warning: None,
             last_scrub_ms: None,
             scrub_corrupt_count: None,
+            quota_bytes: None,
+            used_bytes: None,
         })
     }
 
@@ -459,7 +461,10 @@ fn core_reopen_resumes_through_missing_list() {
     writer
         .unlock_with_recovery_key(SECRETS.2.to_text().to_string())
         .unwrap();
-    assert_eq!(writer.transfer_list(0, 1).unwrap(), [before.clone()]);
+    assert_eq!(
+        writer.transfer_list(0, 1).unwrap(),
+        std::slice::from_ref(&before)
+    );
     let done = writer
         .transfer_run(job, &source, &Progress(|_, _| {}), &CancelToken::new())
         .unwrap();

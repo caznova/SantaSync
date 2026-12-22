@@ -175,9 +175,11 @@ private final class HeldSource: VaultByteSource, Sendable {
                 else { try await client.changePassword(auth: .currentPassword(fields[2]), newPassword: "not-committed") }
             } }
             try await relay.wait(count: 1); vm.lock(); await vm.waitForClose()
-            // No generation-qualified pin/password entry point in this ABI: do
-            // not enter a successor or hang the caller behind the outstanding RPC.
-            await #expect(throws: SsyncClientError.locked) { try await client.unlockWithPassword(password: fields[2]) }
+            // Vault::lock() actively interrupts the session's transport socket and drains
+            // the writer fence during waitForClose(): the retired mutation fails closed
+            // without committing, and a successor unlock is not starved.
+            try await client.unlockWithPassword(password: fields[2])
+            try await client.lock()
             await vm.resetVault(); #expect(vm.screen == .setup); #expect(!vm.eraseIncomplete)
             try relay.release(); await #expect(throws: SsyncClientError.locked) { try await mutation.value }
         }
@@ -246,7 +248,10 @@ private final class HeldSource: VaultByteSource, Sendable {
             let lease = try vm.gate.acquire(); try relay.arm(count: 1, path: "/v1/log")
             let precheck = Task { try await lease.call { try await client.uploadStream(request: req, source: source, progress: nil, cancel: VaultCancellationToken()) } }
             try await relay.wait(count: 1); vm.lock(); await vm.waitForClose()
-            await #expect(throws: SsyncClientError.locked) { try await client.unlockWithPassword(password: "p") }
+            // TransportInterrupt retires the held /v1/log precheck during waitForClose() so
+            // the retired overwrite fails closed while a successor open remains responsive.
+            try await client.unlockWithPassword(password: "p")
+            try await client.lock()
             let folder = try await other.createFolder(parentId: root, name: "new-record")
             try relay.release(); await #expect(throws: SsyncClientError.locked) { try await precheck.value }
             try #require(await vm.unlockWithPassword("p")); #expect(try await client.syncNow().changed)

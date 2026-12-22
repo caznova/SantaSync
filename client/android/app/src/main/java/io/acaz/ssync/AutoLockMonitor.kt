@@ -157,11 +157,15 @@ class AutoLockMonitor(private val app: VaultApp) {
         if (gate.state.value != VaultState.Unlocked) return false
         activity?.findViewById<android.view.View>(android.R.id.content)?.visibility = android.view.View.INVISIBLE
         lockPending.value = true
+        app.documentStreams.revokeAll()
         val targetEpoch = gate.epoch.value
         gate.commands.launch(Dispatchers.Main.immediate) {
             try {
                 withContext(Dispatchers.IO) { gate.fromWindow(targetEpoch) { gate.lock() } }
-            } finally { lockPending.value = false }
+            } finally {
+                lockPending.value = false
+                app.notifyDocuments()
+            }
         }
         return true
     }
@@ -173,10 +177,14 @@ class AutoLockMonitor(private val app: VaultApp) {
         val ticket = gate.idleDeadline.check(SystemClock.elapsedRealtime(), app.settings.autoLockSeconds, interaction)
             ?: return false
         lockPending.value = true
+        app.documentStreams.revokeAll()
         gate.commands.launch(Dispatchers.Main.immediate) {
             try {
                 withContext(Dispatchers.IO) { gate.lockIfIdle(ticket) }
-            } finally { lockPending.value = false }
+            } finally {
+                lockPending.value = false
+                app.notifyDocuments()
+            }
         }
         return true
     }

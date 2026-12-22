@@ -96,6 +96,13 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
+    pub(crate) fn sizes(&self) -> Vec<(Id, u64)> {
+        self.uploads
+            .iter()
+            .map(|(_, id, len)| (*id, *len))
+            .collect()
+    }
+
     /// Uploads the batch will publish: every distinct, verified frame.
     #[cfg(test)]
     pub(crate) fn uploads(&self) -> usize {

@@ -408,7 +408,9 @@ fn join_page(worker: std::thread::ScopedJoinHandle<'_, PageReply>) -> PageReply 
 impl Vault {
     pub fn sync_now(&self) -> Result<SyncResult> {
         let request = self.unlocked()?.request()?;
-        self.pull(&request, true, &|| Ok(()))
+        let result = self.pull(&request, true, &|| Ok(()))?;
+        self.stamp_last_sync(&request)?;
+        Ok(result)
     }
     pub fn sync_interruptible(
         &self,
@@ -418,13 +420,23 @@ impl Vault {
         if let Some(remote) = request.remote.disposable(stop.clone()) {
             request.remote = remote;
         }
-        self.pull(&request, true, &|| {
+        let result = self.pull(&request, true, &|| {
             if stop.is_interrupted() {
                 Err(SsyncError::Cancelled)
             } else {
                 Ok(())
             }
-        })
+        })?;
+        self.stamp_last_sync(&request)?;
+        Ok(result)
+    }
+    fn stamp_last_sync(&self, request: &crate::Request) -> Result<()> {
+        let g = self.resume(request)?;
+        g.db.execute(
+            "UPDATE config SET last_sync_at_ms=?1",
+            [crate::mutations::now_ms()],
+        )?;
+        Ok(())
     }
     /// An internal refresh must not consume the UI's next SyncResult. A concurrent sync can
     /// overtake a page; retry only if the original session and endpoint are still current.
