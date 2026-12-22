@@ -23,8 +23,8 @@
 
 ![ตัวอย่างแอป SantaSync บน macOS](docs/images/macos-client.png)
 
-### แอปพลิเคชัน Windows, System Tray และไดรฟ์จำลอง WinFsp (`client/windows/`)
-แอปเดสก์ท็อป **WPF Fluent** เนทีฟ (`SsyncWinApp`, .NET 10) พร้อมไอคอน **System Tray** และหน้าต่าง **Vault Browser** แบบ 3 คอลัมน์ (มุมมองรายการและการ์ดกริด, แถบ Inspector พับเก็บได้, รูปย่อ, จัดกลุ่มตามวัน, **ซิงก์โฟลเดอร์สองทาง (Two-Way Folder Sync)** พร้อม `.ssyncignore`, **จับคู่อุปกรณ์ด้วย QR Code**, ดูรายการอุปกรณ์พร้อม **เวลาซิงก์ล่าสุด (Last Sync Time)** และเพิกถอนสิทธิ์ทันที, แถบโควตาพื้นที่ Vault, ถังขยะ **Trash**, ประวัติไฟล์ที่ถูกลบ และ **Version History**, ลากวางอัปโหลด, ค้นหา, ปักหมุดออฟไลน์, คิวรับส่งข้อมูล และจัดการพื้นที่) ขับเคลื่อนด้วย `ssync-win-daemon` รองรับการเมานต์ไดรฟ์หรือโฟลเดอร์ผ่าน **WinFsp** พร้อมชั้นแคชเขียนแบบเข้ารหัส, ปลดล็อกด้วย Windows Hello + DPAPI, สลับหลาย Vault ตามรหัสผ่าน (Password-Routed Vaults), ซ่อนหน้าต่างจากการแคปหน้าจอและ Windows Recall (`WDA_EXCLUDEFROMCAPTURE`), ล้างคลิปบอร์ดอัตโนมัติ, สิทธิ์ DACL เฉพาะเจ้าของ, ล็อกอัตโนมัติเมื่อพักเครื่อง/ล็อกหน้าจอ/ไม่ใช้งาน และพรีวิวในหน่วยความจำโดยไม่ลงดิสก์ (รูปภาพ, ข้อความ, PDF และวิดีโอ/เสียงผ่าน Media Foundation `IMFByteStream`) ซึ่งล้างหน่วยความจำทันทีเมื่อล็อก
+### แอปพลิเคชัน Windows, System Tray และไดรฟ์จำลอง WinFsp & Cloud Files API (`client/windows/`)
+แอปเดสก์ท็อป **WPF Fluent** เนทีฟ (`SsyncWinApp`, .NET 10) พร้อมไอคอน **System Tray** และหน้าต่าง **Vault Browser** แบบ 3 คอลัมน์ (มุมมองรายการและการ์ดกริด, แถบ Inspector พับเก็บได้, รูปย่อ, จัดกลุ่มตามวัน, **ซิงก์โฟลเดอร์สองทาง (Two-Way Folder Sync)** พร้อม `.ssyncignore`, **จับคู่อุปกรณ์ด้วย QR Code**, ดูรายการอุปกรณ์พร้อม **เวลาซิงก์ล่าสุด (Last Sync Time)** และเพิกถอนสิทธิ์ทันที, แถบโควตาพื้นที่ Vault, ถังขยะ **Trash**, ประวัติไฟล์ที่ถูกลบ และ **Version History**, ลากวางอัปโหลด, ค้นหา, ปักหมุดออฟไลน์, คิวรับส่งข้อมูล และจัดการพื้นที่) ขับเคลื่อนด้วย `ssync-win-daemon` รองรับการเมานต์เข้า Windows Explorer 2 เครื่องยนต์ — ทั้ง **WinFsp** สำหรับไดรฟ์จำลองอ่าน/เขียน (`S:`) หรือโฟลเดอร์ในเครื่อง (โหลด DLL เฉพาะตอนเมานต์ พร้อมชั้นแคชเขียน Overlay, Auto-Flush 800 ms, บังคับ Flush ก่อน Unmount, `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` และบล็อกไฟล์ขยะของ Explorer / ADS) ควบคู่กับ **Windows Cloud Files API (`CfApi` / `cldapi.dll`)** โหมด Placeholder ใน Explorer แบบไม่ต้องลงไดรเวอร์เสริมที่ดึงรายชื่อโฟลเดอร์และถอดรหัสช่วงไบต์ในหน่วยความจำตามต้องการ — พร้อมปลดล็อกด้วย Windows Hello + DPAPI, สลับหลาย Vault ตามรหัสผ่าน (Password-Routed Vaults), ซ่อนหน้าต่างจากการแคปหน้าจอและ Windows Recall (`WDA_EXCLUDEFROMCAPTURE`), ล้างคลิปบอร์ดอัตโนมัติ, สิทธิ์ SDDL DACL เฉพาะเจ้าของ, ล็อกอัตโนมัติเมื่อพักเครื่อง/ล็อกหน้าจอ/ไม่ใช้งาน และพรีวิวในหน่วยความจำโดยไม่ลงดิสก์ (รูปภาพ, ข้อความ, PDF และวิดีโอ/เสียงผ่าน Media Foundation `IMFByteStream`) ซึ่งล้างหน่วยความจำทันทีเมื่อล็อก
 
 ### แอปพลิเคชันมือถือ iOS และ Android (`client/ios/` & `client/android/`)
 แอปเนทีฟ **SwiftUI** บน iOS และ **Jetpack Compose Material 3** บน Android ที่เชื่อมต่อแกนกลาง Rust เดียวกันผ่าน UniFFI — รองรับการปลดล็อกด้วยสแกนใบหน้า/ลายนิ้วมือ, ปิดผนึกข้อมูลในเครื่องแบบ Zero-Plaintext, **ไดรฟ์จำลองบน Android (`DocumentsProvider` / SAF)** ให้เปิด/แก้ไขไฟล์ใน Vault ผ่านแอป **Files** และแอปภายนอกได้โดยตรงแบบสตรีมมิงไม่ทิ้งไฟล์ Plaintext, **จับคู่อุปกรณ์ผ่านกล้องสแกน/สร้าง QR Code**, หน้าจัดการอุปกรณ์ที่เชื่อมต่อพร้อมแสดง **เวลาซิงก์ล่าสุด (Last Sync Time)** และเพิกถอนสิทธิ์ทันที, แถบแสดงโควตาเซิร์ฟเวอร์, **ตัวเลือกรูป/วิดีโอและไฟล์ในเครื่องแบบจัดกลุ่มตามวัน** (แตะเลือกทั้งวันได้ในปุ่มเดียว สตรีมผ่าน Unlinked FD แบบไม่แตะดิสก์บน iOS และรองรับอัปโหลด/แชร์ข้ามโปรไฟล์จาก Samsung Secure Folder บน Android), ถังขยะและย้อนเวอร์ชันไฟล์ร่วมกันทุกเครื่อง, ค้นหาชื่อไฟล์ทันที, ปักหมุดโฟลเดอร์ออฟไลน์ไม่จำกัดเพดานขนาด และสตรีมวิดีโอ/เสียงจากหน่วยความจำโดยไม่ทิ้งไฟล์ชั่วคราว
@@ -60,7 +60,7 @@
 
 ### ซิงก์โฟลเดอร์สองทาง ไดรฟ์จำลองทุกแพลตฟอร์ม และระบบจัดการอุปกรณ์ด้วย QR
 - **ซิงก์โฟลเดอร์สองทางอัตโนมัติ (`Local ↔ Vault`) + `.ssyncignore`:** ประสานการเปลี่ยนแปลงแบบ 3-Way Reconciliation ทั้งบน CLI, macOS และ Windows รองรับกฎกรองไฟล์ `.ssyncignore` ย้ายไฟล์ที่ถูกลบเข้าถังขยะ Vault และสร้างไฟล์คู่ขนาน `.conflict-<device>-<timestamp>` อัตโนมัติเมื่อแก้ชนกันสองเครื่องเพื่อป้องกันข้อมูลสูญหาย 100%
-- **ไดรฟ์จำลองเนทีฟครบทั้งเดสก์ท็อปและมือถือ:** รองรับ Finder/NFS & FileProvider บน **macOS**, **WinFsp** & Cloud Files API บน **Windows**, **FUSE** (`ssync mount`) บน **Linux** และ **`DocumentsProvider` (SAF)** บน **Android** โดยสตรีมข้อมูลเข้ารหัสตามช่วงไบต์ที่อ่านจริงโดยไม่ทิ้งไฟล์แคช Plaintext
+- **ไดรฟ์จำลองเนทีฟครบทั้งเดสก์ท็อปและมือถือ:** รองรับ Finder/NFS & FileProvider บน **macOS**, ระบบเมานต์ 2 เครื่องยนต์บน **Windows** ทั้ง **WinFsp** (ไดรฟ์ `S:` หรือโฟลเดอร์อ่าน/เขียนพร้อม Overlay Auto-Flush 800 ms) และ **Windows Cloud Files API (`CfApi` / `cldapi.dll`)** (Placeholder ดึงข้อมูลตามต้องการโดยไม่ต้องลงไดรเวอร์เสริม), **FUSE** (`ssync mount`) บน **Linux** และ **`DocumentsProvider` (SAF)** บน **Android** โดยสตรีมข้อมูลเข้ารหัสตามช่วงไบต์ที่อ่านจริงโดยไม่ทิ้งไฟล์แคช Plaintext
 - **จับคู่อุปกรณ์ด้วย QR Code, เวลาซิงก์ล่าสุด และเพิกถอนสิทธิ์ทันที:** เพิ่มอุปกรณ์ใหม่ด้วยรหัสจับคู่ `ssync://pair?...` แบบใช้ครั้งเดียวอายุสั้น (โดยรหัสผ่านและกุญแจ `MK` ยังคงอยู่เฉพาะฝั่งไคลเอนต์เท่านั้น) ตรวจสอบ **เวลาซิงก์ล่าสุด (`last_sync_at_ms`)** ของแต่ละเครื่อง และสั่งยกเลิกสิทธิ์อุปกรณ์ที่สูญหายได้ทันที (`HTTP 401`)
 
 ### เซิร์ฟเวอร์จัดเก็บข้อมูลความเร็วสูงและทนทานต่อระบบดับกลางคัน (`server/`)
@@ -91,7 +91,7 @@ SantaSync/
 │   │   ├── ssync-win32/         # ฟังก์ชัน Win32 ระดับระบบ (DACL, เปิดไฟล์ไม่ตาม Symlink/Reparse, ล็อกไฟล์) สำหรับ Windows
 │   │   └── ssync-testserver/    # เซิร์ฟเวอร์จำลองในโปรเซสสำหรับชุดทดสอบไคลเอนต์
 │   ├── macos/                   # แอป macOS SwiftUI (`SsyncMacApp`) + โปรเซส `ssync-mac-daemon`
-│   ├── windows/                 # แอป Windows WPF (`SsyncWinApp`), โปรเซส `ssync-win-daemon` (WinFsp) และ `ssync-win-audit`
+│   ├── windows/                 # แอป Windows WPF (`SsyncWinApp`), โปรเซส `ssync-win-daemon` (WinFsp + CfApi) และ `ssync-win-audit`
 │   ├── ios/                     # แอป iOS SwiftUI (`SsyncIOSApp`) + แพ็กเกจ `SsyncIOSKit`
 │   ├── android/                 # แอป Android Jetpack Compose (`io.acaz.ssync`) + JNI/UniFFI
 │   └── docs/                    # เอกสารข้อกำหนดการเข้ารหัส สัญญา API และโปรโตคอล
@@ -116,7 +116,7 @@ SantaSync/
 - **Rust** `1.90+` (Edition 2024) ติดตั้งผ่าน `rustup`
 - **คอนเทนเนอร์เซิร์ฟเวอร์ (ทางเลือก):** Docker พร้อม Compose v2
 - **macOS Client:** macOS 15+, Xcode 16+ (Swift 6)
-- **Windows Client:** Windows 10/11, .NET 10 SDK, Rust toolchain และ [WinFsp](https://winfsp.dev/) (สำหรับการเมานต์ไดรฟ์/โฟลเดอร์)
+- **Windows Client:** Windows 10/11, .NET 10 SDK และ Rust toolchain โดย [WinFsp](https://winfsp.dev/) เป็นทางเลือกเสริม (ใช้เฉพาะเมื่อต้องการเมานต์ไดรฟ์/โฟลเดอร์อ่าน-เขียนโหมด `drive` / `folder` ส่วนโหมด Cloud Files `cfapi` ใช้ `cldapi.dll` ที่มากับ Windows และหน้าต่าง Vault Browser / Folder Sync ใช้งานได้โดยไม่ต้องลงไดรเวอร์)
 - **iOS Client:** Xcode 16+ พร้อม iOS SDK และ Rust targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android Client:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk` และ Rust Android targets
 
@@ -197,6 +197,7 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | **รูปแบบเข้ารหัส** | [`client/docs/FORMAT.md`](client/docs/FORMAT.md) | ลำดับชั้นกุญแจ โครงสร้าง XChaCha20-Poly1305 ส่วนหัว ชิ้นไฟล์ และส่วนขยาย v2 |
 | **สัญญา API ไคลเอนต์** | [`client/docs/CLIENT_API.md`](client/docs/CLIENT_API.md) | รอยต่อระหว่างแกน Rust กับแอป กฎ SQLCipher และตารางเวลาการซิงก์ |
 | **macOS** | [`client/macos/README.md`](client/macos/README.md) | สถาปัตยกรรมแอป macOS และข้อกำหนด JSON-RPC ทั้ง 67 เมธอดของ `ssync-mac-daemon` |
+| **Windows** | [`client/windows/README.md`](client/windows/README.md) | สถาปัตยกรรมการเมานต์ไดรฟ์บน Windows ทั้ง 2 เครื่องยนต์ (WinFsp Drive/Folder & Cloud Files API `cldapi.dll`) ระบบป้องกันหน้าจอ และวิธีคอมไพล์ |
 | **iOS** | [`client/ios/README.md`](client/ios/README.md) | สถาปัตยกรรมแอป iOS การตรวจ Zero-Plaintext Container และ Data Protection |
 | **Android** | [`client/android/README.md`](client/android/README.md) | ขั้นตอนคอมไพล์เนทีฟ Android ระบบส่งออกไฟล์ SAF และเพดานหน่วยความจำ |
 | **สัญญาเซิร์ฟเวอร์** | [`server/docs/SERVER_CONTRACT.md`](server/docs/SERVER_CONTRACT.md) | กฎความทนทานของข้อมูล ความสอดคล้องเมื่อระบบดับกลางคัน และการรับคำขอ |

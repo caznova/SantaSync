@@ -53,7 +53,7 @@ The storage backend lives in the sibling [`../server/`](../server/) workspace. T
 | Platform | Location | Overview |
 |---|---|---|
 | **macOS App & Daemon** | [`macos/`](macos/README.md) | Native SwiftUI Menu Bar utility + full **Vault Browser** window (macOS 15+). Features list/grid views, Quick Preview lightbox, Trash pane & Version History sheet, drag-and-drop uploads, cut/move, Inspector, persistent Transfers queue, Storage & Server telemetry, Touch ID Keychain unlock, automatic lock (sleep/screen-lock/idle), and loopback Finder mount (*Folder* or *Network Drive* mode) backed by `ssync-mac-daemon`. |
-| **Windows App & Daemon** | [`windows/`](windows/) | Native **WPF Fluent** desktop app (`SsyncWinApp`, .NET 10) + System Tray + Rust `ssync-win-daemon`. Features **WinFsp** virtual drive/folder mount with encrypted overlay staging, three-pane Vault Browser (list & card-grid views, collapsible Inspector, thumbnails, day grouping, Trash, Deleted History & Version History recovery, drag-and-drop uploads, cut/paste, search, offline pins, transfers, storage), RAM-only previews (image/text/PDF and Media Foundation `IMFByteStream` audio/video), Windows Hello + DPAPI session keys, password-routed multi-vault support, `WDA_EXCLUDEFROMCAPTURE` Recall/capture shield, concealed clipboard auto-clear, owner-only DACLs, and fail-closed `ssync-win-audit` harness. |
+| **Windows App & Daemon** | [`windows/`](windows/README.md) | Native **WPF Fluent** desktop app (`SsyncWinApp`, .NET 10) + System Tray + Rust `ssync-win-daemon`. Features dual-engine Windows Explorer mounting — **WinFsp** read/write virtual drive letter (`S:`) or folder mount (loaded dynamically at mount time with bounded overlay staging, 800 ms auto-flush, owner-only SDDL DACLs, and `NOT_CONTENT_INDEXED`) plus driver-free **Windows Cloud Files API (`CfApi` / `cldapi.dll`)** on-demand placeholder hydration — alongside Two-Way Continuous Folder Sync (`.ssyncignore`), QR Device Pairing & Last Sync Time, three-pane Vault Browser, RAM-only previews (image/text/PDF and Media Foundation `IMFByteStream` audio/video), Windows Hello + DPAPI session keys, password-routed multi-vault support, `WDA_EXCLUDEFROMCAPTURE` Recall/capture shield, concealed clipboard auto-clear, and fail-closed `ssync-win-audit` harness. |
 | **iOS App** | [`ios/`](ios/README.md) | Native SwiftUI app powered by `SsyncIOSKit` and UniFFI Rust bindings. Includes Face ID / Touch ID unlock with hardware `.complete` Data Protection and backup exclusion, **day-grouped PhotoKit photo & video picker** with zero-plaintext unlinked-FD streaming and multi-batch upload pacing, Files picker integration, Trash & Version History recovery, tracked Share Sheet & file export cleanup on lock, privacy shield, Light/Dark/System themes, and media lightbox streaming. |
 | **Android App** | [`android/`](android/README.md) | Native Jetpack Compose app (API 29+, `arm64-v8a` & `x86_64`) over UniFFI (`libssync_android.so`). Includes BiometricPrompt unlock, `FLAG_SECURE` window protection, **day-grouped MediaStore & direct device folder picker** (compatible with Samsung Secure Folder & cross-profile `ACTION_SEND` shares), compact single-row multi-select bar, Trash & Version History recovery, Storage Access Framework (SAF) crash-resilient exports, Media3 range-streamed video/audio playback, bounded 64 MiB image decode budget, Light/Dark/System themes, and background sync workers. |
 | **CLI (`ssync`)** | [`crates/ssync-cli/`](crates/ssync-cli/README.md) | Full-featured Unix command-line client for vault creation, high-concurrency resumable `import` and `get --resume` restores, selective `sync-folder` and continuous `watch` folder mirroring, shared `trash` & `versions` recovery, `passwd` and `rotate-recovery-key`, signed `checkpoint` publishing, two-phase `gc`, `scrub` inspection, and shallow/deep cryptographic `verify`. |
@@ -74,7 +74,7 @@ sSync-client/
 │   ├── ssync-win32/        # Safe Win32 OS primitives (DACLs, nofollow opens, file locking) for Windows
 │   └── ssync-testserver/   # Ephemeral in-process loopback server fixture for deterministic integration tests
 ├── macos/                  # SwiftUI macOS app (`SsyncMacApp`) + Rust background helper (`ssync-mac-daemon`)
-├── windows/                # WPF Fluent Windows app (`SsyncWinApp`), `ssync-win-daemon` (WinFsp), `platform` & `ssync-win-audit`
+├── windows/                # WPF Fluent Windows app (`SsyncWinApp`), `ssync-win-daemon` (WinFsp + CfApi), `platform` & `ssync-win-audit`
 ├── ios/                    # SwiftUI iOS app (`SsyncIOSApp`), `SsyncIOSKit` SwiftPM package, and native FFI crate
 ├── android/                # Jetpack Compose Android app (`io.acaz.ssync`) and JNI/UniFFI native adapter
 └── docs/                   # Normative wire protocol, cryptographic format, and client API specifications
@@ -87,7 +87,7 @@ sSync-client/
 ### Prerequisites
 - **Rust** `1.90+` (Edition 2024) via `rustup`
 - **macOS App:** macOS 15+, Xcode 16+ (Swift 6)
-- **Windows App:** Windows 10/11, .NET 10 SDK, Rust toolchain, and [WinFsp](https://winfsp.dev/) (for Drive/Folder mount)
+- **Windows App:** Windows 10/11, .NET 10 SDK, Rust toolchain; [WinFsp](https://winfsp.dev/) is optional (used only for read/write `drive` / `folder` mounts, while Cloud Files `cfapi` uses built-in Windows `cldapi.dll` and Vault Browser / Folder Sync require no driver)
 - **iOS App:** Xcode 16+ with iOS SDK & Rust targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android App:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk`, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`)
 
@@ -124,7 +124,7 @@ open macos/build/SsyncMac.app
 ### 3. Windows Application (`SsyncWinApp`)
 
 ```sh
-# Build the Rust WinFsp daemon (`ssync-win-daemon`) and run daemon/platform tests
+# Build the Rust Windows daemon (`ssync-win-daemon`: WinFsp VFS + Cloud Files API) and run daemon/platform tests
 cargo build --release --manifest-path windows/Cargo.toml -p ssync-win-daemon
 cargo test --manifest-path windows/Cargo.toml --workspace
 
@@ -159,6 +159,7 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Client-side cryptographic specification: key derivation, XChaCha20-Poly1305 framing, headers, chunks, and v2 extensions |
 | [`docs/CLIENT_API.md`](docs/CLIENT_API.md) | Core-to-UI contract, on-device SQLCipher storage invariants, transfer policies, and CLI specification |
 | [`macos/README.md`](macos/README.md) | macOS architecture, 67-method NDJSON helper RPC reference, security model, and UI testing guide |
+| [`windows/README.md`](windows/README.md) | Windows dual-engine mount architecture (WinFsp Drive/Folder VFS & Cloud Files API `cldapi.dll`), security shield, and build/test guide |
 | [`ios/README.md`](ios/README.md) | iOS package architecture, Zero-Plaintext container audit, physical-device Data Protection gate, and Simulator test suite |
 | [`android/README.md`](android/README.md) | Android native build pipeline, transfer controls, SAF export resiliency, and viewer memory bounds |
 | [`crates/ssync-cli/README.md`](crates/ssync-cli/README.md) | Detailed CLI operational guide for imports, staged restores, directory watching, and deep verification |

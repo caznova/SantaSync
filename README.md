@@ -23,8 +23,8 @@ Native SwiftUI **Menu Bar** status popover and full three-column **Vault Browser
 
 ![SantaSync macOS Client](docs/images/macos-client.png)
 
-### Windows App, System Tray & WinFsp Drive (`client/windows/`)
-Native **WPF Fluent** desktop app (`SsyncWinApp`, .NET 10) with **System Tray** controls and full three-pane **Vault Browser** (list & card-grid views, collapsible Inspector, thumbnails, day grouping, **Two-Way Continuous Folder Sync** with `.ssyncignore`, **QR Device Pairing**, **Connected Devices & Last Sync Time** with live revocation, vault quota progress, shared **Trash**, **Deleted History** & **Version History**, drag-and-drop upload, search, offline pins, transfer queue, and storage maintenance), backed by `ssync-win-daemon`. Features **WinFsp** virtual drive/folder mount with encrypted overlay staging, Windows Hello + DPAPI session keys, password-routed multi-vault support, screen-capture / Recall exclusion (`WDA_EXCLUDEFROMCAPTURE`), concealed clipboard auto-clear, owner-only DACLs, auto-lock on sleep/screen-lock/idle, and RAM-only previews (images, text, PDF, and Media Foundation `IMFByteStream` audio/video playback) wiped synchronously on lock.
+### Windows App, System Tray, WinFsp & Cloud Files Drive (`client/windows/`)
+Native **WPF Fluent** desktop app (`SsyncWinApp`, .NET 10) with **System Tray** controls and full three-pane **Vault Browser** (list & card-grid views, collapsible Inspector, thumbnails, day grouping, **Two-Way Continuous Folder Sync** with `.ssyncignore`, **QR Device Pairing**, **Connected Devices & Last Sync Time** with live revocation, vault quota progress, shared **Trash**, **Deleted History** & **Version History**, drag-and-drop upload, search, offline pins, transfer queue, and storage maintenance), backed by `ssync-win-daemon`. Features dual-engine Windows Explorer mounting — **WinFsp** read/write virtual drive letter (`S:`) or folder mount (loaded dynamically at mount time with bounded overlay staging, 800 ms idle auto-flush, unmount flush fencing, `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`, and Explorer/ADS junk filtering) alongside driver-free **Windows Cloud Files API (`CfApi` / `cldapi.dll`)** sync-root placeholders with lazy partial directory enumeration and on-demand in-memory range hydration — plus Windows Hello + DPAPI session keys, password-routed multi-vault support, screen-capture / Recall exclusion (`WDA_EXCLUDEFROMCAPTURE`), concealed clipboard auto-clear, owner-only SDDL DACLs, auto-lock on sleep/screen-lock/idle, and RAM-only previews (images, text, PDF, and Media Foundation `IMFByteStream` audio/video playback) wiped synchronously on lock.
 
 ### iOS & Android Mobile Apps (`client/ios/` & `client/android/`)
 Native **SwiftUI** (iOS) and **Jetpack Compose Material 3** (Android) apps built over the shared Rust core via UniFFI — featuring biometric session unlock, zero-plaintext local storage, **Android Virtual Drive (`DocumentsProvider` / SAF)** exposing the unlocked vault directly inside Android's native **Files** app and third-party document pickers with streaming zero-plaintext reads/writes and Trash soft-delete, **QR Code Device Pairing** (camera scanner & one-tap QR sharing), **Connected Devices** list with per-device **Last Sync Time** & instant revocation, server quota telemetry, **day-grouped photo/video & device storage pickers** (one-tap whole-day selection, zero-plaintext PhotoKit unlinked-FD streaming on iOS, and Samsung Secure Folder / cross-profile share support on Android), shared **Trash** & **Version History**, instant metadata search, unbounded offline folder pinning, and range-streamed in-memory media playback.
@@ -60,7 +60,7 @@ Full-featured Unix CLI (`ssync`) for vault initialization, **QR device pairing**
 
 ### Two-Way Sync, Virtual Drives & Multi-Device Management
 - **Two-Way Continuous Folder Sync (`Local ↔ Vault`) + `.ssyncignore`:** Bi-directional 3-way reconciliation across CLI, macOS, and Windows with `.ssyncignore` pattern filtering, soft-delete into Vault Trash, and zero-data-loss `.conflict-<device>-<timestamp>` sibling preservation on concurrent edits.
-- **Native Virtual Drives Across Desktop & Mobile:** Loopback Finder/NFS & FileProvider on **macOS**, **WinFsp** & Cloud Files API on **Windows**, pure-Rust **FUSE** (`ssync mount`) on **Linux**, and Storage Access Framework **`DocumentsProvider`** on **Android** — all streaming ciphertext on demand with zero persistent plaintext cache files.
+- **Native Virtual Drives Across Desktop & Mobile:** Loopback Finder/NFS & FileProvider on **macOS**, dual-engine **WinFsp** (read/write virtual drive `S:` or folder mount with 800 ms auto-flush overlay) & driver-free **Windows Cloud Files API (`CfApi` / `cldapi.dll`)** on-demand Explorer placeholders on **Windows**, pure-Rust **FUSE** (`ssync mount`) on **Linux**, and Storage Access Framework **`DocumentsProvider`** on **Android** — all streaming ciphertext on demand with zero persistent plaintext cache files.
 - **QR Device Pairing, Last Sync Time & Instant Revocation:** Pair new desktop or mobile devices via short-lived single-use `ssync://pair?...` QR codes (leaving the Vault Master Key / password strictly client-side), inspect every connected device's **Last Sync Time** (`last_sync_at_ms`), and revoke lost devices instantaneously (`HTTP 401`) across all platforms.
 
 ### Crash-Safe High-Throughput Storage Server (`server/`)
@@ -91,7 +91,7 @@ SantaSync/
 │   │   ├── ssync-win32/         # Safe Win32 OS primitives (DACLs, nofollow opens, locking) for Windows
 │   │   └── ssync-testserver/    # Ephemeral in-process loopback server for client integration tests
 │   ├── macos/                   # Native SwiftUI macOS app (`SsyncMacApp`) + `ssync-mac-daemon`
-│   ├── windows/                 # Native WPF Windows app (`SsyncWinApp`), `ssync-win-daemon` (WinFsp) & `ssync-win-audit`
+│   ├── windows/                 # Native WPF Windows app (`SsyncWinApp`), `ssync-win-daemon` (WinFsp + CfApi) & `ssync-win-audit`
 │   ├── ios/                     # Native SwiftUI iOS app (`SsyncIOSApp`) + `SsyncIOSKit`
 │   ├── android/                 # Native Jetpack Compose Android app (`io.acaz.ssync`) + JNI/UniFFI
 │   └── docs/                    # Client cryptographic format, API contract, and protocol docs
@@ -116,7 +116,7 @@ SantaSync/
 - **Rust** `1.90+` (Edition 2024) via `rustup`
 - **Server Container (optional):** Docker with Compose v2
 - **macOS Client:** macOS 15+, Xcode 16+ (Swift 6)
-- **Windows Client:** Windows 10/11, .NET 10 SDK, Rust toolchain, and [WinFsp](https://winfsp.dev/) (for Drive/Folder mount)
+- **Windows Client:** Windows 10/11, .NET 10 SDK, Rust toolchain; [WinFsp](https://winfsp.dev/) is optional (needed only for read/write `drive` / `folder` mounts — Cloud Files `cfapi` uses built-in Windows `cldapi.dll`, and Vault Browser / Folder Sync run without it)
 - **iOS Client:** Xcode 16+ with iOS SDK & Rust targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android Client:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk`, and Rust Android targets
 
@@ -197,6 +197,7 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | **Crypto Spec** | [`client/docs/FORMAT.md`](client/docs/FORMAT.md) | Key hierarchy, XChaCha20-Poly1305 framing, headers, chunks, and v2 extensions |
 | **Client API** | [`client/docs/CLIENT_API.md`](client/docs/CLIENT_API.md) | Core-to-app interface, SQLCipher at-rest guarantees, and transfer scheduling |
 | **macOS** | [`client/macos/README.md`](client/macos/README.md) | macOS app & `ssync-mac-daemon` 67-method NDJSON RPC specification |
+| **Windows** | [`client/windows/README.md`](client/windows/README.md) | Windows dual-engine mount architecture (WinFsp Drive/Folder VFS & Cloud Files API `cldapi.dll`), security shield, and build guide |
 | **iOS** | [`client/ios/README.md`](client/ios/README.md) | iOS architecture, Zero-Plaintext container audit, and Data Protection gates |
 | **Android** | [`client/android/README.md`](client/android/README.md) | Android native build pipeline, SAF resilient exports, and memory budgets |
 | **Server** | [`server/docs/SERVER_CONTRACT.md`](server/docs/SERVER_CONTRACT.md) | Server crash-consistency invariants, durability fences, and admission control |

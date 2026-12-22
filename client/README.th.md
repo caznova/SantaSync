@@ -53,7 +53,7 @@
 | แพลตฟอร์ม | ตำแหน่งโค้ด | รายละเอียด |
 |---|---|---|
 | **macOS App & Daemon** | [`macos/`](macos/README.md) | แอป SwiftUI เนทีฟบนแถบเมนู (Menu Bar) พร้อมหน้าต่าง **Vault Browser** เต็มรูปแบบ (macOS 15+) รองรับมุมมองตาราง/กริด, Quick Preview Lightbox, หน้าถังขยะ (Trash) และหน้าต่างประวัติเวอร์ชัน (Version History), ลากวางอัปโหลด, ตัด/ย้ายโฟลเดอร์, แถบ Inspector, คิว Transfers, แดชบอร์ดสถานะพื้นที่และเซิร์ฟเวอร์, ปลดล็อกด้วย Touch ID ผ่าน Keychain, ล็อกอัตโนมัติเมื่อพักหน้าจอ/ไม่ได้ใช้งาน และการเมานต์เข้า Finder (*Folder* หรือ *Network Drive*) ผ่าน `ssync-mac-daemon` |
-| **Windows App & Daemon** | [`windows/`](windows/) | แอปเดสก์ท็อป **WPF Fluent** เนทีฟ (`SsyncWinApp`, .NET 10) พร้อม System Tray และโปรเซส `ssync-win-daemon` รองรับการเมานต์ไดรฟ์หรือโฟลเดอร์ผ่าน **WinFsp** พร้อมชั้นแคชเขียนแบบเข้ารหัส, หน้าต่าง Vault Browser แบบ 3 คอลัมน์ (มุมมองรายการและการ์ดกริด, แถบ Inspector พับเก็บได้, รูปย่อ, จัดกลุ่มตามวัน, ถังขยะ, ประวัติไฟล์ที่ถูกลบ และย้อนเวอร์ชันไฟล์, ลากวางอัปโหลด, ตัด/วาง, ค้นหา, ปักหมุดออฟไลน์, คิว Transfers และหน้า Storage), พรีวิวในหน่วยความจำโดยไม่ลงดิสก์ (รูปภาพ/ข้อความ/PDF และวิดีโอ/เสียงผ่าน Media Foundation `IMFByteStream`), ปลดล็อกด้วย Windows Hello + DPAPI, สลับหลาย Vault ตามรหัสผ่าน, ป้องกันแคปหน้าจอและ Recall (`WDA_EXCLUDEFROMCAPTURE`), ล้างคลิปบอร์ดอัตโนมัติ, สิทธิ์ DACL เฉพาะเจ้าของ และชุดตรวจสอบความปลอดภัยแบบ fail-closed (`ssync-win-audit`) |
+| **Windows App & Daemon** | [`windows/`](windows/README.md) | แอปเดสก์ท็อป **WPF Fluent** เนทีฟ (`SsyncWinApp`, .NET 10) พร้อม System Tray และโปรเซส `ssync-win-daemon` รองรับการเมานต์เข้า Windows Explorer 2 เครื่องยนต์ — ทั้ง **WinFsp** สำหรับไดรฟ์จำลองอ่าน/เขียน (`S:`) หรือเมานต์ลงโฟลเดอร์ (โหลด DLL เฉพาะตอนสั่งเมานต์ พร้อมชั้นแคชเขียน Overlay, Auto-Flush 800 ms, สิทธิ์ SDDL DACL เฉพาะเจ้าของ และ `NOT_CONTENT_INDEXED`) และ **Windows Cloud Files API (`CfApi` / `cldapi.dll`)** โหมด Placeholder ดึงข้อมูลตามต้องการโดยไม่ต้องลงไดรเวอร์เสริม — พร้อมซิงก์โฟลเดอร์สองทาง (`.ssyncignore`), จับคู่อุปกรณ์ด้วย QR & เวลาซิงก์ล่าสุด, หน้าต่าง Vault Browser แบบ 3 คอลัมน์, พรีวิวในหน่วยความจำโดยไม่ลงดิสก์ (รูปภาพ/ข้อความ/PDF และวิดีโอ/เสียงผ่าน Media Foundation `IMFByteStream`), ปลดล็อกด้วย Windows Hello + DPAPI, สลับหลาย Vault ตามรหัสผ่าน, ป้องกันแคปหน้าจอและ Recall (`WDA_EXCLUDEFROMCAPTURE`), ล้างคลิปบอร์ดอัตโนมัติ และชุดตรวจสอบความปลอดภัยแบบ fail-closed (`ssync-win-audit`) |
 | **iOS App** | [`ios/`](ios/README.md) | แอป SwiftUI เนทีฟขับเคลื่อนด้วย `SsyncIOSKit` และ UniFFI Rust Core รองรับปลดล็อกด้วย Face ID / Touch ID ภายใต้การปกป้องไฟล์ระดับฮาร์ดแวร์ (`.complete` Data Protection และไม่รวมใน Backup), **เลือกรูปและวิดีโอจาก PhotoKit แบบจัดกลุ่มตามวัน** พร้อมสตรีมผ่าน Unlinked FD แบบ Zero-Plaintext และแบ่งรอบคิวอัตโนมัติ, เชื่อมต่อแอป Files, ถังขยะและกู้คืนเวอร์ชันไฟล์, ส่งออกและแชร์ไฟล์พร้อมระบบกวาดล้างไฟล์ชั่วคราวทันทีเมื่อล็อก, หน้าจอบังข้อมูล (Privacy Shield), ธีมสว่าง/มืด/ตามระบบ และตัวเล่นมีเดียแบบสตรีมจากหน่วยความจำ |
 | **Android App** | [`android/`](android/README.md) | แอป Jetpack Compose เนทีฟ (API 29+, `arm64-v8a` และ `x86_64`) เชื่อมต่อ Rust ผ่าน UniFFI (`libssync_android.so`) รองรับปลดล็อกด้วยสแกนลายนิ้วมือ/ใบหน้า (BiometricPrompt), ป้องกันการแคปหน้าจอด้วย `FLAG_SECURE`, **ตัวเลือกรูป/วิดีโอ (MediaStore) และโฟลเดอร์ในเครื่องแบบจัดกลุ่มตามวัน** (รองรับ Samsung Secure Folder และการแชร์ไฟล์ข้ามโปรไฟล์), แถบเลือกหลายรายการแบบกระชับแถวเดียว, ถังขยะและกู้คืนเวอร์ชันไฟล์, ส่งออกไฟล์ผ่าน SAF แบบทนต่อแอปดับกลางคัน, สตรีมวิดีโอ/เสียงผ่าน Media3, จำกัดหน่วยความจำถอดรหัสภาพไม่เกิน 64 MiB, ธีมสว่าง/มืด/ตามระบบ และซิงก์เบื้องหลัง |
 | **CLI (`ssync`)** | [`crates/ssync-cli/`](crates/ssync-cli/README.md) | เครื่องมือบรรทัดคำสั่งสำหรับสร้างและจัดการ Vault, นำเข้าข้อมูลขนาดใหญ่แบบขนาน (`import --jobs 16`), ดึงข้อมูลคืนแบบทำต่อได้ (`get --resume`), ซิงก์โฟลเดอร์แบบทางเดียว (`sync-folder` และ `watch`), จัดการถังขยะและย้อนเวอร์ชัน (`trash` / `versions`), เปลี่ยนรหัสผ่านและหมุนเวียนกุญแจกู้คืน, สร้าง `checkpoint`, จัดการ `gc`, ตรวจสถานะ `scrub` และตรวจสอบความถูกต้องของข้อมูลเชิงลึก (`verify --deep`) |
@@ -74,7 +74,7 @@ sSync-client/
 │   ├── ssync-win32/        # ฟังก์ชัน Win32 ระดับระบบ (DACL, เปิดไฟล์ไม่ตาม Symlink/Reparse, ล็อกไฟล์) สำหรับ Windows
 │   └── ssync-testserver/   # เซิร์ฟเวอร์จำลองในโปรเซสสำหรับการทดสอบแบบครบวงจร
 ├── macos/                  # แอป macOS SwiftUI (`SsyncMacApp`) และโปรเซสเบื้องหลัง (`ssync-mac-daemon`)
-├── windows/                # แอป Windows WPF (`SsyncWinApp`), โปรเซส `ssync-win-daemon` (WinFsp), `platform` และ `ssync-win-audit`
+├── windows/                # แอป Windows WPF (`SsyncWinApp`), โปรเซส `ssync-win-daemon` (WinFsp + CfApi), `platform` และ `ssync-win-audit`
 ├── ios/                    # แอป iOS SwiftUI (`SsyncIOSApp`), แพ็กเกจ `SsyncIOSKit` และไลบรารีเนทีฟ
 ├── android/                # แอป Android Jetpack Compose (`io.acaz.ssync`) และตัวเชื่อมเนทีฟ JNI/UniFFI
 └── docs/                   # เอกสารข้อกำหนดโปรโตคอล รูปแบบการเข้ารหัส และสัญญา API ของไคลเอนต์
@@ -87,7 +87,7 @@ sSync-client/
 ### เครื่องมือที่ต้องใช้
 - **Rust** `1.90+` (Edition 2024) ติดตั้งผ่าน `rustup`
 - **macOS App:** macOS 15+, Xcode 16+ (Swift 6)
-- **Windows App:** Windows 10/11, .NET 10 SDK, Rust toolchain และ [WinFsp](https://winfsp.dev/) (สำหรับการเมานต์ไดรฟ์/โฟลเดอร์)
+- **Windows App:** Windows 10/11, .NET 10 SDK และ Rust toolchain โดย [WinFsp](https://winfsp.dev/) เป็นทางเลือกเสริม (ใช้เฉพาะเมื่อต้องการเมานต์ไดรฟ์/โฟลเดอร์แบบอ่าน-เขียนโหมด `drive` / `folder` ส่วนโหมด Cloud Files `cfapi` ใช้ `cldapi.dll` ที่มากับ Windows และหน้าต่าง Vault Browser / Folder Sync ใช้งานได้ทันทีโดยไม่ต้องลงไดรเวอร์)
 - **iOS App:** Xcode 16+ พร้อม iOS SDK และ Rust target (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - **Android App:** JDK 17+, Android SDK/NDK (API 29+), `cargo-ndk` และ Rust target (`aarch64-linux-android`, `x86_64-linux-android`)
 
@@ -159,6 +159,7 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | [`docs/FORMAT.md`](docs/FORMAT.md) | ข้อกำหนดการเข้ารหัสฝั่งไคลเอนต์ ลำดับชั้นกุญแจ รูปแบบ XChaCha20-Poly1305 และส่วนขยาย v2 |
 | [`docs/CLIENT_API.md`](docs/CLIENT_API.md) | สัญญาการเชื่อมต่อระหว่างแกน Rust กับแอปพลิเคชัน กฎการจัดเก็บ SQLCipher และคำสั่ง CLI |
 | [`macos/README.md`](macos/README.md) | สถาปัตยกรรมแอป macOS คำสั่ง JSON-RPC ทั้ง 67 เมธอด โมเดลความปลอดภัย และวิธีทดสอบ |
+| [`windows/README.md`](windows/README.md) | สถาปัตยกรรมการเมานต์ไดรฟ์บน Windows ทั้ง 2 เครื่องยนต์ (WinFsp Drive/Folder & Cloud Files API `cldapi.dll`) ระบบป้องกันหน้าจอ และวิธีคอมไพล์/ทดสอบ |
 | [`ios/README.md`](ios/README.md) | สถาปัตยกรรมแอป iOS การตรวจสอบ Zero-Plaintext Container และการทดสอบบน Simulator/เครื่องจริง |
 | [`android/README.md`](android/README.md) | ขั้นตอนสร้างไลบรารีเนทีฟ Android การควบคุมแบนด์วิดท์ ระบบส่งออกผ่าน SAF และเพดานหน่วยความจำ |
 | [`crates/ssync-cli/README.md`](crates/ssync-cli/README.md) | คู่มือการใช้งาน CLI เชิงลึกสำหรับการนำเข้า กู้คืน เฝ้าดูโฟลเดอร์ และตรวจสอบข้อมูล |
