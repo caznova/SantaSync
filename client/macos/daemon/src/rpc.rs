@@ -81,6 +81,12 @@ fn storage(s: &State) -> Result<Value> {
         json!({"pinned_bytes":t.pinned_bytes,"cache_bytes":t.cache_bytes,"thumb_bytes":t.thumb_bytes,"index_bytes":t.index_bytes}),
     )
 }
+pub(super) fn cached_storage(s: &State) -> Result<Value> {
+    let t = s.vault.cached_storage_stats()?;
+    Ok(
+        json!({"pinned_bytes":t.pinned_bytes,"cache_bytes":t.cache_bytes,"thumb_bytes":t.thumb_bytes,"index_bytes":t.index_bytes}),
+    )
+}
 fn gc_sweep_outcome_json(outcome: ssync_core::GcSweepOutcome) -> Value {
     match outcome {
         ssync_core::GcSweepOutcome::Unsupported => json!({"outcome":"unsupported"}),
@@ -938,7 +944,8 @@ impl Daemon {
                         .and_then(Value::as_bool)
                         .ok_or_else(invalid)?,
                 )?;
-                let patch = json!({"pin_count":v.pin_count()?,"storage":storage(&self.state)?});
+                let patch =
+                    json!({"pin_count":v.pin_count()?,"storage":cached_storage(&self.state)?});
                 self.events.update(patch);
                 Ok(browse::node(v.get_node(id)?))
             }
@@ -1016,7 +1023,7 @@ impl Daemon {
                 s["last_sync_at_ms"] =
                     json!(if unlocked { v.last_sync_at_ms().ok().flatten() } else { None });
                 s["storage"] = if unlocked {
-                    storage(&self.state)?
+                    cached_storage(&self.state)?
                 } else {
                     Value::Null
                 };

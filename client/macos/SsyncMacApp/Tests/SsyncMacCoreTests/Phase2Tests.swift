@@ -513,6 +513,55 @@ struct Phase2ViewModelTests {
         await vm.lockNow()
         await vm.refreshStorage()
         await vm.refreshManagedSweep()
+        #expect(vm.storage == nil && !vm.checkpointTrust)
+        #expect(vm.maintenanceFeatures == nil && vm.managedPending.isEmpty)
+    }
+
+    @Test func inFlightBackgroundRefreshAfterUnlockDoesNotLeakAcrossLock() async throws {
+        let d = Phase2Daemon()
+        d.overrides.withLock {
+            $0["storage_stats"] = #"{"pinned_bytes":999,"cache_bytes":2,"thumb_bytes":3,"index_bytes":4}"#
+            $0["checkpoint_trust"] = #"{"trusted":true}"#
+            $0["storage_features"] = #"{"supported":true,"gc":"sweep","gc_sweep":true}"#
+            $0["managed_sweep_pending"] = #"{"items":[{"manifest":"old","request_id":"r0","created_s":1}]}"#
+        }
+        let enteredStorageStats = Mutex(false)
+        let releaseStorageStats = Mutex(false)
+        let t = MockTransport { r in
+            if case .status = r, d.vault.withLock({ $0 }) == "unlocked" {
+                let base = d.status()
+                return String(base.dropLast())
+                    + #","storage":{"pinned_bytes":10,"cache_bytes":20,"thumb_bytes":0,"index_bytes":4}}"#
+            }
+            return try d.handle(r)
+        }
+        t.state.withLock {
+            $0.beforeReply = { r in
+                if case .storageStats = r {
+                    enteredStorageStats.withLock { $0 = true }
+                    while !releaseStorageStats.withLock({ $0 }) {
+                        try? await Task.sleep(nanoseconds: 1_000_000)
+                    }
+                }
+            }
+        }
+        let p = AppPreferences(defaults: freshDefaults())
+        p.mountPath = "/Users/me/sSync"
+        p.rememberWithTouchID = false
+        let vm = VaultViewModel(
+            transport: t, sessionStore: MockSessionStore(), preferences: p, workspace: MockWorkspace(),
+            launchAtLogin: NoLogin())
+        await vm.start()
+        await vm.unlock(secret: "pw", method: .password)
+        #expect(vm.storage?.pinnedBytes == 10)
+        try await waitFor { enteredStorageStats.withLock { $0 } }
+
+        await vm.lockNow()
+        #expect(vm.vaultState == .locked && vm.storage == nil)
+
+        releaseStorageStats.withLock { $0 = true }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(vm.storage == nil && !vm.checkpointTrust)
         #expect(vm.maintenanceFeatures == nil && vm.managedPending.isEmpty)
     }
 }

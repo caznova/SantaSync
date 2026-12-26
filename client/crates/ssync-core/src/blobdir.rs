@@ -57,11 +57,11 @@ fn stat(parent: &File, name: &str) -> Result<Option<fs::Stat>> {
 }
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
-    dev: u64,
-    ino: u64,
-    mtime: i64,
-    mns: i64,
-    ctime: i64,
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) mtime: i64,
+    pub(super) mns: i64,
+    pub(super) ctime: i64,
     pub nsec: i64,
 }
 #[cfg(unix)]
@@ -267,24 +267,26 @@ pub(super) fn inventory(
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<HashMap<Hash, u64>> {
     let mut entries = HashMap::new();
-    for (name, kind) in w::read_dir_nofollow(shard)? {
+    for entry in w::read_dir_meta_nofollow(shard)? {
         crate::work::check(stop)?;
-        if kind.is_symlink() {
+        if entry.is_reparse {
             return Err(SsyncError::Io("symbolic link in shard".into()));
         }
-        let Some(name) = name.to_str() else {
+        let Some(name) = entry.name.to_str() else {
             continue;
         };
         let mut id = [0; 32];
         if name.starts_with(prefix)
             && !name.bytes().any(|b| b.is_ascii_uppercase())
             && hex::decode_to_slice(name, &mut id).is_ok()
-            && let Some(bytes) = size(shard, name)?
         {
+            if !entry.is_file {
+                return Err(SsyncError::Io("invalid blob entry".into()));
+            }
             if clear {
                 w::unlinkat_file(shard, name)?;
             } else {
-                entries.insert(id, bytes);
+                entries.insert(id, entry.size);
             }
         }
     }

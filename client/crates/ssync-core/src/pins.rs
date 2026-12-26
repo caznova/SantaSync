@@ -304,7 +304,7 @@ impl Vault {
             },
             |_, step| Ok(step),
         )?;
-        let mut request = base;
+        let mut request = base.clone();
         request.scope = match step {
             Step::Settled(progress) => return Ok(progress),
             Step::Fetch(rev) => crate::RequestScope::PinWork(rev),
@@ -312,9 +312,17 @@ impl Vault {
         let mut fetched = 0;
         let mut failed = 0;
         let result = self.collect_pins(&request, max_bytes, &mut fetched, &mut failed);
+        let stored = request.stored.load(std::sync::atomic::Ordering::Relaxed);
+        if stored > 0 {
+            let _ = self.work(
+                &base,
+                |_| Ok(()),
+                |disk, (), _| disk.flush_settled_shards(),
+                |_, ()| Ok(()),
+            );
+        }
         let g = self.resume(&request)?;
         result?;
-        let stored = request.stored.load(std::sync::atomic::Ordering::Relaxed);
         g.pin_progress(fetched, stored, failed)
     }
     fn collect_pins(
@@ -419,25 +427,22 @@ impl Vault {
         }
         Ok(())
     }
-    pub fn storage_stats(&self) -> Result<StorageStats> {
-        let request = self.unlocked()?.request()?;
-        self.work(
-            &request,
-            |_| Ok(()),
-            |disk, (), stop| disk.reconcile_local(&self.blob_reads, stop),
-            |_, _| Ok(()),
-        )?;
-        let g = self.resume(&request)?;
+    fn read_storage_totals(
+        db: &rusqlite::Connection,
+        index_path: &std::path::Path,
+    ) -> Result<StorageStats> {
         let sql = "SELECT pinned,content,thumbs FROM totals";
         let (pinned_bytes, content_bytes, thumb_bytes): (u64, u64, u64) =
-            g.db.prepare_cached(sql)?
+            db.prepare_cached(sql)?
                 .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let cache_bytes = content_bytes - pinned_bytes;
-        let mut index_bytes = crate::leaf(&g.index_path)?
+        let cache_bytes = content_bytes
+            .checked_sub(pinned_bytes)
+            .ok_or_else(|| crate::index::corrupt("invalid storage totals"))?;
+        let mut index_bytes = crate::leaf(index_path)?
             .ok_or_else(|| crate::index::corrupt("missing store.db"))?
             .len();
         for suffix in ["-wal", "-shm"] {
-            let mut path = g.index_path.as_os_str().to_os_string();
+            let mut path = index_path.as_os_str().to_os_string();
             path.push(suffix);
             if let Some(m) = crate::leaf(path.as_ref())? {
                 index_bytes += m.len();
@@ -449,6 +454,22 @@ impl Vault {
             thumb_bytes,
             index_bytes,
         })
+    }
+    /// O(1) read of the durable catalog storage totals without walking cache shards.
+    pub fn cached_storage_stats(&self) -> Result<StorageStats> {
+        let index_path = self.unlocked()?.0.data.join(crate::STORE);
+        self.point_query(|db, _| Self::read_storage_totals(db, &index_path))
+    }
+    pub fn storage_stats(&self) -> Result<StorageStats> {
+        let request = self.unlocked()?.request()?;
+        self.work(
+            &request,
+            |_| Ok(()),
+            |disk, (), stop| disk.reconcile_local(&self.blob_reads, stop),
+            |_, _| Ok(()),
+        )?;
+        let g = self.resume(&request)?;
+        Self::read_storage_totals(&g.db, &g.index_path)
     }
     pub fn clear_cache(&self) -> Result<u64> {
         self.evict_cache(u64::MAX)
@@ -489,6 +510,7 @@ impl Vault {
                         }
                     }
                 }
+                g.flush_settled_shards()?;
                 Ok(freed)
             },
             |_, freed| Ok(freed),

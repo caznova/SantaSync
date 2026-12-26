@@ -204,6 +204,12 @@ fn storage(s: &State) -> Result<Value> {
         json!({"pinned_bytes":t.pinned_bytes,"cache_bytes":t.cache_bytes,"thumb_bytes":t.thumb_bytes,"index_bytes":t.index_bytes}),
     )
 }
+fn cached_storage(s: &State) -> Result<Value> {
+    let t = s.vault.cached_storage_stats()?;
+    Ok(
+        json!({"pinned_bytes":t.pinned_bytes,"cache_bytes":t.cache_bytes,"thumb_bytes":t.thumb_bytes,"index_bytes":t.index_bytes}),
+    )
+}
 
 pub struct Daemon {
     state: State,
@@ -362,7 +368,7 @@ impl Daemon {
         }
         ready?;
         if !self.events.initialize_unlocked(json!({"vault_state":"unlocked","server_url":c.url,
-            "device_name":c.device,"head_seq":c.head,"last_sync_at_ms":v.last_sync_at_ms()?,"pin_count":v.pin_count()?,"trash_count":v.trash_count()?,"storage":storage(&self.state)?,
+            "device_name":c.device,"head_seq":c.head,"last_sync_at_ms":v.last_sync_at_ms()?,"pin_count":v.pin_count()?,"trash_count":v.trash_count()?,"storage":cached_storage(&self.state)?,
             "space_reserve_bytes":self.reserve.load(Ordering::Relaxed),"free_bytes":ssync_win32::free_bytes(&self.state.dir).ok()})) {
             return Err(SsyncError::Cancelled.into());
         }
@@ -375,7 +381,7 @@ impl Daemon {
         out["last_sync_at_ms"] = Value::Null;
         if out["vault_state"] == "unlocked" {
             out["last_sync_at_ms"] = json!(self.state.vault.last_sync_at_ms()?);
-            out["storage"] = storage(&self.state)?;
+            out["storage"] = cached_storage(&self.state)?;
             out["pin_count"] = json!(self.state.vault.pin_count()?);
             out["trash_count"] = json!(self.state.vault.trash_count()?);
         } else {
@@ -875,7 +881,7 @@ impl Daemon {
                         .ok_or_else(invalid)?,
                 )?;
                 self.events
-                    .update(json!({"pin_count":v.pin_count()?,"storage":storage(&self.state)?}));
+                    .update(json!({"pin_count":v.pin_count()?,"storage":cached_storage(&self.state)?}));
                 Ok(browse::node(v.get_node(id)?))
             }
             "list_pins" => browse::pins(v, p),
@@ -916,7 +922,8 @@ impl Daemon {
             ..Default::default()
         });
         let v = &self.state.vault;
-        if let (Ok(pins), Ok(trash), Ok(st)) = (v.pin_count(), v.trash_count(), storage(&self.state))
+        if let (Ok(pins), Ok(trash), Ok(st)) =
+            (v.pin_count(), v.trash_count(), cached_storage(&self.state))
         {
             self.events.update_unlocked(json!({
                 "pin_count": pins,

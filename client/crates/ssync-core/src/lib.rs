@@ -676,6 +676,7 @@ impl Shell {
                 Ok((r.get(0)?, Zeroizing::new(r.get(1)?), r.get(2)?))
             })?;
         header.verify_with_master_key(&key, header.vault_id())?;
+        db.execute_batch(blobs::SCHEMA)?;
         db.execute_batch(upload::writer::SCHEMA)?;
         db.execute_batch(history::SCHEMA)?;
         history::repair_missing_version_blobs(&db, &(key.log_key(), *header.vault_id()))?;

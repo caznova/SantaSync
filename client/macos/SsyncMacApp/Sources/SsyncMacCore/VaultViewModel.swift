@@ -207,6 +207,8 @@ public final class VaultViewModel: ObservableObject {
     private var eventContinuation: AsyncStream<(UInt64, DaemonEvent)>.Continuation?
     private let eventStreamEpoch = EventEpochBox()
     private var minUnlockedEventEpoch: UInt64 = 0
+    private var unlockedSessionEpoch: UInt64 = 0
+    private var postUnlockStorageTask: Task<Void, Never>?
     private var started = false
 
     public init(
@@ -276,6 +278,7 @@ public final class VaultViewModel: ObservableObject {
     }
 
     deinit {
+        postUnlockStorageTask?.cancel()
         eventContinuation?.finish()
         eventTask?.cancel()
     }
@@ -742,6 +745,7 @@ public final class VaultViewModel: ObservableObject {
     }
 
     private func didUnlock(_ r: UnlockResult) async {
+        cancelPostUnlockStorageRefresh()
         errorMessages.removeAll()
         unmountLeftPendingStage = false
         var s = (try? await transport.status()) ?? status ?? DaemonStatus(vaultState: .unlocked)
@@ -754,10 +758,29 @@ public final class VaultViewModel: ObservableObject {
         await applySpaceReserve()
         await applyStoredTransferLimits()
         try? await applyStoredDurablePolicy()
-        await refreshStorage()
+        if s.storage == nil {
+            await refreshStorage()
+        } else {
+            let epoch = unlockedSessionEpoch
+            postUnlockStorageTask = Task { @MainActor [weak self] in
+                guard let self, self.isUnlockedSessionActive(epoch) else { return }
+                await self.refreshStorage()
+            }
+        }
         if r.mounted && preferences.openFinderOnUnlock {
             workspace.openInFinder(s.mountPath ?? preferences.expandedMountPath)
         }
+    }
+
+    private func cancelPostUnlockStorageRefresh() {
+        unlockedSessionEpoch &+= 1
+        postUnlockStorageTask?.cancel()
+        postUnlockStorageTask = nil
+    }
+
+    private func isUnlockedSessionActive(_ epoch: UInt64) -> Bool {
+        vaultState == .unlocked && !locking && !recoveryAuthenticationRequired
+            && unlockedSessionEpoch == epoch
     }
 
     private func rememberSessionIfWanted() async {
@@ -919,6 +942,7 @@ public final class VaultViewModel: ObservableObject {
     }
 
     private func requireRecoveryAuthentication() {
+        cancelPostUnlockStorageRefresh()
         gcMismatch = nil
         gcPendingRead &+= 1
         recoveryAuthenticationRequired = true
@@ -948,6 +972,7 @@ public final class VaultViewModel: ObservableObject {
     /// Forgets the server dashboard, offline flag, every maintenance result (checkpoint, GC, managed sweep)
     /// and the read-only state. Called on lock, reset and whenever the vault stops being unlocked.
     private func wipeServerState() {
+        cancelPostUnlockStorageRefresh()
         serverStats = nil
         serverStatsError = nil
         isLoadingServerStats = false
@@ -1062,12 +1087,21 @@ public final class VaultViewModel: ObservableObject {
     }
 
     public func refreshStorage() async {
-        if let s = try? await transport.storageStats() { storage = s }
+        guard vaultState == .unlocked, !locking, !recoveryAuthenticationRequired else { return }
+        let epoch = unlockedSessionEpoch
+        if let s = try? await transport.storageStats() {
+            guard isUnlockedSessionActive(epoch) else { return }
+            storage = s
+        }
+        guard isUnlockedSessionActive(epoch) else { return }
         let features = try? await transport.storageFeatures()
-        guard vaultState == .unlocked else { return }
+        guard isUnlockedSessionActive(epoch) else { return }
         maintenanceFeatures = features
-        checkpointTrust = (try? await transport.checkpointTrust())?.trusted ?? false
+        let trusted = (try? await transport.checkpointTrust())?.trusted ?? false
+        guard isUnlockedSessionActive(epoch) else { return }
+        checkpointTrust = trusted
         await refreshGcPending()
+        guard isUnlockedSessionActive(epoch) else { return }
         if features?.supported == true { await refreshManagedSweep() }
     }
 
@@ -1384,9 +1418,10 @@ public final class VaultViewModel: ObservableObject {
 
     /// Reads the local sweep journal. Costs nothing and seals nothing. An older helper leaves the list empty.
     public func refreshManagedSweep() async {
-        guard vaultState == .unlocked else { return }
+        guard vaultState == .unlocked, !locking, !recoveryAuthenticationRequired else { return }
+        let epoch = unlockedSessionEpoch
         let items = (try? await transport.managedSweepPending())?.items ?? []
-        guard vaultState == .unlocked else { return }
+        guard isUnlockedSessionActive(epoch) else { return }
         managedPending = items
     }
 

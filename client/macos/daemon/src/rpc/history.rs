@@ -1,4 +1,4 @@
-use super::{Daemon, browse, explorer, storage, take};
+use super::{Daemon, browse, explorer, take};
 use anyhow::Result;
 use data_encoding::BASE64;
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ impl Daemon {
         self.events.update_unlocked(json!({
             "pin_count": v.pin_count()?,
             "trash_count": v.trash_count()?,
-            "storage": storage(&self.state)?,
+            "storage": super::cached_storage(&self.state)?,
         }));
         Ok(sync.head_seq)
     }

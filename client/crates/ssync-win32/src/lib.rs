@@ -165,6 +165,14 @@ pub fn statat_nofollow(parent: &File, name: &str) -> io::Result<Option<FileIdent
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntryMeta {
+    pub name: OsString,
+    pub size: u64,
+    pub is_file: bool,
+    pub is_reparse: bool,
+}
+
 pub fn read_dir_nofollow(dir: &File) -> io::Result<Vec<(OsString, FileType)>> {
     if file_info(dir)?.is_reparse {
         return Err(refused());
@@ -174,6 +182,19 @@ pub fn read_dir_nofollow(dir: &File) -> io::Result<Vec<(OsString, FileType)>> {
             let e = e?;
             Ok((e.file_name(), e.file_type()?))
         })
+        .collect()
+}
+
+/// Enumerates `dir` without following reparse points, returning size and entry
+/// classification directly from directory metadata (`WIN32_FIND_DATAW` on Windows;
+/// note NTFS directory-index sizes reflect the entry in `dir`, while blob reads
+/// always verify full BLAKE3/AEAD integrity).
+pub fn read_dir_meta_nofollow(dir: &File) -> io::Result<Vec<DirEntryMeta>> {
+    if file_info(dir)?.is_reparse {
+        return Err(refused());
+    }
+    std::fs::read_dir(handle_path(dir)?)?
+        .map(|e| sys::dir_entry_meta(&e?))
         .collect()
 }
 
@@ -405,6 +426,20 @@ mod sys {
         )
     }
 
+    pub fn dir_entry_meta(entry: & std::fs::DirEntry) -> io::Result<super::DirEntryMeta> {
+        use std::os::windows::fs::MetadataExt;
+        let m = entry.metadata()?;
+        let attrs = m.file_attributes();
+        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        Ok(super::DirEntryMeta {
+            name: entry.file_name(),
+            size: m.file_size(),
+            is_file: !is_dir && !is_reparse,
+            is_reparse,
+        })
+    }
+
     pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
         let (a, b) = (wide(from.as_os_str()), wide(to.as_os_str()));
         // SAFETY: NUL-terminated paths; no MOVEFILE_REPLACE_EXISTING.
@@ -575,6 +610,16 @@ mod sys {
     pub fn stat(path: &Path) -> io::Result<FileIdentity> {
         Ok(identity(&fs::symlink_metadata(path)?))
     }
+    pub fn dir_entry_meta(entry: &fs::DirEntry) -> io::Result<super::DirEntryMeta> {
+        let m = fs::symlink_metadata(entry.path())?;
+        let is_reparse = m.file_type().is_symlink();
+        Ok(super::DirEntryMeta {
+            name: entry.file_name(),
+            size: m.size(),
+            is_file: m.is_file() && !is_reparse,
+            is_reparse,
+        })
+    }
 
     // ponytail: lstat-open-lstat identity check, not O_NOFOLLOW; Unix callers use rustix.
     fn open_checked(path: &Path, o: &OpenOptions) -> io::Result<File> {
@@ -662,6 +707,31 @@ mod tests {
                 ErrorKind::InvalidInput
             );
             assert!(open_file_nofollow_ro(&t.join("s")).is_err());
+        }
+        std::fs::create_dir(t.join("sub")).unwrap();
+        #[cfg(windows)]
+        {
+            let entries = read_dir_meta_nofollow(&open_dir_nofollow(&t).unwrap()).unwrap();
+            let file_entry = entries.iter().find(|e| e.name == "f").unwrap();
+            assert!(file_entry.is_file && !file_entry.is_reparse && file_entry.size == 1);
+            let dir_entry = entries.iter().find(|e| e.name == "sub").unwrap();
+            assert!(!dir_entry.is_file && !dir_entry.is_reparse);
+        }
+        #[cfg(not(windows))]
+        {
+            let entries: Vec<_> = std::fs::read_dir(&t)
+                .unwrap()
+                .map(|e| sys::dir_entry_meta(&e.unwrap()).unwrap())
+                .collect();
+            let file_entry = entries.iter().find(|e| e.name == "f").unwrap();
+            assert!(file_entry.is_file && !file_entry.is_reparse && file_entry.size == 1);
+            let dir_entry = entries.iter().find(|e| e.name == "sub").unwrap();
+            assert!(!dir_entry.is_file && !dir_entry.is_reparse);
+            #[cfg(unix)]
+            {
+                let link_entry = entries.iter().find(|e| e.name == "s").unwrap();
+                assert!(link_entry.is_reparse && !link_entry.is_file);
+            }
         }
         lock_private_dacl(&t).unwrap();
         std::fs::remove_dir_all(&t).unwrap();

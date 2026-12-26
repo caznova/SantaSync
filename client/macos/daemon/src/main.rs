@@ -345,6 +345,7 @@ fn dispatch(
         let interruptible = matches!(
             r.method.as_str(),
             "status"
+                | "storage_stats"
                 | "list_children"
                 | "get_node"
                 | "ancestors"

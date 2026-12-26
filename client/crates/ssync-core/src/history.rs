@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS version_history_settings(
 CREATE TABLE IF NOT EXISTS version_index_state(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     seeded INTEGER NOT NULL DEFAULT 0,
-    backfilled_from_seq INTEGER NOT NULL DEFAULT 0
+    backfilled_from_seq INTEGER NOT NULL DEFAULT 0,
+    blobs_repaired INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS version_frames(
     seq INTEGER PRIMARY KEY,
@@ -692,10 +693,65 @@ fn prune_orphan_frames_in(
     Ok(())
 }
 
+fn ensure_blobs_repaired_column(db: &Connection) -> Result<()> {
+    let has_col: bool = db
+        .prepare("PRAGMA table_info(version_index_state)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|c| c == "blobs_repaired");
+    if !has_col {
+        db.execute(
+            "ALTER TABLE version_index_state ADD COLUMN blobs_repaired INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn mark_version_blobs_repaired(db: &Connection) -> Result<()> {
+    db.execute(
+        "INSERT INTO version_index_state(singleton, seeded, backfilled_from_seq, blobs_repaired)
+         VALUES(1, 0, 0, 1)
+         ON CONFLICT(singleton) DO UPDATE SET blobs_repaired = 1",
+        [],
+    )?;
+    Ok(())
+}
+
+fn mark_version_blobs_pending(db: &Connection) -> Result<()> {
+    db.execute(
+        "INSERT INTO version_index_state(singleton, seeded, backfilled_from_seq, blobs_repaired)
+         VALUES(1, 0, 0, 0)
+         ON CONFLICT(singleton) DO UPDATE SET blobs_repaired = 0",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Populate any missing `version_blobs` entries for pre-existing `node_versions` rows so GC
 /// retains historical version chunks on stores upgraded in place.
 pub(crate) fn repair_missing_version_blobs(db: &Connection, keys: &(LogKey, Id)) -> Result<()> {
     if !has_history_tables(db)? || !has_version_blobs_table(db)? {
+        return Ok(());
+    }
+    ensure_blobs_repaired_column(db)?;
+    let repaired: Option<i32> = db
+        .query_row(
+            "SELECT blobs_repaired FROM version_index_state WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if repaired == Some(1) {
+        return Ok(());
+    }
+    let has_versions: bool =
+        db.query_row("SELECT EXISTS(SELECT 1 FROM node_versions)", [], |r| {
+            r.get(0)
+        })?;
+    if !has_versions {
+        mark_version_blobs_repaired(db)?;
         return Ok(());
     }
     let needs_repair: bool = db.query_row(
@@ -712,6 +768,7 @@ pub(crate) fn repair_missing_version_blobs(db: &Connection, keys: &(LogKey, Id))
         |r| r.get(0),
     )?;
     if !needs_repair {
+        mark_version_blobs_repaired(db)?;
         return Ok(());
     }
     let missing: Vec<(Id, u64, u64, u32)> = {
@@ -728,28 +785,52 @@ pub(crate) fn repair_missing_version_blobs(db: &Connection, keys: &(LogKey, Id))
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let sources = index::Sources::default();
-    for (node, ver_seq, src_seq, src_op) in missing {
-        if let Ok(file) = load_file_info_in_tx(db, keys, &sources, src_seq, src_op as usize) {
-            record_version_blobs_into(db, "version_blobs", &node, ver_seq, &file)?;
-        } else {
-            let is_current: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND src=?2 AND op=?3)",
-                params![node, src_seq, src_op],
-                |r| r.get(0),
-            )?;
-            if is_current {
-                db.execute(
-                    "INSERT OR IGNORE INTO version_blobs(node, ver_seq, blob)
-                     SELECT ?1, ?2, blob FROM chunks WHERE node = ?1
-                     UNION
-                     SELECT ?1, ?2, thumb FROM nodes WHERE id = ?1 AND thumb IS NOT NULL",
-                    params![node, ver_seq],
+    db.execute_batch("SAVEPOINT repair_version_blobs;")?;
+    let outcome = (|| -> Result<()> {
+        let sources = index::Sources::default();
+        let mut all_repaired = true;
+        for (node, ver_seq, src_seq, src_op) in missing {
+            if let Ok(file) = load_file_info_in_tx(db, keys, &sources, src_seq, src_op as usize) {
+                record_version_blobs_into(db, "version_blobs", &node, ver_seq, &file)?;
+            } else {
+                let is_current: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND src=?2 AND op=?3)",
+                    params![node, src_seq, src_op],
+                    |r| r.get(0),
                 )?;
+                if is_current {
+                    db.execute(
+                        "INSERT OR IGNORE INTO version_blobs(node, ver_seq, blob)
+                         SELECT ?1, ?2, blob FROM chunks WHERE node = ?1
+                         UNION
+                         SELECT ?1, ?2, thumb FROM nodes WHERE id = ?1 AND thumb IS NOT NULL",
+                        params![node, ver_seq],
+                    )?;
+                } else {
+                    all_repaired = false;
+                }
             }
         }
+        if all_repaired {
+            mark_version_blobs_repaired(db)?;
+        } else {
+            mark_version_blobs_pending(db)?;
+        }
+        Ok(())
+    })();
+    match outcome {
+        Ok(()) => {
+            db.execute_batch("RELEASE SAVEPOINT repair_version_blobs;")?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = db.execute_batch(
+                "ROLLBACK TO SAVEPOINT repair_version_blobs;
+                 RELEASE SAVEPOINT repair_version_blobs;",
+            );
+            Err(e)
+        }
     }
-    Ok(())
 }
 
 /// Seed `node_versions` from the local `nodes` + `seen` tables if not yet initialized
@@ -772,6 +853,10 @@ fn seed_from_local_catalog(
         return Ok(backfilled_from);
     }
 
+    let had_preexisting_versions: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM node_versions)", [], |r| {
+            r.get(0)
+        })?;
     let trash = trash_root_id();
     let sources = index::Sources::default();
     let mut stmt = tx.prepare(
@@ -904,11 +989,18 @@ fn seed_from_local_catalog(
     } else {
         cursor.saturating_add(1)
     };
+    ensure_blobs_repaired_column(tx)?;
     tx.execute(
-        "INSERT OR REPLACE INTO version_index_state(singleton, seeded, backfilled_from_seq)
-         VALUES(1, 1, ?1)",
+        "INSERT INTO version_index_state(singleton, seeded, backfilled_from_seq, blobs_repaired)
+         VALUES(1, 1, ?1, 0)
+         ON CONFLICT(singleton) DO UPDATE SET seeded = 1, backfilled_from_seq = excluded.backfilled_from_seq",
         [backfilled_from],
     )?;
+    if !had_preexisting_versions {
+        mark_version_blobs_repaired(tx)?;
+    } else {
+        repair_missing_version_blobs(tx, keys)?;
+    }
     Ok(backfilled_from)
 }
 
@@ -1196,6 +1288,7 @@ fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> 
         |_| Ok(()),
         move |disk, (), _| {
             let tx = disk.db.transaction()?;
+            ensure_blobs_repaired_column(&tx)?;
             let now_cursor: u64 = tx.query_row("SELECT cursor FROM config", [], |r| r.get(0))?;
             if now_cursor == cursor {
                 tx.execute_batch(
@@ -1209,8 +1302,8 @@ fn backfill_history_from_remote(vault: &Vault, request: &Request) -> Result<()> 
                      INSERT INTO version_blobs SELECT * FROM backfill_version_blobs;
                      INSERT INTO deleted_meta SELECT * FROM backfill_deleted_meta;
                      INSERT INTO trash_meta SELECT * FROM backfill_trash_meta;
-                     INSERT OR REPLACE INTO version_index_state(singleton, seeded, backfilled_from_seq)
-                     VALUES(1, 1, 1);",
+                     INSERT OR REPLACE INTO version_index_state(singleton, seeded, backfilled_from_seq, blobs_repaired)
+                     VALUES(1, 1, 1, 1);",
                 )?;
             }
             tx.execute_batch(DROP_BACKFILL_STAGING)?;
@@ -1908,7 +2001,7 @@ impl Vault {
 
     /// Number of top-level items currently in Trash.
     pub fn trash_count(&self) -> Result<u64> {
-        let trash = trash_root_id();
+    let trash = trash_root_id();
         self.query(|db, _| {
             Ok(db.query_row(
                 "SELECT count(*) FROM nodes n
@@ -1925,7 +2018,7 @@ impl Vault {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let trash = trash_root_id();
+    let trash = trash_root_id();
         self.query(|db, stop| {
             let has_trash_meta: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='trash_meta')",
@@ -1990,7 +2083,7 @@ impl Vault {
         let request = self.unlocked()?.request()?;
         let ids = mutations::selection(ids)?;
         self.sync_request(&request)?;
-        let trash = trash_root_id();
+    let trash = trash_root_id();
 
         let file_sources: Vec<(Id, u64, usize)> = self.query_for(&request, |db, _| {
             let mut out = Vec::new();
@@ -2147,7 +2240,7 @@ impl Vault {
     pub fn purge_trash_nodes(&self, ids: Vec<String>) -> Result<u64> {
         let request = self.unlocked()?.request()?;
         let top_ids = mutations::selection(ids)?;
-        let trash = trash_root_id();
+    let trash = trash_root_id();
         self.sync_request(&request)?;
 
         let ordered: Vec<Id> = self.query_for(&request, |db, stop| {
@@ -2177,7 +2270,7 @@ impl Vault {
     /// Returns the number of top-level user items permanently removed.
     pub fn empty_trash(&self) -> Result<u64> {
         let request = self.unlocked()?.request()?;
-        let trash = trash_root_id();
+    let trash = trash_root_id();
         self.sync_request(&request)?;
 
         let (item_count, ordered): (u64, Vec<Id>) = self.query_for(&request, |db, stop| {
@@ -2392,7 +2485,7 @@ impl Vault {
     pub fn deleted_node_count(&self, parent_id: Option<String>) -> Result<u64> {
         let request = self.unlocked()?.request()?;
         let filter_parent = parent_id.as_deref().map(browse::parse).transpose()?;
-        let trash = trash_root_id();
+    let trash = trash_root_id();
         self.query_for(&request, |db, stop| {
             let mut stmt = db.prepare_cached(
                 "SELECT id, parent, removed FROM nodes WHERE (removed = 1 OR visible = 0) AND id != ?1",
@@ -2446,7 +2539,7 @@ impl Vault {
             .map(str::to_owned)
             .collect();
 
-        let trash = trash_root_id();
+    let trash = trash_root_id();
         self.query_for(&request, |db, stop| {
             let history_cap = read_history_limit(db)?;
             let mut stmt = db.prepare_cached(

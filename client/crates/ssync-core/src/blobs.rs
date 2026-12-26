@@ -29,11 +29,91 @@ fn inode(f: &File) -> std::io::Result<(u64, u64, u64)> {
 }
 /// Chunk fetches in flight for one whole-file export (CLIENT_API §7.1 read-ahead).
 const EXPORT_READAHEAD: usize = 4;
+/// Bounded parallel shard window during cache reconciliation (1/16th of 256 shards).
+const RECONCILE_SHARD_WINDOW: usize = 16;
+
+/// Additive encrypted table recording settled shard directory stamps (`00`..`ff`)
+/// for existing shards (`coarse_until.is_none()`), letting `unlock` skip unchanged
+/// shards in O(256) while immediately walking any shard whose directory stamp
+/// changed or whose row was invalidated before a filesystem mutation or SQL edit.
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS local_shards(
+    shard BLOB PRIMARY KEY CHECK(typeof(shard)='blob' AND length(shard)=1),
+    dev INTEGER NOT NULL,
+    ino INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    mns INTEGER NOT NULL,
+    ctime INTEGER NOT NULL,
+    nsec INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS local_shard_dirty_ins AFTER INSERT ON local BEGIN
+    DELETE FROM local_shards WHERE shard = substr(new.blob, 1, 1);
+END;
+CREATE TRIGGER IF NOT EXISTS local_shard_dirty_del AFTER DELETE ON local BEGIN
+    DELETE FROM local_shards WHERE shard = substr(old.blob, 1, 1);
+END;
+";
+
+pub(super) struct InventoryState {
+    walked: HashMap<u8, Walked>,
+    unpersisted: Box<[bool; 256]>,
+}
+impl Default for InventoryState {
+    fn default() -> Self {
+        Self {
+            walked: HashMap::new(),
+            unpersisted: Box::new([false; 256]),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inventory(
-    std::cell::RefCell<HashMap<u8, Walked>>,
+    std::cell::RefCell<InventoryState>,
     #[cfg(test)] pub(super) usize,
 );
+
+fn load_persisted_shards(db: &rusqlite::Connection) -> Result<Box<[Option<Stamp>; 256]>> {
+    let mut out: Box<[Option<Stamp>; 256]> = Box::new(std::array::from_fn(|_| None));
+    let mut stmt =
+        db.prepare_cached("SELECT shard, dev, ino, mtime, mns, ctime, nsec FROM local_shards")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let key: [u8; 1] = r.get(0)?;
+        out[usize::from(key[0])] = Some(Stamp {
+            dev: r.get::<_, i64>(1)? as u64,
+            ino: r.get::<_, i64>(2)? as u64,
+            mtime: r.get(3)?,
+            mns: r.get(4)?,
+            ctime: r.get(5)?,
+            nsec: r.get(6)?,
+        });
+    }
+    Ok(out)
+}
+
+fn write_persisted_shard(db: &rusqlite::Connection, first: u8, s: &Stamp) -> Result<()> {
+    db.prepare_cached(
+        "INSERT OR REPLACE INTO local_shards(shard,dev,ino,mtime,mns,ctime,nsec)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+    )?
+    .execute(params![
+        [first],
+        s.dev as i64,
+        s.ino as i64,
+        s.mtime,
+        s.mns,
+        s.ctime,
+        s.nsec
+    ])?;
+    Ok(())
+}
+
+fn delete_persisted_shard(db: &rusqlite::Connection, first: u8) -> Result<()> {
+    db.prepare_cached("DELETE FROM local_shards WHERE shard=?")?
+        .execute([[first]])?;
+    Ok(())
+}
 
 struct Walked {
     stamp: Option<Stamp>,
@@ -275,79 +355,372 @@ pub(super) fn record_use(
     Ok(())
 }
 impl crate::Disk {
+    /// Reconcile cache changes on `unlock`: skips settled shards whose directory
+    /// stamp matches `local_shards` in O(256), while immediately reconciling any
+    /// shard whose directory changed while locked or across an interrupted write.
+    /// Unwalked shards remain unpopulated in session `inventory` so the first
+    /// `storage_stats`, `pin_download_step`, or `evict_cache` call in the session
+    /// still verifies individual file lengths on disk.
+    pub(super) fn reconcile_on_unlock(
+        &mut self,
+        reads: &BlobReads,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<u64> {
+        self.reconcile(reads, stop, true)
+    }
+
     /// Reconcile cache purges and both catalog/rename crash windows by enumerating
-    /// shard names without hashing the cache.
+    /// shard names without hashing the cache, using bounded 16-shard windows.
     pub(super) fn reconcile_local(
         &mut self,
         reads: &BlobReads,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<u64> {
-        let mut freed = 0;
+        self.reconcile(reads, stop, false)
+    }
+
+    fn reconcile(
+        &mut self,
+        reads: &BlobReads,
+        stop: &std::sync::atomic::AtomicBool,
+        trust_persisted: bool,
+    ) -> Result<u64> {
         let base = blobdir::ensure(&self.cache_fd, "blobs")?;
+        let persisted = load_persisted_shards(&self.db)?;
+        let has_any_local: bool = if trust_persisted {
+            self.db
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM local)")?
+                .query_row([], |r| r.get(0))?
+        } else {
+            false
+        };
+
         // Take stamps before enumeration; publish them only after SQL commit.
-        let mut updates = Vec::new();
-        let tx = self.db.transaction()?;
-        for first in 0..=u8::MAX {
-            crate::work::check(stop)?;
-            let prefix = format!("{first:02x}");
-            let stamp = Stamp::read(&base, &prefix)?;
-            let previous = self.inventory.0.get_mut().get(&first);
-            if previous.is_some_and(|p| p.matches(&stamp)) {
-                continue;
+        let mut dirty: Vec<(u8, String)> = Vec::new();
+        let mut updates: Vec<(u8, Walked)> = Vec::new();
+        let mut settled_stamp_ops: Vec<(u8, Option<Stamp>)> = Vec::new();
+        {
+            let state = self.inventory.0.get_mut();
+            for first in 0..=u8::MAX {
+                crate::work::check(stop)?;
+                let prefix = format!("{first:02x}");
+                let stamp = Stamp::read(&base, &prefix)?;
+                let previous = state.walked.get(&first);
+                if previous.is_some_and(|p| p.matches(&stamp)) {
+                    if persisted[usize::from(first)] != stamp {
+                        settled_stamp_ops.push((first, stamp));
+                    }
+                    continue;
+                }
+                if trust_persisted {
+                    match &stamp {
+                        Some(s) if persisted[usize::from(first)].as_ref() == Some(s) => {
+                            continue;
+                        }
+                        None if persisted[usize::from(first)].is_none() => {
+                            let has_rows = if has_any_local {
+                                let mut low = [0u8; 32];
+                                low[0] = first;
+                                let mut high = [255u8; 32];
+                                high[0] = first;
+                                self.db
+                                    .prepare_cached(
+                                        "SELECT EXISTS(SELECT 1 FROM local WHERE blob BETWEEN ?1 AND ?2)",
+                                    )?
+                                    .query_row(params![low, high], |r| r.get::<_, bool>(0))?
+                            } else {
+                                false
+                            };
+                            if !has_rows {
+                                continue;
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                updates.push((first, Walked::observe(stamp, previous)));
+                dirty.push((first, prefix));
             }
-            updates.push((first, Walked::observe(stamp, previous)));
+        }
+
+        if dirty.is_empty() && settled_stamp_ops.is_empty() {
+            return Ok(0);
+        }
+
+        let max_workers = std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .clamp(1, RECONCILE_SHARD_WINDOW);
+        let mut damaged: Vec<(u8, Hash)> = Vec::new();
+        let mut missing: Vec<Hash> = Vec::new();
+        let mut orphans: Vec<(Hash, u64)> = Vec::new();
+
+        // Process dirty shards in bounded 16-shard windows so peak memory remains
+        // O(RECONCILE_SHARD_WINDOW) while keeping 16-way parallel directory + stat I/O.
+        for chunk in dirty.chunks(RECONCILE_SHARD_WINDOW) {
+            crate::work::check(stop)?;
+            let workers = max_workers.min(chunk.len());
+            let mut present_by_slot: Vec<HashMap<Hash, u64>> = if workers <= 1 {
+                let mut out = Vec::with_capacity(chunk.len());
+                for (_, prefix) in chunk {
+                    crate::work::check(stop)?;
+                    let shard = blobdir::dir(&base, prefix, false)?;
+                    out.push(match &shard {
+                        Some(s) => blobdir::inventory(s, prefix, false, stop)?,
+                        None => HashMap::new(),
+                    });
+                }
+                out
+            } else {
+                use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+                let next = AtomicUsize::new(0);
+                let abort = AtomicBool::new(false);
+                let slots: Vec<Mutex<Option<Result<HashMap<Hash, u64>>>>> =
+                    (0..chunk.len()).map(|_| Mutex::new(None)).collect();
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| {
+                            while !abort.load(Ordering::Relaxed) {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                if idx >= chunk.len() {
+                                    break;
+                                }
+                                let (_, prefix) = &chunk[idx];
+                                let res = (|| -> Result<HashMap<Hash, u64>> {
+                                    crate::work::check(stop)?;
+                                    let shard = blobdir::dir(&base, prefix, false)?;
+                                    match &shard {
+                                        Some(s) => blobdir::inventory(s, prefix, false, stop),
+                                        None => Ok(HashMap::new()),
+                                    }
+                                })();
+                                if res.is_err() {
+                                    abort.store(true, Ordering::Relaxed);
+                                }
+                                *slots[idx].lock().expect("inventory slot") = Some(res);
+                            }
+                        });
+                    }
+                });
+                let mut out = Vec::with_capacity(chunk.len());
+                for slot in slots {
+                    match slot.into_inner().expect("inventory slot") {
+                        Some(Ok(map)) => out.push(map),
+                        Some(Err(e)) => return Err(e),
+                        None => {
+                            crate::work::check(stop)?;
+                            return Err(SsyncError::Cancelled);
+                        }
+                    }
+                }
+                out
+            };
+
             #[cfg(test)]
             {
-                self.inventory.1 += 1;
+                self.inventory.1 += chunk.len();
             }
-            let shard = blobdir::dir(&base, &prefix, false)?;
-            let mut present = match &shard {
-                Some(s) => blobdir::inventory(s, &prefix, false, stop)?,
-                None => HashMap::new(),
-            };
-            let mut low = [0; 32];
-            low[0] = first;
-            let mut high = [255; 32];
-            high[0] = first;
-            let mut missing = Vec::new();
-            let mut query =
-                tx.prepare_cached("SELECT blob,bytes FROM local WHERE blob BETWEEN ? AND ?")?;
-            for row in query.query_map(params![low, high], |r| {
-                Ok((r.get::<_, Hash>(0)?, r.get::<_, u64>(1)?))
-            })? {
-                crate::work::check(stop)?;
-                let (id, expected) = row?;
-                match present.remove(&id) {
-                    None => missing.push(id),
-                    Some(len) if len != expected => {
-                        freed += reads
-                            .remove(
-                                shard.as_ref().ok_or_else(|| corrupt("missing shard"))?,
-                                &hex::encode(id),
-                                Removal::Damaged,
-                            )?
-                            .unwrap_or(0);
-                        missing.push(id);
+
+            let first_shard = chunk.first().expect("non-empty chunk").0;
+            let last_shard = chunk.last().expect("non-empty chunk").0;
+            let contiguous =
+                usize::from(last_shard) - usize::from(first_shard) + 1 == chunk.len();
+            let mut query = self
+                .db
+                .prepare_cached("SELECT blob,bytes FROM local WHERE blob BETWEEN ?1 AND ?2")?;
+            if contiguous {
+                let mut low = [0u8; 32];
+                low[0] = first_shard;
+                let mut high = [255u8; 32];
+                high[0] = last_shard;
+                let mut rows = query.query(params![low, high])?;
+                while let Some(r) = rows.next()? {
+                    crate::work::check(stop)?;
+                    let id: Hash = r.get(0)?;
+                    let expected: u64 = r.get(1)?;
+                    let slot = usize::from(id[0]) - usize::from(first_shard);
+                    match present_by_slot[slot].remove(&id) {
+                        None => missing.push(id),
+                        Some(len) if len != expected => {
+                            damaged.push((id[0], id));
+                            missing.push(id);
+                        }
+                        _ => (),
                     }
-                    _ => (),
+                }
+            } else {
+                for (slot, &(first, _)) in chunk.iter().enumerate() {
+                    let mut low = [0u8; 32];
+                    low[0] = first;
+                    let mut high = [255u8; 32];
+                    high[0] = first;
+                    let mut rows = query.query(params![low, high])?;
+                    while let Some(r) = rows.next()? {
+                        crate::work::check(stop)?;
+                        let id: Hash = r.get(0)?;
+                        let expected: u64 = r.get(1)?;
+                        match present_by_slot[slot].remove(&id) {
+                            None => missing.push(id),
+                            Some(len) if len != expected => {
+                                damaged.push((first, id));
+                                missing.push(id);
+                            }
+                            _ => (),
+                        }
+                    }
                 }
             }
-            // A complete file without its catalog row must still count toward disk usage
-            // (and a visible pin must protect it). Authenticate its bytes on actual read.
-            for (id, bytes) in present {
-                crate::work::check(stop)?;
-                adopt(&tx, &id, bytes, 0)?; // discovery is not a read
+
+            for present in present_by_slot {
+                for (id, bytes) in present {
+                    orphans.push((id, bytes));
+                }
             }
-            for id in missing {
-                crate::work::check(stop)?;
-                tx.prepare_cached("DELETE FROM local WHERE blob=?")?
-                    .execute([id])?;
+        }
+
+        // Compute which `local_shards` rows actually need updating when no damaged
+        // files were unlinked.
+        let mut need_tx = !damaged.is_empty()
+            || !missing.is_empty()
+            || !orphans.is_empty()
+            || !settled_stamp_ops.is_empty();
+        if !need_tx {
+            for (first, walked) in &updates {
+                let desired = walked.stamp.as_ref().filter(|_| walked.coarse_until.is_none());
+                if desired != persisted[usize::from(*first)].as_ref() {
+                    need_tx = true;
+                    break;
+                }
+            }
+        }
+        if !need_tx {
+            crate::work::check(stop)?;
+            self.inventory.0.get_mut().walked.extend(updates);
+            return Ok(0);
+        }
+
+        let mut freed = 0;
+        let mut damaged_shards = [false; 256];
+        let tx = self.db.transaction()?;
+        for (first, id) in damaged {
+            crate::work::check(stop)?;
+            let prefix = format!("{first:02x}");
+            if let Some(shard) = blobdir::dir(&base, &prefix, false)? {
+                freed += reads
+                    .remove(&shard, &hex::encode(id), Removal::Damaged)?
+                    .unwrap_or(0);
+            }
+            damaged_shards[usize::from(first)] = true;
+        }
+        // Refresh pre-walk stamps for any shard from which a damaged entry was unlinked.
+        for (first, walked) in &mut updates {
+            if damaged_shards[usize::from(*first)] {
+                let prefix = format!("{first:02x}");
+                *walked = Walked::observe(Stamp::read(&base, &prefix)?, None);
+            }
+        }
+        // A complete file without its catalog row must still count toward disk usage
+        // (and a visible pin must protect it). Authenticate its bytes on actual read.
+        for (id, bytes) in orphans {
+            crate::work::check(stop)?;
+            adopt(&tx, &id, bytes, 0)?; // discovery is not a read
+        }
+        for id in missing {
+            crate::work::check(stop)?;
+            tx.prepare_cached("DELETE FROM local WHERE blob=?")?
+                .execute([id])?;
+        }
+        // Apply `local_shards` updates strictly AFTER all `local` inserts/deletes
+        // so `local_shard_dirty_*` triggers do not erase newly settled stamps.
+        for (first, stamp) in &settled_stamp_ops {
+            crate::work::check(stop)?;
+            match stamp {
+                Some(s) => write_persisted_shard(&tx, *first, s)?,
+                None => delete_persisted_shard(&tx, *first)?,
+            }
+        }
+        for (first, walked) in &updates {
+            crate::work::check(stop)?;
+            match walked.stamp.as_ref().filter(|_| walked.coarse_until.is_none()) {
+                Some(s) => write_persisted_shard(&tx, *first, s)?,
+                None => delete_persisted_shard(&tx, *first)?,
             }
         }
         crate::work::check(stop)?;
         tx.commit()?;
-        self.inventory.0.get_mut().extend(updates);
+        let state = self.inventory.0.get_mut();
+        for (first, _) in &settled_stamp_ops {
+            state.unpersisted[usize::from(*first)] = false;
+        }
+        for (first, walked) in updates {
+            if walked.coarse_until.is_none() {
+                state.unpersisted[usize::from(first)] = false;
+            }
+            state.walked.insert(first, walked);
+        }
         Ok(freed)
+    }
+
+    pub(super) fn flush_settled_shards(&mut self) -> Result<()> {
+        let has_dirty = {
+            let state = self.inventory.0.borrow();
+            state.unpersisted.iter().enumerate().any(|(i, &dirty)| {
+                dirty
+                    && state
+                        .walked
+                        .get(&(i as u8))
+                        .is_some_and(|w| w.coarse_until.is_none())
+            })
+        };
+        if !has_dirty {
+            return Ok(());
+        }
+        let base = blobdir::dir(&self.cache_fd, "blobs", false)?;
+        let mut ready: Vec<(u8, Option<Stamp>)> = Vec::new();
+        {
+            let state = self.inventory.0.borrow();
+            for first in 0..=u8::MAX {
+                if !state.unpersisted[usize::from(first)] {
+                    continue;
+                }
+                let Some(w) = state.walked.get(&first) else {
+                    continue;
+                };
+                if w.coarse_until.is_none() {
+                    let prefix = format!("{first:02x}");
+                    let now = match &base {
+                        Some(b) => Stamp::read(b, &prefix)?,
+                        None => None,
+                    };
+                    if w.matches(&now) {
+                        ready.push((first, now));
+                    }
+                }
+            }
+        }
+        if ready.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        for (first, stamp) in &ready {
+            match stamp {
+                Some(s) => write_persisted_shard(&tx, *first, s)?,
+                None => delete_persisted_shard(&tx, *first)?,
+            }
+        }
+        tx.commit()?;
+        let mut state = self.inventory.0.borrow_mut();
+        for (first, _) in ready {
+            state.unpersisted[usize::from(first)] = false;
+        }
+        Ok(())
+    }
+
+    fn invalidate_persisted_shard(&self, first: u8) -> Result<()> {
+        if !self.inventory.0.borrow().unpersisted[usize::from(first)] {
+            delete_persisted_shard(&self.db, first)?;
+            self.inventory.0.borrow_mut().unpersisted[usize::from(first)] = true;
+        }
+        Ok(())
     }
     pub(super) fn reset_blobs(root: &File, _path: &Path) -> Result<()> {
         #[cfg(test)]
@@ -374,6 +747,7 @@ impl crate::Disk {
             .inventory
             .0
             .borrow()
+            .walked
             .get(&first)
             .is_some_and(|p| p.matches(&stamp)))
     }
@@ -383,7 +757,10 @@ impl crate::Disk {
             self.inventory
                 .0
                 .borrow_mut()
+                .walked
                 .insert(first, Walked::observe(stamp, None));
+        } else {
+            self.inventory.0.borrow_mut().walked.remove(&first);
         }
         Ok(())
     }
@@ -396,6 +773,7 @@ impl crate::Disk {
         let known = self.known_shard(id[0], &base, prefix)?;
         let shard = blobdir::ensure(&base, prefix)?;
         if blobdir::size(&shard, &name)?.is_none() {
+            self.invalidate_persisted_shard(id[0])?;
             blobdir::install(&self.cache_fd, &shard, &name, bytes)?;
             if let Err(e) =
                 blobdir::sync_dir(&shard).and_then(|()| self.touch(id, bytes.len(), thumb, current))
@@ -405,6 +783,9 @@ impl crate::Disk {
             }
             self.settled_mutation(id[0], &base, prefix, known)?;
             return Ok(true);
+        }
+        if !known {
+            self.inventory.0.borrow_mut().unpersisted[usize::from(id[0])] = true;
         }
         self.touch(id, bytes.len(), thumb, current)?;
         Ok(false)
@@ -423,6 +804,7 @@ impl crate::Disk {
         let name = hex::encode(id);
         let prefix = &name[..2];
         let known = self.known_shard(id[0], &base, prefix)?;
+        self.invalidate_persisted_shard(id[0])?;
         let bytes = if let Some(shard) = blobdir::dir(&base, prefix, false)? {
             let Some(bytes) = reads.remove(&shard, &name, why)? else {
                 return Ok(0);
@@ -641,6 +1023,9 @@ impl FileReader {
                                     disk.db
                                         .prepare_cached("DELETE FROM local WHERE blob=?")?
                                         .execute([id])?;
+                                    let mut state = disk.inventory.0.borrow_mut();
+                                    state.unpersisted[usize::from(id[0])] = true;
+                                    state.walked.remove(&id[0]);
                                 }
                                 Ok(())
                             },
@@ -1528,6 +1913,14 @@ impl Vault {
                 bytes,
                 failed,
             });
+        }
+        if !ids.is_empty() {
+            let _ = self.work(
+                &request,
+                |_| Ok(()),
+                |disk, (), _| disk.flush_settled_shards(),
+                |_, ()| Ok(()),
+            );
         }
         let mut g = self.resume(&request)?;
         if !ids.is_empty() {

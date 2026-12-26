@@ -365,7 +365,7 @@ impl Vault {
         let result = self.work(
             &request,
             |_| Ok(()),
-            |disk, (), stop| disk.reconcile_local(&self.blob_reads, stop),
+            |disk, (), stop| disk.reconcile_on_unlock(&self.blob_reads, stop),
             |_, _| Ok(()),
         );
         if result.is_err() {

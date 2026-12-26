@@ -401,6 +401,7 @@ fn main() -> anyhow::Result<()> {
             let interruptible = matches!(
                 r.method.as_str(),
                 "status"
+                    | "storage_stats"
                     | "probe_server"
                     | "list_children"
                     | "get_node"

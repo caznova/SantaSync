@@ -2922,3 +2922,309 @@ fn c2_export_lock_after_failed_commit_preserves_state_and_clears_diagnostic() {
         (job, TransferState::Failed)
     );
 }
+
+#[test]
+fn unlock_defers_full_shard_walk_and_parallel_reconcile_checks_shards() {
+    use ssync_format::{self as fmt, record::FileInfo};
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let cache = tmp.path().join("cache");
+    let remote = MemoryRemote::new();
+    let (header, mk, rk) = VaultHeader::create("pw").unwrap();
+    remote.create_vault(&header.to_json().unwrap()).unwrap();
+    let open = || {
+        Vault::open_with_remote(
+            data.display().to_string(),
+            cache.display().to_string(),
+            Box::new(remote.clone()),
+        )
+        .unwrap()
+    };
+
+    let v = open();
+    v.configure("memory".into(), "token".into(), "dev".into())
+        .unwrap();
+    v.unlock_with_recovery_key(rk.to_text().to_string())
+        .unwrap();
+
+    // Populate 512 distinct offline files spanning many shards and pin ROOT_ID.
+    let mut ops = Vec::with_capacity(512);
+    let mut hashes = Vec::with_capacity(512);
+    for i in 1..=512u32 {
+        let mut node_id = [0u8; 16];
+        node_id[..4].copy_from_slice(&i.to_be_bytes());
+        let plain = format!("offline-payload-{i:05}");
+        let fk = fmt::FileKey::generate().unwrap();
+        let cs = fmt::blob::MIN_CHUNK_SIZE;
+        let cipher = fmt::seal_chunk(&fk, 0, plain.len() as u64, cs, plain.as_bytes()).unwrap();
+        let hash = fmt::blob_id(&cipher);
+        remote.put_blob(&hash, &cipher).unwrap();
+        hashes.push((node_id, hash, cipher.len() as u64));
+        ops.push(Op::put(PutNode {
+            id: node_id.to_vec(),
+            parent_id: fmt::ROOT_ID.to_vec(),
+            name: format!("file-{i:05}.bin"),
+            kind: fmt::NodeKind::File as i32,
+            file: Some(FileInfo {
+                format_version: 0,
+                key_slots: Vec::new(),
+                chunk_key_slots: Vec::new(),
+                size: plain.len() as u64,
+                content_hash: fmt::content_hash(plain.as_bytes()).to_vec(),
+                file_key: fk.as_bytes().to_vec(),
+                chunk_size: cs,
+                chunk_ids: hash.to_vec(),
+                thumb: None,
+                media: None,
+                chunk_lengths: Vec::new(),
+            }),
+            ..Default::default()
+        }));
+    }
+    let rid = fmt::random_id().unwrap();
+    let rec = LogRecord {
+        device_id: rid.to_vec(),
+        device_counter: 1,
+        ops,
+        ..Default::default()
+    };
+    remote
+        .append_log(
+            &rid,
+            &seal_record(&mk.log_key(), header.vault_id(), &rid, &rec).unwrap(),
+            None,
+        )
+        .unwrap();
+
+    v.sync_now().unwrap();
+    v.set_pinned(ROOT_ID.into(), true).unwrap();
+    while !v.pin_download_step(16 << 20).unwrap().done {}
+    let expected_pinned: u64 = hashes.iter().map(|(_, _, len)| *len).sum();
+    assert_eq!(v.storage_stats().unwrap().pinned_bytes, expected_pinned);
+
+    let session_key = v.export_session_key().unwrap();
+    v.lock().unwrap();
+    drop(v);
+
+    // Cold reopen + unlock must return without walking cached shard contents (0 walks),
+    // leaving browsing and offline file reads immediately responsive.
+    let v = open();
+    let started = Instant::now();
+    v.unlock_with_session_key(session_key.clone()).unwrap();
+    let unlock_elapsed = started.elapsed();
+    assert_eq!(
+        v.unlocked().unwrap().inventory.1,
+        0,
+        "unlock walked shard contents synchronously instead of deferring reconciliation"
+    );
+    assert!(
+        unlock_elapsed.as_secs() < 2,
+        "offline unlock took unexpectedly long: {unlock_elapsed:?}"
+    );
+    assert_eq!(v.child_count(ROOT_ID.into()).unwrap(), 512);
+    assert_eq!(
+        v.cached_storage_stats().unwrap().pinned_bytes,
+        expected_pinned
+    );
+    assert_eq!(
+        v.read_file(hex::encode(hashes[0].0), 0, 21).unwrap(),
+        b"offline-payload-00001"
+    );
+    assert_eq!(v.unlocked().unwrap().inventory.1, 0);
+
+    // First physical inventory reconciles all 256 shards in parallel; repeat calls walk 0.
+    assert_eq!(v.storage_stats().unwrap().pinned_bytes, expected_pinned);
+    assert_eq!(v.unlocked().unwrap().inventory.1, 256);
+    assert!(v.pin_download_step(0).unwrap().done);
+    assert_eq!(v.unlocked().unwrap().inventory.1, 256);
+
+    // External purge of one cached blob while locked must walk only that 1 shard
+    // DURING unlock, immediately updating get_node().local, folder_stats, and cached_storage_stats.
+    v.lock().unwrap();
+    let (victim_node, victim_hash, victim_len) = hashes[0];
+    let hex_name = hex::encode(victim_hash);
+    let victim_path = cache.join("blobs").join(&hex_name[..2]).join(&hex_name);
+    fs::remove_file(&victim_path).unwrap();
+
+    v.unlock_with_session_key(session_key.clone()).unwrap();
+    assert_eq!(
+        v.unlocked().unwrap().inventory.1,
+        1,
+        "unlock should reconcile only the 1 externally modified shard"
+    );
+    assert_eq!(
+        v.get_node(hex::encode(victim_node)).unwrap().local,
+        LocalState::None
+    );
+    assert_eq!(
+        v.cached_storage_stats().unwrap().pinned_bytes,
+        expected_pinned - victim_len
+    );
+    assert_eq!(
+        v.storage_stats().unwrap().pinned_bytes,
+        expected_pinned - victim_len
+    );
+    assert_eq!(v.unlocked().unwrap().inventory.1, 256);
+    assert_eq!(v.pin_download_step(0).unwrap().remaining_files, 1);
+    assert!(v.pin_download_step(16 << 20).unwrap().done);
+    assert_eq!(v.storage_stats().unwrap().pinned_bytes, expected_pinned);
+    v.lock().unwrap();
+
+    // Next unlock after re-downloading the missing pin once again walks 0 shards.
+    v.unlock_with_session_key(session_key).unwrap();
+    assert_eq!(v.unlocked().unwrap().inventory.1, 0);
+    assert_eq!(
+        v.cached_storage_stats().unwrap().pinned_bytes,
+        expected_pinned
+    );
+}
+
+#[test]
+fn version_blobs_repair_marks_store_and_does_not_poison_after_partial_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().display().to_string();
+    let remote = MemoryRemote::new();
+    let (header, mk, rk) = VaultHeader::create("pw").unwrap();
+    remote.create_vault(&header.to_json().unwrap()).unwrap();
+
+    let v = Vault::open_with_remote(dir.clone(), dir.clone(), Box::new(remote.clone())).unwrap();
+    v.configure("http://127.0.0.1:9".into(), "x".repeat(32), "dev".into())
+        .unwrap();
+    v.unlock_with_recovery_key(rk.to_text().to_string())
+        .unwrap();
+
+    // Fresh vault unlock already marks blobs_repaired = 1 so initial sync needs no O(N) rescan.
+    let initial_repaired: i32 = v
+        .unlocked()
+        .unwrap()
+        .db
+        .query_row(
+            "SELECT blobs_repaired FROM version_index_state WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(initial_repaired, 1);
+
+    struct Bytes(Vec<u8>);
+    impl crate::ByteSource for Bytes {
+        fn len(&self) -> Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+        fn read(&self, offset: u64, len: u32) -> Result<Vec<u8>> {
+            let s = (offset as usize).min(self.0.len());
+            let e = s.saturating_add(len as usize).min(self.0.len());
+            Ok(self.0[s..e].to_vec())
+        }
+    }
+    struct Noop;
+    impl crate::TransferProgress for Noop {
+        fn on_progress(&self, _: u64, _: u64) {}
+    }
+
+    let mut doc_id = String::new();
+    for (i, body) in [(1i64, &b"hello"[..]), (2i64, &b"world!"[..])] {
+        doc_id = v
+            .upload_stream(
+                crate::UploadRequest {
+                    parent_id: ROOT_ID.into(),
+                    name: "doc.txt".into(),
+                    mime: "text/plain".into(),
+                    size: body.len() as u64,
+                    mtime_ms: i * 1000,
+                    taken_at_ms: 0,
+                    width: 0,
+                    height: 0,
+                    duration_ms: 0,
+                    thumb: None,
+                    conflict_policy: crate::ConflictPolicy::Overwrite,
+                },
+                &Bytes(body.to_vec()),
+                &Noop,
+                &CancelToken::new(),
+            )
+            .unwrap()
+            .node
+            .id;
+    }
+    assert_eq!(v.list_node_versions(doc_id.clone()).unwrap().len(), 2);
+    let session_key = v.export_session_key().unwrap();
+    v.lock().unwrap();
+    drop(v);
+
+    // Simulate a legacy unseeded store where ver_seq=1's frame is locally absent
+    // (partial repair: ver_seq=2 repairs from current chunks, ver_seq=1 cannot yet).
+    let store = fs::canonicalize(tmp.path()).unwrap().join(STORE);
+    let (saved_rid_1, saved_frame_1): (Vec<u8>, Vec<u8>) = {
+        let db = open_encrypted(&store, &mk.local_key(), OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap()
+            .unwrap();
+        let saved = db
+            .query_row(
+                "SELECT rid, payload FROM version_frames WHERE seq = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        db.execute_batch(
+            "DELETE FROM version_blobs;
+             DELETE FROM version_frames WHERE seq = 1;
+             UPDATE seen SET payload = NULL WHERE seq = 1;
+             DELETE FROM version_index_state;",
+        )
+        .unwrap();
+        saved
+    };
+
+    // Unlock offline: unlock repairs only ver_seq=2 and must leave blobs_repaired = 0;
+    // offline list_node_versions calls seed_from_local_catalog and must NOT poison blobs_repaired to 1.
+    let v = Vault::open(dir.clone(), dir.clone()).unwrap();
+    v.unlock_with_session_key(session_key.clone()).unwrap();
+    assert_eq!(v.list_node_versions(doc_id).unwrap().len(), 2);
+    {
+        let g = v.unlocked().unwrap();
+        let (blob_rows, repaired_flag): (i64, i32) = g
+            .db
+            .query_row(
+                "SELECT (SELECT count(*) FROM version_blobs),
+                        (SELECT blobs_repaired FROM version_index_state WHERE singleton = 1)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (blob_rows, repaired_flag),
+            (1, 0),
+            "partial repair was poisoned to blobs_repaired = 1"
+        );
+    }
+    v.lock().unwrap();
+    drop(v);
+
+    // Once frame 1 is available in version_frames, the next unlock finishes repair and marks 1.
+    {
+        let db = open_encrypted(&store, &mk.local_key(), OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap()
+            .unwrap();
+        db.execute(
+            "INSERT INTO version_frames(seq, rid, payload) VALUES(1, ?1, ?2)",
+            params![saved_rid_1, saved_frame_1],
+        )
+        .unwrap();
+    }
+    let v = Vault::open_with_remote(dir.clone(), dir, Box::new(remote)).unwrap();
+    v.unlock_with_session_key(session_key).unwrap();
+    let g = v.unlocked().unwrap();
+    let (blob_rows, repaired_flag): (i64, i32) = g
+        .db
+        .query_row(
+            "SELECT (SELECT count(*) FROM version_blobs),
+                    (SELECT blobs_repaired FROM version_index_state WHERE singleton = 1)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((blob_rows, repaired_flag), (2, 1));
+}

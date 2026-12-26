@@ -1,5 +1,5 @@
 //! Explorer mutations operate on authoritative sources, never on display names or cached file data.
-use super::{Daemon, browse, storage};
+use super::{Daemon, browse};
 use crate::{
     commit::{self, Lane},
     error::invalid,
@@ -149,7 +149,7 @@ impl Daemon {
         self.events.update_unlocked(json!({
             "pin_count": self.state.vault.pin_count()?,
             "trash_count": self.state.vault.trash_count()?,
-            "storage": storage(&self.state)?,
+            "storage": super::cached_storage(&self.state)?,
         }));
         Ok(json!({"deleted_count": count, "head_seq": sync.head_seq}))
     }
